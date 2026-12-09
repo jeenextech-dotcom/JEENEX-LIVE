@@ -1,0 +1,113 @@
+export type AppScreen =
+  | 'splash'
+  | 'auth'
+  | 'dashboard'
+  | 'studio'
+  | 'broadcast'
+  | 'schedule'
+  | 'history'
+  | 'settings';
+
+export type PlatformId = 'youtube' | 'facebook' | 'instagram';
+
+export type PlatformConnectionState = 'connected' | 'disconnected';
+
+export type LivePlatformStatus =
+  | 'Connected'
+  | 'Live'
+  | 'Reconnecting'
+  | 'Disconnected'
+  | 'Not Available';
+
+export type VideoQualityOption = 'Standard (SD)' | 'High (HD)' | 'Ultra (Full HD)';
+export type VideoResolutionOption = '480p' | '720p' | '1080p';
+export type BitrateOption = '2500 kbps' | '4500 kbps' | '6000 kbps';
+export type CameraOrientationOption = 'Portrait (9:16)' | 'Landscape (16:9)' | 'Auto';
+export type AppLanguageOption = 'English' | 'Hindi' | 'Spanish' | 'French';
+
+export type AuthProvider = 'google' | 'prototype_preview';
+
+export interface GoogleIdentityProfile {
+  googleSub: string;
+  email: string;
+  name: string;
+  avatarUrl?: string;
+}
+
+export interface UserProfile {
+  uid: string;
+  name: string;
+  contact: string;
+  email?: string;
+  avatarUrl?: string;
+  authProvider?: AuthProvider;
+  bio: string;
+  rememberMe: boolean;
+}
+
+export interface PlatformAccount {
+  id: PlatformId;
+  name: string;
+  status: PlatformConnectionState;
+  accountHandle: string;
+  note?: string;
+}
+
+export interface StudioConfig {
+  title: string;
+  description: string;
+  cameraFacing: 'front' | 'back';
+  micEnabled: boolean;
+  cameraEnabled: boolean;
+  quality: VideoQualityOption;
+  resolution: VideoResolutionOption;
+  selectedPlatforms: Record<PlatformId, boolean>;
+}
+
+export interface ScheduledLiveItem {
+  id: string;
+  date: string;
+  time: string;
+  title: string;
+  description: string;
+  platforms: PlatformId[];
+}
+
+export interface HistorySessionItem {
+  id: string;
+  title: string;
+  date: string;
+  startTime: string;
+  duration: string;
+  platforms: PlatformId[];
+  thumbnailUrl: string;
+  description: string;
+  sampleStats: {
+    views: number;
+    likes: number;
+    comments: number;
+  };
+  platformBreakdown: Record<
+    PlatformId,
+    {
+      enabled: boolean;
+      statusLabel: string;
+      sampleViews: number;
+    }
+  >;
+}
+
+export interface AppSettingsState {
+  autoRecordLocalCopy: boolean;
+  lowLatencyMode: boolean;
+  streamChatOverlay: boolean;
+  videoQuality: VideoQualityOption;
+  resolution: VideoResolutionOption;
+  bitrate: BitrateOption;
+  cameraOrientation: CameraOrientationOption;
+  defaultStartScreen: 'dashboard' | 'studio';
+  confirmBeforeGoingLive: boolean;
+  scheduledReminders: boolean;
+  connectionAlerts: boolean;
+  language: AppLanguageOption;
+}

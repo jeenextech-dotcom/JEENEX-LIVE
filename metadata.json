@@ -1,0 +1,6 @@
+{
+  "name": "JEENEX LIVE",
+  "description": "Live broadcast stages, multi-channel studio streams, and an interactive creator broadcast deck.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
