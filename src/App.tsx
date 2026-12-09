@@ -13,7 +13,19 @@ import {LiveScheduleScreen} from './screens/LiveScheduleScreen';
 import {LiveStudioScreen} from './screens/LiveStudioScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
 import {SplashScreen} from './screens/SplashScreen';
-import {createScopedUserId} from './services/googleAuthService';
+import {
+  isFirebaseConfigured,
+  testFirestoreConnection,
+} from './services/firebaseClient';
+import {
+  syncUserProfileOnLogin,
+  updateFirestoreUserProfile,
+} from './services/firestoreUserService';
+import {
+  createScopedUserId,
+  signOutFirebase,
+  subscribeToFirebaseAuthState,
+} from './services/googleAuthService';
 import {
   loadPrototypeState,
   PrototypePersistedState,
@@ -68,6 +80,54 @@ export default function App() {
   useEffect(() => {
     savePrototypeState(persisted);
   }, [persisted]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured()) return;
+    void testFirestoreConnection();
+
+    const unsubscribe = subscribeToFirebaseAuthState((firebaseUser) => {
+      if (!firebaseUser) {
+        setPersisted((prev) =>
+          prev.user.authProvider === 'google' && prev.isAuthenticated
+            ? {...prev, isAuthenticated: false}
+            : prev
+        );
+        return;
+      }
+
+      void syncUserProfileOnLogin(firebaseUser)
+        .then(({profile}) => {
+          const scopedUid = createScopedUserId(profile.uid);
+          const existingOrDefault = loadPrototypeState(
+            INITIAL_PROTOTYPE_STATE,
+            scopedUid
+          );
+          setPersisted({
+            ...existingOrDefault,
+            isAuthenticated: true,
+            user: {
+              ...existingOrDefault.user,
+              uid: scopedUid,
+              name: profile.displayName,
+              contact: profile.email || existingOrDefault.user.contact,
+              email: profile.email,
+              avatarUrl: profile.photoURL ?? undefined,
+              authProvider: 'google',
+            },
+          });
+          setScreenStack((prev) =>
+            prev.length === 1 && (prev[0] === 'auth' || prev[0] === 'splash')
+              ? [existingOrDefault.settings.defaultStartScreen]
+              : prev
+          );
+        })
+        .catch(() => {
+          // Keep existing state safely if Firestore sync fails offline
+        });
+    });
+
+    return unsubscribe;
+  }, []);
 
   useEffect(() => {
     if (!toastMessage) return;
@@ -296,6 +356,15 @@ export default function App() {
 
   const handleUpdateUser = (user: UserProfile) => {
     setPersisted((prev) => ({...prev, user}));
+    if (user.authProvider === 'google' && isFirebaseConfigured() && user.uid) {
+      void updateFirestoreUserProfile(user.uid, {
+        displayName: user.name,
+        email: user.email ?? user.contact,
+        photoURL: user.avatarUrl ?? null,
+      }).catch(() => {
+        showToast('Saved locally; Firestore profile sync failed');
+      });
+    }
   };
 
   const handleUpdateSettings = (settings: AppSettingsState) => {
@@ -308,9 +377,12 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    if (persisted.user.authProvider === 'google' && isFirebaseConfigured()) {
+      void signOutFirebase();
+    }
     setPersisted((prev) => ({...prev, isAuthenticated: false}));
     setScreenStack(['auth']);
-    showToast('Signed out of prototype session');
+    showToast('Signed out successfully');
   };
 
   if (currentScreen === 'splash') {
@@ -343,6 +415,7 @@ export default function App() {
         currentScreen={currentScreen}
         title={SCREEN_TITLES[currentScreen]}
         userName={persisted.user.name}
+        userEmail={persisted.user.email}
         showBackButton={currentScreen !== 'dashboard'}
         hideBottomBar={currentScreen === 'broadcast'}
         onBack={handleBack}

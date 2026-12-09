@@ -1,15 +1,13 @@
+import {
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import {GoogleIdentityProfile} from '../types/app';
-
-/**
- * Modular Google Authentication Service for JEENEX LIVE.
- *
- * Security & Architecture Rules:
- * - Requests only minimum identity scopes (openid, email, profile).
- * - Never requests YouTube or Facebook permissions during Google Login.
- * - Never stores Google passwords, OAuth client secrets, or raw tokens in frontend code.
- * - Uses Google subject ID (sub / UID) as the stable primary identity key.
- * - Ready to be backed by Firebase Authentication or a secure Render OAuth backend.
- */
+import {getFirebaseAuth, isFirebaseConfigured} from './firebaseClient';
+import {syncUserProfileOnLogin} from './firestoreUserService';
 
 export const GOOGLE_IDENTITY_SCOPES = ['openid', 'email', 'profile'] as const;
 
@@ -23,54 +21,129 @@ export type GoogleAuthStartResult =
       status: 'authenticated';
       identity: GoogleIdentityProfile;
       isNewUser: boolean;
+    }
+  | {
+      status: 'cancelled' | 'error';
+      code?: string;
+      message: string;
     };
 
-/**
- * Checks whether a real Google OAuth client / Firebase Auth configuration
- * is available at runtime. Returns false in the frontend-only prototype phase.
- */
 export function isGoogleAuthConfigured(): boolean {
-  const clientId = import.meta.env.VITE_GOOGLE_OAUTH_CLIENT_ID as string | undefined;
-  const firebaseApiKey = import.meta.env.VITE_FIREBASE_API_KEY as string | undefined;
-  return Boolean(clientId?.trim() || firebaseApiKey?.trim());
+  return isFirebaseConfigured();
 }
 
-/**
- * Derives a stable, scoped JEENEX LIVE user ID from Google's unique subject identifier (sub/UID),
- * never relying on mutable email addresses as the primary identity key.
- */
-export function createScopedUserId(googleSub: string): string {
-  const normalized = googleSub.replace(/[^a-zA-Z0-9_-]/g, '');
-  return `jeenex_g_${normalized}`;
+export function createScopedUserId(firebaseUid: string): string {
+  const normalized = firebaseUid.replace(/[^a-zA-Z0-9_-]/g, '');
+  return normalized || 'unknown_uid';
 }
 
-/**
- * Initiates Google Sign-In.
- * In the current prototype phase without configured OAuth credentials/backend,
- * this intentionally refuses to fabricate a fake successful Google authentication
- * and returns an explicit development/prototype status.
- */
+function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as {code?: unknown}).code ?? '')
+      : '';
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return {
+      status: 'cancelled',
+      code,
+      message: 'Google Sign-In was cancelled before completion.',
+    };
+  }
+
+  if (code === 'auth/popup-blocked') {
+    return {
+      status: 'error',
+      code,
+      message:
+        'The sign-in popup was blocked by your browser. Please allow popups for this site and try again.',
+    };
+  }
+
+  if (code === 'auth/unauthorized-domain') {
+    return {
+      status: 'error',
+      code,
+      message:
+        'This domain is not yet authorized in Firebase Authentication settings. Add your Render domain under Authorized Domains in Firebase Console.',
+    };
+  }
+
+  if (code === 'auth/network-request-failed') {
+    return {
+      status: 'error',
+      code,
+      message: 'Network error during Google Sign-In. Check your connection and try again.',
+    };
+  }
+
+  return {
+    status: 'error',
+    code: code || 'auth/unknown',
+    message:
+      error instanceof Error && error.message
+        ? error.message
+        : 'Unable to complete Google Sign-In right now. Please try again.',
+  };
+}
+
 export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
-  if (!isGoogleAuthConfigured()) {
+  const auth = getFirebaseAuth();
+  if (!auth) {
     return {
       status: 'unconfigured_prototype',
       message:
-        'Google OAuth credentials and backend token verification are not configured in this frontend prototype.',
+        'Firebase Web configuration environment variables (VITE_FIREBASE_*) are not configured in this build.',
       requiredSetup: [
-        'Configure Firebase Authentication (Google provider) or a backend OAuth client on Render.',
-        'Verify Google ID tokens server-side and map the Google subject ID (UID) to a JEENEX LIVE user record.',
+        'Add VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_STORAGE_BUCKET, VITE_FIREBASE_MESSAGING_SENDER_ID, and VITE_FIREBASE_APP_ID to Render Static Site environment variables.',
+        'Authorize your Render domain in Firebase Console -> Authentication -> Settings -> Authorized domains.',
         'Keep YouTube, Facebook, and Instagram channel authorizations separate from basic Google sign-in.',
       ],
     };
   }
 
-  // Placeholder boundary for future Firebase Auth `signInWithPopup(auth, googleProvider)`
-  // or backend PKCE OAuth redirect flow.
-  return {
-    status: 'unconfigured_prototype',
-    message: 'Google OAuth provider adapter is awaiting backend token verification setup.',
-    requiredSetup: [
-      'Connect the token verification endpoint before enabling production sign-in.',
-    ],
-  };
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({prompt: 'select_account'});
+
+  try {
+    const credential = await signInWithPopup(auth, provider);
+    const synced = await syncUserProfileOnLogin(credential.user);
+
+    return {
+      status: 'authenticated',
+      isNewUser: synced.isNewUser,
+      identity: {
+        googleSub: synced.profile.uid,
+        email: synced.profile.email,
+        name: synced.profile.displayName,
+        avatarUrl: synced.profile.photoURL ?? undefined,
+      },
+    };
+  } catch (error) {
+    return mapFirebaseAuthError(error);
+  }
+}
+
+export function subscribeToFirebaseAuthState(
+  onUserChanged: (user: FirebaseUser | null) => void
+): () => void {
+  const auth = getFirebaseAuth();
+  if (!auth) {
+    return () => undefined;
+  }
+  return onAuthStateChanged(auth, onUserChanged);
+}
+
+export async function getCurrentFirebaseIdToken(): Promise<string | null> {
+  const auth = getFirebaseAuth();
+  if (!auth?.currentUser) {
+    return null;
+  }
+  return auth.currentUser.getIdToken();
+}
+
+export async function signOutFirebase(): Promise<void> {
+  const auth = getFirebaseAuth();
+  if (!auth) return;
+  await signOut(auth);
 }

@@ -18,6 +18,10 @@ const SENSITIVE_KEY_PATTERNS = [
   'encryption_key',
   'apikey',
   'api_key',
+  'private_key',
+  'client_email',
+  'id_token',
+  'idtoken',
 ];
 
 function maskConnectionUrls(input: string): string {

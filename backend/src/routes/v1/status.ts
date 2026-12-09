@@ -1,5 +1,6 @@
 import {Router} from 'express';
 import {getEnv} from '../../config/env.js';
+import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
 import {sendSuccess} from '../../utils/response.js';
 
@@ -7,6 +8,7 @@ const statusRouter = Router();
 
 statusRouter.get('/status', (req, res) => {
   const env = getEnv();
+  const firebase = getFirebaseAdminStatus();
 
   sendSuccess(req, res, {
     service: 'jeenex-live-backend',
@@ -17,6 +19,8 @@ statusRouter.get('/status', (req, res) => {
     timestamp: new Date().toISOString(),
     capabilities: {
       databaseConfigured: Boolean(env.DATABASE_URL),
+      firebaseAuthConfigured: firebase.authReady,
+      firestoreConfigured: firebase.firestoreReady,
       tokenEncryptionConfigured: isTokenEncryptionConfigured(env.TOKEN_ENCRYPTION_KEY),
       oauthEnabled: false,
     },

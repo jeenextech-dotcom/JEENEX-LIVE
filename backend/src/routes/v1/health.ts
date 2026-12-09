@@ -1,5 +1,6 @@
 import {Router} from 'express';
 import {getEnv} from '../../config/env.js';
+import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {checkDatabaseHealth} from '../../db/pool.js';
 import {sendSuccess} from '../../utils/response.js';
 
@@ -9,6 +10,7 @@ healthRouter.get('/health', async (req, res, next) => {
   try {
     const env = getEnv();
     const database = await checkDatabaseHealth();
+    const firebase = getFirebaseAdminStatus();
     const isDegraded = database.status === 'disconnected';
     const httpStatus = isDegraded ? 503 : 200;
 
@@ -19,6 +21,11 @@ healthRouter.get('/health', async (req, res, next) => {
         status: isDegraded ? 'degraded' : 'ok',
         api: 'ok',
         database,
+        firebase: {
+          configured: firebase.configured,
+          authReady: firebase.authReady,
+          firestoreReady: firebase.firestoreReady,
+        },
         timestamp: new Date().toISOString(),
         version: env.API_VERSION,
       },

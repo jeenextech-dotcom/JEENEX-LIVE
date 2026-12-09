@@ -81,7 +81,10 @@ Defined in `backend/.env.example`:
 | `NODE_ENV` | Yes (`production` on Render) | `development`, `test`, or `production` |
 | `PORT` | Optional (default `4000`) | HTTP listen port (Render injects `PORT` automatically) |
 | `FRONTEND_URL` | Required in `production` | Comma-separated allowed frontend origin(s), e.g. `https://jeenex-live.onrender.com` |
-| `DATABASE_URL` | Required for DB/migrations | PostgreSQL connection URL (`postgres://` or `postgresql://`) |
+| `FIREBASE_PROJECT_ID` | Required for Firebase Auth/Firestore | Firebase Project ID (`jeenex-live`) |
+| `FIREBASE_CLIENT_EMAIL` | Required for Firestore Admin | Service account `client_email` |
+| `FIREBASE_PRIVATE_KEY` | Required for Firestore Admin | Service account PEM `private_key` |
+| `DATABASE_URL` | Optional (Legacy/Backup PostgreSQL) | PostgreSQL connection URL (`postgres://` or `postgresql://`) |
 | `DB_SSL` | Optional (default `auto`) | `auto`, `true`, or `false` |
 | `DB_SSL_REJECT_UNAUTHORIZED` | Optional (default `true`) | Set `false` only if using self-signed/Render-managed external certs without custom CA |
 | `TOKEN_ENCRYPTION_KEY` | Required for token encryption | 64-char hex string or 32-byte base64 key for AES-256-GCM |
@@ -198,6 +201,15 @@ Example response:
 
 ### `GET /api/v1/status`
 Returns basic non-sensitive service metadata (`service`, `brand`, `apiVersion`, `environment`, `uptimeSeconds`, `timestamp`, and boolean `capabilities`).
+
+### `GET /api/v1/auth/me` *(Protected)*
+Requires `Authorization: Bearer <firebase-id-token>`. Verifies the Firebase ID token via Firebase Admin SDK and returns the authenticated identity (`uid`, `email`, `emailVerified`, `displayName`, `photoURL`).
+
+### `GET /api/v1/user/profile` *(Protected)*
+Requires `Authorization: Bearer <firebase-id-token>`. Fetches (or initializes on first login) the user's profile document in Cloud Firestore (`users/{uid}`).
+
+### `PUT /api/v1/user/profile` *(Protected)*
+Requires `Authorization: Bearer <firebase-id-token>`. Updates `displayName` and optional `photoURL` in Cloud Firestore (`users/{uid}`) for the authenticated user only and records an event in `audit_logs`.
 
 ---
 

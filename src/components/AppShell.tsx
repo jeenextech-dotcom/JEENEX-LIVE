@@ -16,6 +16,7 @@ interface AppShellProps {
   currentScreen: AppScreen;
   title: string;
   userName: string;
+  userEmail?: string;
   showBackButton: boolean;
   hideBottomBar?: boolean;
   onBack: () => void;
@@ -35,6 +36,7 @@ export function AppShell({
   currentScreen,
   title,
   userName,
+  userEmail,
   showBackButton,
   hideBottomBar = false,
   onBack,
@@ -102,7 +104,9 @@ export function AppShell({
             </span>
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-white">{userName}</p>
-              <p className="truncate text-xs text-slate-300">JEENEX.TECH · v1.0</p>
+              <p className="truncate text-xs text-slate-300">
+                {userEmail || 'JEENEX.TECH · v1.0'}
+              </p>
             </div>
           </button>
         </div>

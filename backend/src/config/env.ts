@@ -97,6 +97,40 @@ const rawEnvSchema = z.object({
     .refine((val) => !val || isValidEncryptionKeyFormat(val), {
       message: 'TOKEN_ENCRYPTION_KEY must be a 64-character hex string or a 32-byte base64 string.',
     }),
+  FIREBASE_PROJECT_ID: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed ? trimmed : undefined;
+    }),
+  FIREBASE_CLIENT_EMAIL: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed ? trimmed : undefined;
+    })
+    .refine((val) => !val || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val), {
+      message: 'FIREBASE_CLIENT_EMAIL must be a valid service account email address.',
+    }),
+  FIREBASE_PRIVATE_KEY: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      if (!trimmed) return undefined;
+      return trimmed.replace(/\\n/g, '\n');
+    })
+    .refine(
+      (val) =>
+        !val ||
+        (val.includes('-----BEGIN PRIVATE KEY-----') &&
+          val.includes('-----END PRIVATE KEY-----')),
+      {
+        message: 'FIREBASE_PRIVATE_KEY must be a valid PEM private key.',
+      }
+    ),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -108,6 +142,9 @@ export interface AppEnv {
   DB_SSL: 'auto' | 'true' | 'false';
   DB_SSL_REJECT_UNAUTHORIZED: boolean;
   TOKEN_ENCRYPTION_KEY?: string;
+  FIREBASE_PROJECT_ID?: string;
+  FIREBASE_CLIENT_EMAIL?: string;
+  FIREBASE_PRIVATE_KEY?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   API_VERSION: 'v1';
 }
@@ -115,6 +152,15 @@ export interface AppEnv {
 export function parseEnv(source: Record<string, string | undefined> = process.env): AppEnv {
   const parsed = rawEnvSchema.parse(source);
   const frontendOrigins = normalizeFrontendOrigins(parsed.FRONTEND_URL, parsed.NODE_ENV);
+
+  if (
+    (parsed.FIREBASE_CLIENT_EMAIL && !parsed.FIREBASE_PRIVATE_KEY) ||
+    (!parsed.FIREBASE_CLIENT_EMAIL && parsed.FIREBASE_PRIVATE_KEY)
+  ) {
+    throw new Error(
+      'FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY must both be provided together.'
+    );
+  }
 
   return {
     NODE_ENV: parsed.NODE_ENV,
@@ -124,6 +170,11 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     DB_SSL: parsed.DB_SSL,
     DB_SSL_REJECT_UNAUTHORIZED: parsed.DB_SSL_REJECT_UNAUTHORIZED,
     TOKEN_ENCRYPTION_KEY: parsed.TOKEN_ENCRYPTION_KEY,
+    FIREBASE_PROJECT_ID:
+      parsed.FIREBASE_PROJECT_ID ??
+      (parsed.FIREBASE_CLIENT_EMAIL ? 'jeenex-live' : undefined),
+    FIREBASE_CLIENT_EMAIL: parsed.FIREBASE_CLIENT_EMAIL,
+    FIREBASE_PRIVATE_KEY: parsed.FIREBASE_PRIVATE_KEY,
     LOG_LEVEL: parsed.LOG_LEVEL,
     API_VERSION: 'v1',
   };

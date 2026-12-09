@@ -48,6 +48,9 @@ export function HomeDashboardScreen({
               <h2 className="font-display text-xl font-bold text-[#0A1E4D] sm:text-2xl">
                 Hello, {user.name}
               </h2>
+              {user.email && (
+                <p className="text-xs font-medium text-slate-500">{user.email}</p>
+              )}
               <p className="mt-0.5 text-sm text-slate-600">
                 Ready to Go Live? ·{' '}
                 <span className="font-medium text-[#0D47A1] tabular-nums">

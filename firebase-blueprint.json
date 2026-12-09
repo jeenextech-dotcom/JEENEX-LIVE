@@ -1,0 +1,230 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated JEENEX LIVE user profile keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Permanent Firebase Authentication UID."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "PlatformConnection": {
+      "title": "PlatformConnection",
+      "description": "Backend-managed streaming platform OAuth connection. Never exposed to frontend Firestore clients.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["youtube", "facebook", "instagram"]
+        },
+        "connectionStatus": {
+          "type": "string",
+          "enum": ["connected", "disconnected", "expired", "revoked", "error"]
+        },
+        "encryptedToken": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "tokenExpiry": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "platform", "connectionStatus", "createdAt", "updatedAt"]
+    },
+    "LiveSession": {
+      "title": "LiveSession",
+      "description": "Multi-platform live broadcast session owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "status": {
+          "type": "string",
+          "enum": ["preparing", "live", "ended", "failed", "cancelled"]
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "status", "createdAt"]
+    },
+    "LiveSessionDestination": {
+      "title": "LiveSessionDestination",
+      "description": "Per-platform broadcast destination status linked to a live session.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["youtube", "facebook", "instagram"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "connecting", "live", "reconnecting", "ended", "failed", "disconnected"]
+        },
+        "errorMessage": {
+          "type": "string",
+          "maxLength": 1000
+        }
+      },
+      "required": ["sessionId", "platform", "status"]
+    },
+    "ScheduledLive": {
+      "title": "ScheduledLive",
+      "description": "Planned upcoming live broadcast scheduled by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "scheduledAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "platforms": {
+          "type": "array",
+          "description": "Target platforms selected for the scheduled broadcast."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["scheduled", "live", "completed", "cancelled"]
+        }
+      },
+      "required": ["userId", "title", "scheduledAt", "platforms", "status"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable backend-written security and operational audit event.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "metadata": {
+          "type": "object"
+        }
+      },
+      "required": ["userId", "action", "timestamp"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/User"
+      },
+      "description": "Private user profile documents keyed by Firebase UID."
+    },
+    "/platform_connections/{connectionId}": {
+      "schema": {
+        "$ref": "#/entities/PlatformConnection"
+      },
+      "description": "Backend-only encrypted social platform tokens and connection states."
+    },
+    "/live_sessions/{sessionId}": {
+      "schema": {
+        "$ref": "#/entities/LiveSession"
+      },
+      "description": "User live broadcast sessions."
+    },
+    "/live_session_destinations/{destinationId}": {
+      "schema": {
+        "$ref": "#/entities/LiveSessionDestination"
+      },
+      "description": "Per-platform destination states linked to live_sessions."
+    },
+    "/scheduled_lives/{scheduleId}": {
+      "schema": {
+        "$ref": "#/entities/ScheduledLive"
+      },
+      "description": "User-scheduled upcoming live broadcasts."
+    },
+    "/audit_logs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Backend-written audit log entries readable only by the owning user."
+    }
+  }
+}

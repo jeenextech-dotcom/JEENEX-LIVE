@@ -46,18 +46,23 @@ export function AuthScreen({
   onEnterPrototypePreview,
 }: AuthScreenProps) {
   const [isChecking, setIsChecking] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [devNotice, setDevNotice] = useState<
     Extract<GoogleAuthStartResult, {status: 'unconfigured_prototype'}> | null
   >(null);
 
   const handleContinueWithGoogle = async () => {
     setIsChecking(true);
+    setAuthError(null);
+    setDevNotice(null);
     try {
       const result = await startGoogleSignIn();
       if (result.status === 'authenticated') {
         onGoogleAuthenticated(result.identity, result.isNewUser);
-      } else {
+      } else if (result.status === 'unconfigured_prototype') {
         setDevNotice(result);
+      } else {
+        setAuthError(result.message);
       }
     } finally {
       setIsChecking(false);
@@ -89,7 +94,7 @@ export function AuthScreen({
             className="flex h-12 w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-slate-800 shadow-xs transition-colors hover:border-slate-400 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6A00] disabled:opacity-60 cursor-pointer"
           >
             <GoogleGLogo />
-            <span>{isChecking ? 'Checking Google Sign-In...' : 'Continue with Google'}</span>
+            <span>{isChecking ? 'Signing in with Google...' : 'Continue with Google'}</span>
           </button>
 
           <p className="mt-3.5 flex items-center justify-center gap-1.5 text-center text-xs font-medium text-slate-500">
@@ -98,7 +103,20 @@ export function AuthScreen({
           </p>
         </div>
 
-        {/* Honest Development / Prototype State when real Google OAuth is not yet configured */}
+        {authError && (
+          <div
+            role="alert"
+            className="mt-5 flex items-start gap-2.5 rounded-xl border border-[#E53935]/25 bg-[#E53935]/5 p-3.5 text-left"
+          >
+            <AlertCircle
+              className="mt-0.5 h-4 w-4 shrink-0 text-[#E53935]"
+              aria-hidden="true"
+            />
+            <p className="text-xs leading-relaxed text-slate-700">{authError}</p>
+          </div>
+        )}
+
+        {/* Honest Development / Prototype State when Firebase Web config is not yet set */}
         {devNotice && (
           <div
             role="status"
