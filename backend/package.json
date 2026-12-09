@@ -1,0 +1,37 @@
+{
+  "name": "jeenex-live-backend",
+  "version": "1.0.0",
+  "description": "JEENEX LIVE multi-platform live streaming backend API and PostgreSQL foundation by JEENEX.TECH",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc && node -e \"const fs=require('fs');fs.cpSync('migrations','dist/migrations',{recursive:true});\"",
+    "start": "node dist/server.js",
+    "lint": "tsc --noEmit",
+    "migrate": "tsx src/db/migrate.ts",
+    "migrate:status": "tsx src/db/migrate.ts --status",
+    "migrate:validate": "tsx src/db/migrate.ts --validate",
+    "migrate:prod": "node dist/db/migrate.js",
+    "test": "tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "helmet": "^8.1.0",
+    "pg": "^8.16.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.14.0",
+    "@types/pg": "^8.15.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,143 @@
+import dotenv from 'dotenv';
+import {z} from 'zod';
+
+dotenv.config({quiet: true});
+
+const PLACEHOLDER_OR_WILDCARD = new Set(['*', 'null']);
+
+function normalizeFrontendOrigins(rawValue: string | undefined, nodeEnv: string): string[] {
+  const trimmed = rawValue?.trim() ?? '';
+
+  if (!trimmed) {
+    if (nodeEnv === 'production') {
+      throw new Error(
+        'FRONTEND_URL is required in production and must list one or more explicit http(s) origins (wildcard * is not allowed).'
+      );
+    }
+    return ['http://localhost:3000', 'http://127.0.0.1:3000'];
+  }
+
+  const parts = trimmed
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+
+  if (parts.length === 0) {
+    throw new Error('FRONTEND_URL must contain at least one valid origin URL.');
+  }
+
+  const normalized: string[] = [];
+  for (const part of parts) {
+    if (PLACEHOLDER_OR_WILDCARD.has(part) || part.includes('*')) {
+      throw new Error('Wildcard origins (*) are not permitted in FRONTEND_URL.');
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(part);
+    } catch {
+      throw new Error(`Invalid FRONTEND_URL origin: "${part}"`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`FRONTEND_URL origin must use http or https: "${part}"`);
+    }
+    normalized.push(parsed.origin);
+  }
+
+  return Array.from(new Set(normalized));
+}
+
+export function isValidEncryptionKeyFormat(rawKey: string): boolean {
+  const trimmed = rawKey.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return true;
+  }
+  try {
+    const decoded = Buffer.from(trimmed, 'base64');
+    return decoded.length === 32 && decoded.toString('base64') === trimmed;
+  } catch {
+    return false;
+  }
+}
+
+const rawEnvSchema = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  FRONTEND_URL: z.string().optional(),
+  DATABASE_URL: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed ? trimmed : undefined;
+    })
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'postgres:' || parsed.protocol === 'postgresql:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'DATABASE_URL must be a valid postgres:// or postgresql:// connection URL.'}
+    ),
+  DB_SSL: z.enum(['auto', 'true', 'false']).default('auto'),
+  DB_SSL_REJECT_UNAUTHORIZED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  TOKEN_ENCRYPTION_KEY: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed ? trimmed : undefined;
+    })
+    .refine((val) => !val || isValidEncryptionKeyFormat(val), {
+      message: 'TOKEN_ENCRYPTION_KEY must be a 64-character hex string or a 32-byte base64 string.',
+    }),
+  LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+});
+
+export interface AppEnv {
+  NODE_ENV: 'development' | 'test' | 'production';
+  PORT: number;
+  FRONTEND_ORIGINS: string[];
+  DATABASE_URL?: string;
+  DB_SSL: 'auto' | 'true' | 'false';
+  DB_SSL_REJECT_UNAUTHORIZED: boolean;
+  TOKEN_ENCRYPTION_KEY?: string;
+  LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
+  API_VERSION: 'v1';
+}
+
+export function parseEnv(source: Record<string, string | undefined> = process.env): AppEnv {
+  const parsed = rawEnvSchema.parse(source);
+  const frontendOrigins = normalizeFrontendOrigins(parsed.FRONTEND_URL, parsed.NODE_ENV);
+
+  return {
+    NODE_ENV: parsed.NODE_ENV,
+    PORT: parsed.PORT,
+    FRONTEND_ORIGINS: frontendOrigins,
+    DATABASE_URL: parsed.DATABASE_URL,
+    DB_SSL: parsed.DB_SSL,
+    DB_SSL_REJECT_UNAUTHORIZED: parsed.DB_SSL_REJECT_UNAUTHORIZED,
+    TOKEN_ENCRYPTION_KEY: parsed.TOKEN_ENCRYPTION_KEY,
+    LOG_LEVEL: parsed.LOG_LEVEL,
+    API_VERSION: 'v1',
+  };
+}
+
+let cachedEnv: AppEnv | null = null;
+
+export function getEnv(): AppEnv {
+  if (!cachedEnv) {
+    cachedEnv = parseEnv(process.env);
+  }
+  return cachedEnv;
+}
+
+export function resetEnvCacheForTests(): void {
+  cachedEnv = null;
+}
