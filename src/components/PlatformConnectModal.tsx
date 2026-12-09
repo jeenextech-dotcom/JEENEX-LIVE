@@ -98,14 +98,14 @@ export function PlatformConnectModal({
           </div>
 
           <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 text-xs text-slate-600">
-            <p className="font-semibold text-slate-800">Simulated Permissions:</p>
+            <p className="font-semibold text-slate-800">Requested Official Permissions:</p>
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-              <span>Create &amp; manage live video stream</span>
+              <CheckCircle2 className="h-4 w-4 text-[#0D47A1] shrink-0" aria-hidden="true" />
+              <span>Create &amp; manage live broadcasts, videos &amp; Reels</span>
             </div>
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
-              <span>Read simulated viewer &amp; chat metrics</span>
+              <CheckCircle2 className="h-4 w-4 text-[#0D47A1] shrink-0" aria-hidden="true" />
+              <span>Requires backend OAuth keys before real platform publishing</span>
             </div>
           </div>
 

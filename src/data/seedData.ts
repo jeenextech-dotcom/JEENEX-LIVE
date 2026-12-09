@@ -162,4 +162,7 @@ export const INITIAL_PROTOTYPE_STATE: PrototypePersistedState = {
   schedules: DEFAULT_SCHEDULES,
   history: DEFAULT_HISTORY,
   settings: DEFAULT_SETTINGS,
+  publishingJobs: [],
+  contentLibrary: [],
+  latestCompletedLive: null,
 };

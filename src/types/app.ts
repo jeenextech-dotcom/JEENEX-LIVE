@@ -4,6 +4,10 @@ export type AppScreen =
   | 'dashboard'
   | 'studio'
   | 'broadcast'
+  | 'live_completed'
+  | 'upload_video'
+  | 'upload_shorts'
+  | 'content'
   | 'schedule'
   | 'history'
   | 'settings';

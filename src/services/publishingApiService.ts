@@ -1,0 +1,399 @@
+import {
+  collection,
+  doc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import type {PlatformAccount, PlatformId} from '../types/app';
+import type {
+  ContentLibraryRecord,
+  FacebookContentPayload,
+  InstagramContentPayload,
+  JobOverallStatus,
+  PlatformPublishStatus,
+  PublishingJobRecord,
+  PublishingSourceType,
+  ThumbnailReference,
+  VideoFileReference,
+  YouTubeContentPayload,
+} from '../types/publishing';
+import {getFirebaseDb, isFirebaseConfigured} from './firebaseClient';
+import {getCurrentFirebaseIdToken} from './googleAuthService';
+import {validatePublishingClient} from './mediaValidationService';
+
+export function getBackendApiBaseUrl(): string | null {
+  const raw = (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim();
+  if (!raw) return null;
+  return raw.replace(/\/+$/, '');
+}
+
+export interface SubmitPublishingJobParams {
+  userId: string;
+  idempotencyKey?: string;
+  mode: 'draft' | 'publish';
+  sourceType: PublishingSourceType;
+  videoFileReference: VideoFileReference;
+  thumbnailReference: ThumbnailReference | null;
+  youtubeContent: YouTubeContentPayload;
+  facebookContent: FacebookContentPayload;
+  instagramContent: InstagramContentPayload;
+  platforms: Record<PlatformId, PlatformAccount>;
+}
+
+function buildContentTitle(params: {
+  youtubeContent: YouTubeContentPayload;
+  facebookContent: FacebookContentPayload;
+  instagramContent: InstagramContentPayload;
+  videoFileReference: VideoFileReference;
+}): string {
+  return (
+    params.youtubeContent.title.trim() ||
+    params.facebookContent.title?.trim() ||
+    params.facebookContent.caption.trim().slice(0, 80) ||
+    params.instagramContent.caption.trim().slice(0, 80) ||
+    params.videoFileReference.fileName ||
+    'Untitled Creator Content'
+  );
+}
+
+export function buildContentLibraryFromJob(job: PublishingJobRecord): ContentLibraryRecord {
+  return {
+    contentId: job.jobId,
+    userId: job.userId,
+    jobId: job.jobId,
+    sourceType: job.sourceType,
+    title: buildContentTitle(job),
+    thumbnailName: job.thumbnailReference?.fileName ?? null,
+    durationSeconds: job.videoFileReference.durationSeconds,
+    aspectRatio: job.videoFileReference.aspectRatio ?? null,
+    overallStatus: job.overallStatus,
+    platformStatuses: {...job.platformStatuses},
+    publishedUrls: {...job.publishedUrls},
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+  };
+}
+
+function computeOverallStatus(
+  statuses: Record<PlatformId, PlatformPublishStatus>
+): JobOverallStatus {
+  const active = (['youtube', 'facebook', 'instagram'] as PlatformId[])
+    .map((p) => statuses[p])
+    .filter((s) => s !== 'not_selected');
+  if (active.length === 0 || active.every((s) => s === 'draft')) return 'draft';
+  if (active.some((s) => s === 'uploading' || s === 'processing')) return 'publishing';
+  if (active.every((s) => s === 'published')) return 'published';
+  const hasPublished = active.some((s) => s === 'published');
+  const hasFailed = active.some((s) => s === 'failed');
+  const hasPending = active.some((s) => s === 'integration_pending');
+  if (hasPublished && (hasFailed || hasPending)) return 'partial_failed';
+  if (hasFailed) return hasPending ? 'partial_failed' : 'failed';
+  if (hasPending) return 'integration_pending';
+  return 'waiting';
+}
+
+async function saveDraftToFirestoreClient(job: PublishingJobRecord): Promise<void> {
+  if (!isFirebaseConfigured() || job.overallStatus !== 'draft') return;
+  const db = getFirebaseDb();
+  if (!db) return;
+  try {
+    await setDoc(doc(db, 'publishing_jobs', job.jobId), job, {merge: true});
+    const contentRecord = buildContentLibraryFromJob(job);
+    await setDoc(doc(db, 'content_library', contentRecord.contentId), contentRecord, {
+      merge: true,
+    });
+  } catch {
+    // Keep local storage draft intact even if Firestore client rule/auth check fails offline
+  }
+}
+
+export async function fetchUserPublishingJobsFromCloud(
+  userId: string
+): Promise<PublishingJobRecord[] | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (baseUrl && idToken) {
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/publishing/jobs`, {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      if (response.ok) {
+        const json = (await response.json()) as {
+          success: boolean;
+          data?: {jobs?: PublishingJobRecord[]};
+        };
+        if (json.success && json.data?.jobs) {
+          return json.data.jobs;
+        }
+      }
+    } catch {
+      // Fallback safely to Firestore/local
+    }
+  }
+
+  if (isFirebaseConfigured() && idToken) {
+    const db = getFirebaseDb();
+    if (db) {
+      try {
+        const q = query(
+          collection(db, 'publishing_jobs'),
+          where('userId', '==', userId),
+          orderBy('createdAt', 'desc'),
+          limit(40)
+        );
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => d.data() as PublishingJobRecord);
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export async function submitPublishingJobToBackendOrHonestLocal(
+  params: SubmitPublishingJobParams
+): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+
+  if (baseUrl && idToken) {
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/publishing/jobs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          idempotencyKey: params.idempotencyKey,
+          mode: params.mode,
+          sourceType: params.sourceType,
+          videoFileReference: params.videoFileReference,
+          thumbnailReference: params.thumbnailReference,
+          youtubeContent: params.youtubeContent,
+          facebookContent: params.facebookContent,
+          instagramContent: params.instagramContent,
+        }),
+      });
+      if (response.ok) {
+        const json = (await response.json()) as {
+          success: boolean;
+          data?: {job?: PublishingJobRecord};
+        };
+        if (json.success && json.data?.job) {
+          return json.data.job;
+        }
+      }
+    } catch {
+      // Fall through to honest validation / draft / integration_pending record
+    }
+  }
+
+  const now = new Date().toISOString();
+  const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  if (params.mode === 'draft') {
+    const draftJob: PublishingJobRecord = {
+      jobId,
+      userId: params.userId,
+      idempotencyKey: params.idempotencyKey,
+      sourceType: params.sourceType,
+      videoFileReference: params.videoFileReference,
+      thumbnailReference: params.thumbnailReference,
+      youtubeContent: params.youtubeContent,
+      facebookContent: params.facebookContent,
+      instagramContent: params.instagramContent,
+      platformStatuses: {
+        youtube: params.youtubeContent.enabled ? 'draft' : 'not_selected',
+        facebook: params.facebookContent.enabled ? 'draft' : 'not_selected',
+        instagram: params.instagramContent.enabled ? 'draft' : 'not_selected',
+      },
+      platformPostIds: {youtube: null, facebook: null, instagram: null},
+      publishedUrls: {youtube: null, facebook: null, instagram: null},
+      retryInformation: {
+        youtube: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+        facebook: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+        instagram: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+      },
+      overallStatus: 'draft',
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+    await saveDraftToFirestoreClient(draftJob);
+    return draftJob;
+  }
+
+  // Honest execution when official OAuth/backend credentials are not yet wired:
+  // Check platform-specific rules cleanly; never fabricate success/URLs.
+  const validation = validatePublishingClient({
+    sourceType: params.sourceType,
+    video: params.videoFileReference,
+    platforms: params.platforms,
+    youtubeContent: params.youtubeContent,
+    facebookContent: params.facebookContent,
+    instagramContent: params.instagramContent,
+  });
+
+  const buildPlatformResult = (
+    platform: PlatformId,
+    enabled: boolean
+  ): {
+    status: PlatformPublishStatus;
+    error: string | null;
+    errorCode: string | null;
+  } => {
+    if (!enabled) {
+      return {status: 'not_selected', error: null, errorCode: null};
+    }
+    const check = validation.checks[platform];
+    if (!check.valid) {
+      return {
+        status: 'failed',
+        error: check.errors.join(' '),
+        errorCode: `${platform.toUpperCase()}_VALIDATION_FAILED`,
+      };
+    }
+    return {
+      status: 'integration_pending',
+      error:
+        params.platforms[platform].status !== 'connected'
+          ? `${params.platforms[platform].name} OAuth authorization is required before publishing.`
+          : `Official ${params.platforms[platform].name} upload API credentials & media upload stream must be configured on the backend.`,
+      errorCode: 'INTEGRATION_PENDING',
+    };
+  };
+
+  const ytRes = buildPlatformResult('youtube', params.youtubeContent.enabled);
+  const fbRes = buildPlatformResult('facebook', params.facebookContent.enabled);
+  const igRes = buildPlatformResult('instagram', params.instagramContent.enabled);
+
+  const platformStatuses: Record<PlatformId, PlatformPublishStatus> = {
+    youtube: ytRes.status,
+    facebook: fbRes.status,
+    instagram: igRes.status,
+  };
+
+  return {
+    jobId,
+    userId: params.userId,
+    idempotencyKey: params.idempotencyKey,
+    sourceType: params.sourceType,
+    videoFileReference: params.videoFileReference,
+    thumbnailReference: params.thumbnailReference,
+    youtubeContent: params.youtubeContent,
+    facebookContent: params.facebookContent,
+    instagramContent: params.instagramContent,
+    platformStatuses,
+    platformPostIds: {youtube: null, facebook: null, instagram: null},
+    publishedUrls: {youtube: null, facebook: null, instagram: null},
+    retryInformation: {
+      youtube: {
+        attempts: params.youtubeContent.enabled ? 1 : 0,
+        lastError: ytRes.error,
+        lastErrorCode: ytRes.errorCode,
+        lastAttemptAt: params.youtubeContent.enabled ? now : null,
+      },
+      facebook: {
+        attempts: params.facebookContent.enabled ? 1 : 0,
+        lastError: fbRes.error,
+        lastErrorCode: fbRes.errorCode,
+        lastAttemptAt: params.facebookContent.enabled ? now : null,
+      },
+      instagram: {
+        attempts: params.instagramContent.enabled ? 1 : 0,
+        lastError: igRes.error,
+        lastErrorCode: igRes.errorCode,
+        lastAttemptAt: params.instagramContent.enabled ? now : null,
+      },
+    },
+    overallStatus: computeOverallStatus(platformStatuses),
+    createdAt: now,
+    updatedAt: now,
+    completedAt: null,
+  };
+}
+
+export async function retryPublishingJobViaBackendOrHonestLocal(
+  job: PublishingJobRecord,
+  targetPlatforms: PlatformId[],
+  platforms: Record<PlatformId, PlatformAccount>
+): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+
+  if (baseUrl && idToken) {
+    try {
+      const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/${job.jobId}/retry`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({platforms: targetPlatforms}),
+      });
+      if (response.ok) {
+        const json = (await response.json()) as {
+          success: boolean;
+          data?: {job?: PublishingJobRecord};
+        };
+        if (json.success && json.data?.job) {
+          return json.data.job;
+        }
+      }
+    } catch {
+      // Fallback honestly below
+    }
+  }
+
+  const now = new Date().toISOString();
+  const validation = validatePublishingClient({
+    sourceType: job.sourceType,
+    video: job.videoFileReference,
+    platforms,
+    youtubeContent: job.youtubeContent,
+    facebookContent: job.facebookContent,
+    instagramContent: job.instagramContent,
+  });
+
+  const nextStatuses = {...job.platformStatuses};
+  const nextRetries = {...job.retryInformation};
+
+  for (const platform of targetPlatforms) {
+    if (nextStatuses[platform] === 'published') continue;
+    const check = validation.checks[platform];
+    const prev = nextRetries[platform];
+    if (!check.valid) {
+      nextStatuses[platform] = 'failed';
+      nextRetries[platform] = {
+        attempts: prev.attempts + 1,
+        lastError: check.errors.join(' '),
+        lastErrorCode: `${platform.toUpperCase()}_VALIDATION_FAILED`,
+        lastAttemptAt: now,
+      };
+    } else {
+      nextStatuses[platform] = 'integration_pending';
+      nextRetries[platform] = {
+        attempts: prev.attempts + 1,
+        lastError: `Official ${platforms[platform].name} API credentials & media stream are not configured on the backend yet.`,
+        lastErrorCode: 'INTEGRATION_PENDING',
+        lastAttemptAt: now,
+      };
+    }
+  }
+
+  return {
+    ...job,
+    platformStatuses: nextStatuses,
+    retryInformation: nextRetries,
+    overallStatus: computeOverallStatus(nextStatuses),
+    updatedAt: now,
+  };
+}

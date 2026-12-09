@@ -8,39 +8,12 @@ interface JeenexLogoProps {
 export function JeenexLogo({size = 'md', showTagline = false}: JeenexLogoProps) {
   if (size === 'sm') {
     return (
-      <div className="inline-flex items-center gap-2 whitespace-nowrap shrink-0">
-        <svg
-          width="28"
-          height="24"
-          viewBox="0 0 64 54"
-          fill="none"
-          aria-hidden="true"
-          className="shrink-0"
-        >
-          <path
-            d="M16 20C16 14 21 10 27 10H35L42 15V23H16V20Z"
-            fill="#FFFFFF"
-            fillOpacity="0.92"
-          />
-          <path
-            d="M36 9C42 9 47 14 47 20"
-            stroke="#E53935"
-            strokeWidth="4"
-            strokeLinecap="round"
-          />
-          <path
-            d="M39 3C48 3 54 10 54 19"
-            stroke="#E53935"
-            strokeWidth="4"
-            strokeLinecap="round"
-          />
-          <path
-            d="M12 24C8 34 15 44 28 45L49 45"
-            stroke="#FF6A00"
-            strokeWidth="4.5"
-            strokeLinecap="round"
-          />
-        </svg>
+      <div className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
+        <img
+          src="/pwa-192x192.png"
+          alt="JEENEX LIVE Logo"
+          className="h-8 w-8 rounded-lg object-contain shrink-0"
+        />
         <span className="font-display text-base font-bold tracking-tight text-white">
           JEENEX{' '}
           <span className="inline-block rounded bg-[#E53935] px-1.5 py-0.5 text-xs font-bold tracking-wide text-white">
@@ -51,76 +24,16 @@ export function JeenexLogo({size = 'md', showTagline = false}: JeenexLogoProps) 
     );
   }
 
-  const widthClass = size === 'lg' ? 'w-56' : 'w-44';
+  const dimClass = size === 'lg' ? 'h-48 w-48 sm:h-56 sm:w-56' : 'h-36 w-36';
 
   return (
     <div className="flex flex-col items-center text-center">
-      <div className={`flex flex-col items-center ${widthClass}`}>
-        <svg
-          viewBox="0 0 220 128"
-          fill="none"
-          aria-label="JEENEX LIVE Logo"
-          className="w-full h-auto"
-        >
-          {/* Camera & broadcast wave icon */}
-          <path
-            d="M72 44C72 34 80 28 90 28H106L118 35V49H72V44Z"
-            fill="#E2E8F0"
-          />
-          <rect x="64" y="34" width="12" height="12" rx="3" fill="#CBD5E1" />
-          <path
-            d="M112 21C124 21 133 30 133 42"
-            stroke="#E53935"
-            strokeWidth="6"
-            strokeLinecap="round"
-          />
-          <path
-            d="M117 10C136 10 148 24 148 42"
-            stroke="#E53935"
-            strokeWidth="6"
-            strokeLinecap="round"
-          />
-          {/* Orange orbital arc */}
-          <path
-            d="M44 52C20 62 18 92 42 104C58 112 94 114 134 114"
-            stroke="#FF6A00"
-            strokeWidth="6"
-            strokeLinecap="round"
-          />
-          <path
-            d="M168 48C184 52 192 64 188 76"
-            stroke="#FF6A00"
-            strokeWidth="5"
-            strokeLinecap="round"
-          />
-          {/* JEENEX wordmark */}
-          <text
-            x="110"
-            y="77"
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontFamily="Outfit, sans-serif"
-            fontWeight="700"
-            fontSize="33"
-            letterSpacing="1.5"
-          >
-            JEENEX
-          </text>
-          {/* LIVE badge */}
-          <rect x="68" y="86" width="84" height="30" rx="7" fill="#E53935" />
-          <text
-            x="110"
-            y="107"
-            textAnchor="middle"
-            fill="#FFFFFF"
-            fontFamily="Outfit, sans-serif"
-            fontWeight="700"
-            fontSize="20"
-            letterSpacing="2"
-          >
-            LIVE
-          </text>
-        </svg>
+      <div className={`overflow-hidden rounded-3xl shadow-2xl ${dimClass}`}>
+        <img
+          src="/jeenex-logo.png"
+          alt="JEENEX LIVE — One App. Live Everywhere."
+          className="h-full w-full object-contain"
+        />
       </div>
       {showTagline && (
         <p className="mt-3 font-display text-base font-medium text-white/95">

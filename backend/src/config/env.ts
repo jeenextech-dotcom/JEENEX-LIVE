@@ -131,6 +131,25 @@ const rawEnvSchema = z.object({
         message: 'FIREBASE_PRIVATE_KEY must be a valid PEM private key.',
       }
     ),
+  YOUTUBE_CLIENT_ID: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  YOUTUBE_CLIENT_SECRET: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  META_APP_ID: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  META_APP_SECRET: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  MEDIA_STORAGE_PROVIDER: z
+    .enum(['none', 'external_url', 's3_compatible'])
+    .default('external_url'),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -145,6 +164,11 @@ export interface AppEnv {
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_CLIENT_EMAIL?: string;
   FIREBASE_PRIVATE_KEY?: string;
+  YOUTUBE_CLIENT_ID?: string;
+  YOUTUBE_CLIENT_SECRET?: string;
+  META_APP_ID?: string;
+  META_APP_SECRET?: string;
+  MEDIA_STORAGE_PROVIDER: 'none' | 'external_url' | 's3_compatible';
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   API_VERSION: 'v1';
 }
@@ -175,6 +199,11 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
       (parsed.FIREBASE_CLIENT_EMAIL ? 'jeenex-live' : undefined),
     FIREBASE_CLIENT_EMAIL: parsed.FIREBASE_CLIENT_EMAIL,
     FIREBASE_PRIVATE_KEY: parsed.FIREBASE_PRIVATE_KEY,
+    YOUTUBE_CLIENT_ID: parsed.YOUTUBE_CLIENT_ID,
+    YOUTUBE_CLIENT_SECRET: parsed.YOUTUBE_CLIENT_SECRET,
+    META_APP_ID: parsed.META_APP_ID,
+    META_APP_SECRET: parsed.META_APP_SECRET,
+    MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
     LOG_LEVEL: parsed.LOG_LEVEL,
     API_VERSION: 'v1',
   };

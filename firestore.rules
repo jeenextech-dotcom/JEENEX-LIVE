@@ -45,23 +45,25 @@ service cloud.firestore {
 
     function isValidUserPayload(data) {
       return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'planTier', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && isOptionalString(data, 'photoURL', 1000)
+        && (!('planTier' in data) || data.planTier in ['free_personal', 'creator', 'professional'])
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidLiveSessionPayload(data) {
       return data.keys().hasAll(['userId', 'title', 'status', 'createdAt'])
-        && data.keys().hasOnly(['userId', 'title', 'status', 'startedAt', 'endedAt', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'title', 'status', 'durationSeconds', 'startedAt', 'endedAt', 'createdAt'])
         && isValidId(data.userId)
         && data.userId == request.auth.uid
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
-        && data.status in ['preparing', 'live', 'ended', 'failed', 'cancelled']
+        && data.status in ['preparing', 'live', 'live_completed', 'ended', 'failed', 'cancelled']
+        && (!('durationSeconds' in data) || data.durationSeconds is number)
         && (!('startedAt' in data) || data.startedAt == null || data.startedAt is timestamp)
         && (!('endedAt' in data) || data.endedAt == null || data.endedAt is timestamp)
         && data.createdAt is timestamp;
@@ -76,6 +78,76 @@ service cloud.firestore {
         && data.scheduledAt is timestamp
         && isValidPlatformList(data.platforms)
         && data.status in ['scheduled', 'live', 'completed', 'cancelled'];
+    }
+
+    function isValidDraftPublishingJobPayload(data, jobId) {
+      return data.keys().hasAll([
+          'jobId', 'userId', 'sourceType', 'videoFileReference',
+          'youtubeContent', 'facebookContent', 'instagramContent',
+          'platformStatuses', 'platformPostIds', 'publishedUrls',
+          'retryInformation', 'overallStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'jobId', 'userId', 'sourceType', 'videoFileReference', 'thumbnailReference',
+          'youtubeContent', 'facebookContent', 'instagramContent',
+          'platformStatuses', 'platformPostIds', 'publishedUrls',
+          'retryInformation', 'overallStatus', 'createdAt', 'updatedAt', 'completedAt'
+        ])
+        && isValidId(data.jobId)
+        && data.jobId == jobId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.sourceType in ['live_recording', 'video', 'short']
+        && data.videoFileReference is map
+        && (!('thumbnailReference' in data) || data.thumbnailReference == null || data.thumbnailReference is map)
+        && data.youtubeContent is map
+        && data.facebookContent is map
+        && data.instagramContent is map
+        && data.platformStatuses is map
+        && data.platformPostIds is map
+        && data.publishedUrls is map
+        && data.retryInformation is map
+        // Clients may only create or update drafts directly; actual publishing states & URLs are backend Admin SDK only
+        && data.overallStatus == 'draft'
+        && data.platformStatuses.youtube in ['not_selected', 'waiting', 'draft']
+        && data.platformStatuses.facebook in ['not_selected', 'waiting', 'draft']
+        && data.platformStatuses.instagram in ['not_selected', 'waiting', 'draft']
+        && data.platformPostIds.youtube == null
+        && data.platformPostIds.facebook == null
+        && data.platformPostIds.instagram == null
+        && data.publishedUrls.youtube == null
+        && data.publishedUrls.facebook == null
+        && data.publishedUrls.instagram == null
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDraftContentLibraryPayload(data, contentId) {
+      return data.keys().hasAll([
+          'contentId', 'userId', 'sourceType', 'title',
+          'overallStatus', 'platformStatuses', 'publishedUrls',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'contentId', 'userId', 'jobId', 'sourceType', 'title',
+          'thumbnailName', 'durationSeconds', 'aspectRatio',
+          'overallStatus', 'platformStatuses', 'publishedUrls',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.contentId)
+        && data.contentId == contentId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isOptionalString(data, 'jobId', 128)
+        && data.sourceType in ['live_recording', 'video', 'short']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isOptionalString(data, 'thumbnailName', 255)
+        && isOptionalString(data, 'aspectRatio', 32)
+        && data.overallStatus == 'draft'
+        && data.platformStatuses is map
+        && data.publishedUrls is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     function isSessionOwner(sessionId) {
@@ -106,7 +178,7 @@ service cloud.firestore {
     }
 
     // 2. platform_connections: Strictly backend-managed (Admin SDK only).
-    // Sensitive encrypted tokens must NEVER be readable or writable from the frontend.
+    // OAuth & encrypted platform tokens must NEVER be readable or writable from the frontend.
     match /platform_connections/{connectionId} {
       allow read, write: if false;
     }
@@ -128,7 +200,7 @@ service cloud.firestore {
         && existing().status != 'cancelled'
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'startedAt', 'endedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'durationSeconds', 'startedAt', 'endedAt']);
       allow delete: if false;
     }
 
@@ -159,7 +231,56 @@ service cloud.firestore {
       allow delete: if isValidId(scheduleId) && isSignedIn() && existing().userId == request.auth.uid;
     }
 
-    // 6. audit_logs: Owner-only read/list; strictly immutable and backend-written only
+    // 6. publishing_jobs: Owner-scoped read/list; clients may save/edit drafts only;
+    // official API publish transitions, post IDs, and URLs are written exclusively by backend Admin SDK.
+    match /publishing_jobs/{jobId} {
+      allow get: if isValidId(jobId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(jobId)
+        && isVerifiedUser()
+        && isValidDraftPublishingJobPayload(incoming(), jobId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(jobId)
+        && isVerifiedUser()
+        && isValidDraftPublishingJobPayload(incoming(), jobId)
+        && existing().userId == request.auth.uid
+        && existing().overallStatus == 'draft'
+        && incoming().userId == existing().userId
+        && incoming().jobId == existing().jobId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(jobId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && existing().overallStatus == 'draft';
+    }
+
+    // 7. content_library: Owner-scoped read/list; draft writes validated; published records managed by backend
+    match /content_library/{contentId} {
+      allow get: if isValidId(contentId) && isSignedIn() && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(contentId)
+        && isVerifiedUser()
+        && isValidDraftContentLibraryPayload(incoming(), contentId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(contentId)
+        && isVerifiedUser()
+        && isValidDraftContentLibraryPayload(incoming(), contentId)
+        && existing().userId == request.auth.uid
+        && existing().overallStatus == 'draft'
+        && incoming().userId == existing().userId
+        && incoming().contentId == existing().contentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(contentId)
+        && isSignedIn()
+        && existing().userId == request.auth.uid
+        && existing().overallStatus == 'draft';
+    }
+
+    // 8. audit_logs: Owner-only read/list; strictly immutable and backend-written only
     match /audit_logs/{logId} {
       allow get: if isValidId(logId) && isSignedIn() && existing().userId == request.auth.uid;
       allow list: if isSignedIn() && existing().userId == request.auth.uid;

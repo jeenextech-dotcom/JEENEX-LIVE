@@ -26,6 +26,10 @@
           "type": "string",
           "maxLength": 1000
         },
+        "planTier": {
+          "type": "string",
+          "enum": ["free_personal", "creator", "professional"]
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -39,7 +43,7 @@
     },
     "PlatformConnection": {
       "title": "PlatformConnection",
-      "description": "Backend-managed streaming platform OAuth connection. Never exposed to frontend Firestore clients.",
+      "description": "Backend-managed streaming and publishing platform OAuth connection. Never exposed directly to frontend Firestore clients.",
       "type": "object",
       "properties": {
         "userId": {
@@ -51,9 +55,17 @@
           "type": "string",
           "enum": ["youtube", "facebook", "instagram"]
         },
+        "accountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "accountName": {
+          "type": "string",
+          "maxLength": 150
+        },
         "connectionStatus": {
           "type": "string",
-          "enum": ["connected", "disconnected", "expired", "revoked", "error"]
+          "enum": ["connected", "disconnected", "expired", "revoked", "error", "integration_pending"]
         },
         "encryptedToken": {
           "type": "string",
@@ -91,7 +103,10 @@
         },
         "status": {
           "type": "string",
-          "enum": ["preparing", "live", "ended", "failed", "cancelled"]
+          "enum": ["preparing", "live", "live_completed", "ended", "failed", "cancelled"]
+        },
+        "durationSeconds": {
+          "type": "number"
         },
         "startedAt": {
           "type": "string",
@@ -124,7 +139,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "connecting", "live", "reconnecting", "ended", "failed", "disconnected"]
+          "enum": ["pending", "connecting", "live", "reconnecting", "ended", "failed", "disconnected", "integration_pending"]
         },
         "errorMessage": {
           "type": "string",
@@ -162,6 +177,146 @@
         }
       },
       "required": ["userId", "title", "scheduledAt", "platforms", "status"]
+    },
+    "PublishingJob": {
+      "title": "PublishingJob",
+      "description": "Multi-platform publishing job tracking independent YouTube, Facebook, and Instagram publishing states.",
+      "type": "object",
+      "properties": {
+        "jobId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["live_recording", "video", "short"]
+        },
+        "videoFileReference": {
+          "type": "object"
+        },
+        "thumbnailReference": {
+          "type": "object"
+        },
+        "youtubeContent": {
+          "type": "object"
+        },
+        "facebookContent": {
+          "type": "object"
+        },
+        "instagramContent": {
+          "type": "object"
+        },
+        "platformStatuses": {
+          "type": "object"
+        },
+        "platformPostIds": {
+          "type": "object"
+        },
+        "publishedUrls": {
+          "type": "object"
+        },
+        "retryInformation": {
+          "type": "object"
+        },
+        "overallStatus": {
+          "type": "string",
+          "enum": ["draft", "waiting", "publishing", "published", "partial_failed", "failed", "integration_pending"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "jobId",
+        "userId",
+        "sourceType",
+        "videoFileReference",
+        "youtubeContent",
+        "facebookContent",
+        "instagramContent",
+        "platformStatuses",
+        "platformPostIds",
+        "publishedUrls",
+        "retryInformation",
+        "overallStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ContentLibraryItem": {
+      "title": "ContentLibraryItem",
+      "description": "Creator content library record referencing live recordings, normal videos, and Shorts/Reels.",
+      "type": "object",
+      "properties": {
+        "contentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "jobId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["live_recording", "video", "short"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "thumbnailName": {
+          "type": "string",
+          "maxLength": 255
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "aspectRatio": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "overallStatus": {
+          "type": "string",
+          "enum": ["draft", "waiting", "publishing", "published", "partial_failed", "failed", "integration_pending"]
+        },
+        "platformStatuses": {
+          "type": "object"
+        },
+        "publishedUrls": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["contentId", "userId", "sourceType", "title", "overallStatus", "createdAt", "updatedAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -219,6 +374,18 @@
         "$ref": "#/entities/ScheduledLive"
       },
       "description": "User-scheduled upcoming live broadcasts."
+    },
+    "/publishing_jobs/{jobId}": {
+      "schema": {
+        "$ref": "#/entities/PublishingJob"
+      },
+      "description": "Multi-platform publishing jobs with independent platform statuses and URLs."
+    },
+    "/content_library/{contentId}": {
+      "schema": {
+        "$ref": "#/entities/ContentLibraryItem"
+      },
+      "description": "Creator content library indexing live recordings, videos, and Shorts/Reels."
     },
     "/audit_logs/{logId}": {
       "schema": {

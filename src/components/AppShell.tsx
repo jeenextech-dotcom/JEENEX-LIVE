@@ -2,15 +2,18 @@ import {ReactNode} from 'react';
 import {
   ArrowLeft,
   CalendarClock,
+  FolderKanban,
   History,
   Home,
   Radio,
   Settings,
+  UploadCloud,
   UserCircle2,
   Video,
 } from 'lucide-react';
 import {AppScreen} from '../types/app';
 import {JeenexLogo} from './BrandLogo';
+import {PWAInstallButton} from './PWAInstallButton';
 
 interface AppShellProps {
   currentScreen: AppScreen;
@@ -24,13 +27,41 @@ interface AppShellProps {
   children: ReactNode;
 }
 
-const NAV_ITEMS: {screen: AppScreen; label: string; shortLabel: string; icon: typeof Home}[] = [
-  {screen: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: Home},
-  {screen: 'studio', label: 'Live Studio', shortLabel: 'Studio', icon: Video},
-  {screen: 'schedule', label: 'Live Schedule', shortLabel: 'Schedule', icon: CalendarClock},
-  {screen: 'history', label: 'Live History', shortLabel: 'History', icon: History},
-  {screen: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings},
+const SIDEBAR_NAV_ITEMS: {screen: AppScreen; label: string; icon: typeof Home}[] = [
+  {screen: 'dashboard', label: 'Dashboard', icon: Home},
+  {screen: 'studio', label: 'Live Studio', icon: Video},
+  {screen: 'upload_video', label: 'Upload Video', icon: UploadCloud},
+  {screen: 'upload_shorts', label: 'Shorts / Reels', icon: Radio},
+  {screen: 'content', label: 'My Content & History', icon: FolderKanban},
+  {screen: 'schedule', label: 'Live Schedule', icon: CalendarClock},
+  {screen: 'history', label: 'Broadcast Logs', icon: History},
+  {screen: 'settings', label: 'Settings', icon: Settings},
 ];
+
+const MOBILE_NAV_ITEMS: {screen: AppScreen; shortLabel: string; icon: typeof Home}[] = [
+  {screen: 'dashboard', shortLabel: 'Home', icon: Home},
+  {screen: 'studio', shortLabel: 'Go Live', icon: Radio},
+  {screen: 'upload_video', shortLabel: 'Upload', icon: UploadCloud},
+  {screen: 'content', shortLabel: 'Content', icon: FolderKanban},
+  {screen: 'settings', shortLabel: 'Settings', icon: Settings},
+];
+
+function isNavActive(itemScreen: AppScreen, currentScreen: AppScreen): boolean {
+  if (itemScreen === currentScreen) return true;
+  if (
+    itemScreen === 'studio' &&
+    (currentScreen === 'broadcast' || currentScreen === 'live_completed')
+  ) {
+    return true;
+  }
+  if (itemScreen === 'upload_video' && currentScreen === 'upload_shorts') {
+    return false;
+  }
+  if (itemScreen === 'content' && currentScreen === 'history') {
+    return true;
+  }
+  return false;
+}
 
 export function AppShell({
   currentScreen,
@@ -69,10 +100,8 @@ export function AppShell({
             </button>
 
             <nav className="space-y-1" aria-label="Primary Sidebar">
-              {NAV_ITEMS.map(({screen, label, icon: Icon}) => {
-                const active =
-                  currentScreen === screen ||
-                  (screen === 'studio' && currentScreen === 'broadcast');
+              {SIDEBAR_NAV_ITEMS.map(({screen, label, icon: Icon}) => {
+                const active = isNavActive(screen, currentScreen);
                 return (
                   <button
                     key={screen}
@@ -105,7 +134,7 @@ export function AppShell({
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-white">{userName}</p>
               <p className="truncate text-xs text-slate-300">
-                {userEmail || 'JEENEX.TECH · v1.0'}
+                {userEmail || 'JEENEX.TECH · Studio'}
               </p>
             </div>
           </button>
@@ -142,6 +171,7 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton variant="header" />
             {currentScreen === 'studio' && (
               <button
                 type="button"
@@ -181,10 +211,10 @@ export function AppShell({
             aria-label="Mobile Navigation"
             className="fixed bottom-0 left-0 right-0 z-30 grid h-14 grid-cols-5 border-t border-slate-200 bg-white/95 backdrop-blur-md lg:hidden"
           >
-            {NAV_ITEMS.map(({screen, shortLabel, icon: Icon}) => {
+            {MOBILE_NAV_ITEMS.map(({screen, shortLabel, icon: Icon}) => {
               const active =
-                currentScreen === screen ||
-                (screen === 'studio' && currentScreen === 'broadcast');
+                isNavActive(screen, currentScreen) ||
+                (screen === 'upload_video' && currentScreen === 'upload_shorts');
               return (
                 <button
                   key={screen}

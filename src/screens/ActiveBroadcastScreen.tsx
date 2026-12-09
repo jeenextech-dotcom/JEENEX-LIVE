@@ -107,13 +107,13 @@ export function ActiveBroadcastScreen({
       case 'Live':
         return 'text-[#E53935] font-bold';
       case 'Connected':
-        return 'text-emerald-700 font-semibold';
+        return 'text-[#0D47A1] font-semibold';
       case 'Reconnecting':
         return 'text-[#FF6A00] font-semibold';
       case 'Disconnected':
         return 'text-slate-500 font-medium';
       case 'Not Available':
-        return 'text-amber-700 font-medium';
+        return 'text-[#B44500] font-medium';
     }
   };
 

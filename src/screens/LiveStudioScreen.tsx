@@ -273,10 +273,10 @@ export function LiveStudioScreen({
                         <p className="text-sm font-semibold text-slate-900">{p.name}</p>
                         <p
                           className={`text-xs font-medium ${
-                            isConnected ? 'text-emerald-700' : 'text-slate-500'
+                            isConnected ? 'text-[#0D47A1]' : 'text-slate-500'
                           }`}
                         >
-                          {isConnected ? `Connected · ${p.accountHandle}` : 'Not Connected'}
+                          {isConnected ? `Linked · ${p.accountHandle}` : 'Not Connected'}
                         </p>
                       </div>
                     </label>
@@ -409,7 +409,7 @@ export function LiveStudioScreen({
                 {PLATFORM_IDS.filter(
                   (id) => config.selectedPlatforms[id] && platforms[id].status === 'connected'
                 ).map((id) => (
-                  <span key={id} className="inline-flex items-center gap-1 font-medium text-emerald-700">
+                  <span key={id} className="inline-flex items-center gap-1 font-medium text-[#0D47A1]">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     {platforms[id].name}
                   </span>

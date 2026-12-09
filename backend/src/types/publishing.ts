@@ -1,0 +1,156 @@
+export type PlatformId = 'youtube' | 'facebook' | 'instagram';
+
+export type PublishingSourceType = 'live_recording' | 'video' | 'short';
+
+export type PlatformPublishStatus =
+  | 'not_selected'
+  | 'draft'
+  | 'waiting'
+  | 'uploading'
+  | 'processing'
+  | 'published'
+  | 'failed'
+  | 'integration_pending';
+
+export type JobOverallStatus =
+  | 'draft'
+  | 'waiting'
+  | 'publishing'
+  | 'published'
+  | 'partial_failed'
+  | 'failed'
+  | 'integration_pending';
+
+export type PlanTier = 'free_personal' | 'creator' | 'professional';
+
+export interface PlanCapabilities {
+  tier: PlanTier;
+  label: string;
+  multiPlatformLive: boolean;
+  videoPublishing: boolean;
+  shortsReelsPublishing: boolean;
+  maxPlatformsPerJob: number;
+  scheduledPublishing: boolean;
+  teamSeats: number;
+}
+
+export interface VideoFileReference {
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number;
+  width?: number | null;
+  height?: number | null;
+  aspectRatio?: string | null;
+  storageProvider: 'local_device_reference' | 'external_url' | 's3_compatible';
+  temporaryMediaUrl?: string | null;
+}
+
+export interface ThumbnailReference {
+  fileName: string;
+  mimeType: string;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface YouTubeContentPayload {
+  enabled: boolean;
+  channelId?: string | null;
+  channelName?: string | null;
+  title: string;
+  description: string;
+  hashtags: string[];
+  tags: string[];
+  privacy: 'public' | 'private' | 'unlisted';
+  thumbnailName?: string | null;
+}
+
+export interface FacebookContentPayload {
+  enabled: boolean;
+  pageId?: string | null;
+  pageName?: string | null;
+  title?: string;
+  caption: string;
+  hashtags: string[];
+  publishingType: 'video' | 'reel';
+  coverImageName?: string | null;
+}
+
+export interface InstagramContentPayload {
+  enabled: boolean;
+  accountId?: string | null;
+  accountHandle?: string | null;
+  caption: string;
+  hashtags: string[];
+  shareToFeed: boolean;
+  coverImageName?: string | null;
+}
+
+export interface PlatformRetryEntry {
+  attempts: number;
+  lastError: string | null;
+  lastErrorCode: string | null;
+  lastAttemptAt: string | null;
+}
+
+export interface PublishingJobRecord {
+  jobId: string;
+  userId: string;
+  idempotencyKey?: string;
+  sourceType: PublishingSourceType;
+  videoFileReference: VideoFileReference;
+  thumbnailReference: ThumbnailReference | null;
+  youtubeContent: YouTubeContentPayload;
+  facebookContent: FacebookContentPayload;
+  instagramContent: InstagramContentPayload;
+  platformStatuses: Record<PlatformId, PlatformPublishStatus>;
+  platformPostIds: Record<PlatformId, string | null>;
+  publishedUrls: Record<PlatformId, string | null>;
+  retryInformation: Record<PlatformId, PlatformRetryEntry>;
+  overallStatus: JobOverallStatus;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface ContentLibraryRecord {
+  contentId: string;
+  userId: string;
+  jobId: string | null;
+  sourceType: PublishingSourceType;
+  title: string;
+  thumbnailName: string | null;
+  durationSeconds: number;
+  aspectRatio: string | null;
+  overallStatus: JobOverallStatus;
+  platformStatuses: Record<PlatformId, PlatformPublishStatus>;
+  publishedUrls: Record<PlatformId, string | null>;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PlatformConnectionSummary {
+  platform: PlatformId;
+  accountId: string | null;
+  accountName: string | null;
+  connectionStatus: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error' | 'integration_pending';
+  apiConfigured: boolean;
+  requiredScopes: string[];
+  note: string;
+}
+
+export interface PlatformValidationCheck {
+  platform: PlatformId;
+  valid: boolean;
+  errors: string[];
+  warnings: string[];
+}
+
+export interface PlatformPublishOutcome {
+  platform: PlatformId;
+  status: 'published' | 'failed' | 'integration_pending' | 'not_selected';
+  postId: string | null;
+  publishedUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}

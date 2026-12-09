@@ -24,8 +24,12 @@
 - **Firestore Security (`firestore.rules` & `firestore.indexes.json`)**:
   - Default-deny catch-all (`allow read, write: if false;`).
   - Users can read/update only their own `users/{uid}` profile.
+  - `publishing_jobs` & `content_library`: users can read/list only their own records and save/update `draft` items; non-draft publishing states, platform post IDs, and published URLs are written exclusively by the backend Admin SDK.
   - `platform_connections` is completely locked from frontend reads/writes (`allow read, write: if false;`) so encrypted platform tokens are managed exclusively through the backend Admin SDK.
   - `audit_logs` is append-only from the backend Admin SDK and readable only by the owning user.
+- **Video & Thumbnail Storage Policy (Spark Free Plan Safe)**:
+  - Video files are **never** stored inside Firestore (`1 MiB` document limit) and **never** stored permanently on Render ephemeral disk.
+  - YouTube/Facebook use direct platform uploads when OAuth credentials are configured; Instagram Graph API Reels require a temporary public HTTPS `video_url` validated against SSRF policies (`MEDIA_STORAGE_PROVIDER=external_url` or `s3_compatible`).
 
 ---
 
@@ -59,6 +63,9 @@ Generate a Service Account private key in **Firebase Console → Project Setting
 | `FIREBASE_CLIENT_EMAIL` | `client_email` from the downloaded service account JSON |
 | `FIREBASE_PRIVATE_KEY` | `private_key` from the downloaded service account JSON (keep `\n` newlines intact) |
 | `TOKEN_ENCRYPTION_KEY` | 64-char hex or 32-byte base64 key for AES-256-GCM token encryption |
+| `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` | *(Phase 2 Official OAuth)* Google Cloud Console YouTube Data API v3 credentials |
+| `META_APP_ID` / `META_APP_SECRET` | *(Phase 2 Official OAuth)* Meta for Developers App ID & Secret (Facebook Pages + Instagram Reels) |
+| `MEDIA_STORAGE_PROVIDER` | `external_url` (default), `s3_compatible`, or `none` |
 
 *(Never commit the downloaded service account JSON file or `.env` files to GitHub.)*
 

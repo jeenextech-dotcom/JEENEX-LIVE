@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useState} from 'react';
 import {AppShell} from './components/AppShell';
+import {OfflineIndicator} from './components/OfflineIndicator';
 import {PlatformConnectModal} from './components/PlatformConnectModal';
 import {
   DEFAULT_STUDIO_CONFIG,
@@ -8,11 +9,15 @@ import {
 import {ActiveBroadcastScreen} from './screens/ActiveBroadcastScreen';
 import {AuthScreen} from './screens/AuthScreen';
 import {HomeDashboardScreen} from './screens/HomeDashboardScreen';
+import {LiveCompletedScreen} from './screens/LiveCompletedScreen';
 import {LiveHistoryScreen} from './screens/LiveHistoryScreen';
 import {LiveScheduleScreen} from './screens/LiveScheduleScreen';
 import {LiveStudioScreen} from './screens/LiveStudioScreen';
+import {PublishingHistoryScreen} from './screens/PublishingHistoryScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
+import {ShortsUploadScreen} from './screens/ShortsUploadScreen';
 import {SplashScreen} from './screens/SplashScreen';
+import {VideoUploadScreen} from './screens/VideoUploadScreen';
 import {
   isFirebaseConfigured,
   testFirestoreConnection,
@@ -32,6 +37,10 @@ import {
   savePrototypeState,
 } from './services/prototypeStorage';
 import {
+  buildContentLibraryFromJob,
+  fetchUserPublishingJobsFromCloud,
+} from './services/publishingApiService';
+import {
   AppScreen,
   AppSettingsState,
   GoogleIdentityProfile,
@@ -42,6 +51,7 @@ import {
   StudioConfig,
   UserProfile,
 } from './types/app';
+import type {PublishingJobRecord} from './types/publishing';
 
 const SCREEN_TITLES: Record<AppScreen, string> = {
   splash: 'JEENEX LIVE',
@@ -49,8 +59,12 @@ const SCREEN_TITLES: Record<AppScreen, string> = {
   dashboard: 'Home Dashboard',
   studio: 'Live Studio',
   broadcast: 'Live Broadcast',
+  live_completed: 'Live Completed',
+  upload_video: 'Upload Video',
+  upload_shorts: 'Upload Shorts / Reels',
+  content: 'My Content & History',
   schedule: 'Live Schedule',
-  history: 'Live History',
+  history: 'Live Broadcast Logs',
   settings: 'Settings',
 };
 
@@ -59,6 +73,18 @@ function formatDurationClock(totalSeconds: number): string {
   const mins = Math.floor((totalSeconds % 3600) / 60);
   const secs = totalSeconds % 60;
   return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function mergeJobs(
+  localJobs: PublishingJobRecord[],
+  cloudJobs: PublishingJobRecord[]
+): PublishingJobRecord[] {
+  const map = new Map<string, PublishingJobRecord>();
+  for (const j of localJobs) map.set(j.jobId, j);
+  for (const j of cloudJobs) map.set(j.jobId, j);
+  return Array.from(map.values()).sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt)
+  );
 }
 
 export default function App() {
@@ -73,6 +99,9 @@ export default function App() {
   }));
   const [connectModalPlatform, setConnectModalPlatform] =
     useState<PlatformAccount | null>(null);
+  const [draftToResume, setDraftToResume] = useState<PublishingJobRecord | null>(
+    null
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const currentScreen = screenStack[screenStack.length - 1] ?? 'splash';
@@ -96,15 +125,22 @@ export default function App() {
       }
 
       void syncUserProfileOnLogin(firebaseUser)
-        .then(({profile}) => {
+        .then(async ({profile}) => {
           const scopedUid = createScopedUserId(profile.uid);
           const existingOrDefault = loadPrototypeState(
             INITIAL_PROTOTYPE_STATE,
             scopedUid
           );
+          const cloudJobs = await fetchUserPublishingJobsFromCloud(scopedUid);
+          const mergedJobs = cloudJobs
+            ? mergeJobs(existingOrDefault.publishingJobs, cloudJobs)
+            : existingOrDefault.publishingJobs;
+
           setPersisted({
             ...existingOrDefault,
             isAuthenticated: true,
+            publishingJobs: mergedJobs,
+            contentLibrary: mergedJobs.map(buildContentLibraryFromJob),
             user: {
               ...existingOrDefault.user,
               uid: scopedUid,
@@ -140,6 +176,9 @@ export default function App() {
   }, []);
 
   const navigateTo = useCallback((nextScreen: AppScreen) => {
+    if (nextScreen !== 'upload_video' && nextScreen !== 'upload_shorts') {
+      setDraftToResume(null);
+    }
     setScreenStack((prev) => {
       if (prev[prev.length - 1] === nextScreen) return prev;
       return [...prev, nextScreen];
@@ -194,7 +233,7 @@ export default function App() {
 
   const handleEnterPrototypePreview = () => {
     setScreenStack([persisted.settings.defaultStartScreen]);
-    showToast('Opened UI prototype preview (Google OAuth not configured)');
+    showToast('Opened Creator Studio preview (Google OAuth not configured)');
   };
 
   const handleConfirmConnect = (platformId: PlatformId, accountHandle: string) => {
@@ -217,7 +256,7 @@ export default function App() {
       },
     }));
     setConnectModalPlatform(null);
-    showToast(`${persisted.platforms[platformId].name} connected (${accountHandle})`);
+    showToast(`${persisted.platforms[platformId].name} linked (${accountHandle})`);
   };
 
   const handleDisconnectPlatform = (platformId: PlatformId) => {
@@ -263,15 +302,16 @@ export default function App() {
       minute: '2-digit',
     });
 
+    const sessionId = `hist-${Date.now()}`;
     const newHistoryEntry: HistorySessionItem = {
-      id: `hist-${Date.now()}`,
-      title: studioConfig.title || 'Prototype Live Session',
+      id: sessionId,
+      title: studioConfig.title || 'Live Studio Session',
       date: dateLabel,
       startTime: timeLabel,
       duration: formatDurationClock(durationSeconds),
       platforms: activePlatforms.length > 0 ? activePlatforms : ['youtube'],
       thumbnailUrl: '/src/assets/images/broadcast_talk_desk_1796795143829.jpg',
-      description: `${studioConfig.description} (Prototype simulation logged locally)`,
+      description: studioConfig.description,
       sampleStats: finalStats,
       platformBreakdown: {
         youtube: {
@@ -298,12 +338,51 @@ export default function App() {
       },
     };
 
+    const completedContext = {
+      sessionId,
+      title: studioConfig.title || 'Live Studio Session',
+      description: studioConfig.description,
+      durationSeconds,
+      endedAt: now.toISOString(),
+      selectedPlatforms: {
+        youtube: studioConfig.selectedPlatforms.youtube,
+        facebook: studioConfig.selectedPlatforms.facebook,
+        instagram: studioConfig.selectedPlatforms.instagram,
+      },
+      sampleStats: finalStats,
+    };
+
     setPersisted((prev) => ({
       ...prev,
       history: [newHistoryEntry, ...prev.history],
+      latestCompletedLive: completedContext,
     }));
-    setScreenStack(['dashboard', 'history']);
-    showToast('Prototype broadcast ended and saved to Live History');
+    setScreenStack(['dashboard', 'live_completed']);
+    showToast('Live completed — ready to publish recording or save as draft');
+  };
+
+  const handlePublishingJobSaved = useCallback((job: PublishingJobRecord) => {
+    setPersisted((prev) => {
+      const exists = prev.publishingJobs.some((j) => j.jobId === job.jobId);
+      const nextJobs = exists
+        ? prev.publishingJobs.map((j) => (j.jobId === job.jobId ? job : j))
+        : [job, ...prev.publishingJobs];
+      return {
+        ...prev,
+        publishingJobs: nextJobs,
+        contentLibrary: nextJobs.map(buildContentLibraryFromJob),
+      };
+    });
+  }, []);
+
+  const handleResumeDraft = (job: PublishingJobRecord) => {
+    setDraftToResume(job);
+    if (job.sourceType === 'short') {
+      navigateTo('upload_shorts');
+    } else {
+      navigateTo('upload_video');
+    }
+    showToast('Loaded draft into editor');
   };
 
   const handleSaveSchedule = (item: ScheduledLiveItem, isEdit: boolean) => {
@@ -426,7 +505,9 @@ export default function App() {
             user={persisted.user}
             platforms={persisted.platforms}
             upcomingCount={persisted.schedules.length}
-            historyCount={persisted.history.length}
+            history={persisted.history}
+            publishingJobs={persisted.publishingJobs}
+            latestCompletedLive={persisted.latestCompletedLive}
             onOpenConnectFlow={setConnectModalPlatform}
             onDisconnectPlatform={handleDisconnectPlatform}
             onNavigate={navigateTo}
@@ -448,6 +529,69 @@ export default function App() {
             config={studioConfig}
             platforms={persisted.platforms}
             onStopConfirmed={handleStopBroadcast}
+          />
+        )}
+
+        {currentScreen === 'live_completed' && persisted.latestCompletedLive && (
+          <LiveCompletedScreen
+            userId={persisted.user.uid}
+            context={persisted.latestCompletedLive}
+            platforms={persisted.platforms}
+            onOpenConnectFlow={setConnectModalPlatform}
+            onJobSaved={handlePublishingJobSaved}
+            onSaveForLaterAndExit={() => setScreenStack(['dashboard', 'content'])}
+            onNavigate={navigateTo}
+            onNotify={showToast}
+          />
+        )}
+
+        {currentScreen === 'live_completed' && !persisted.latestCompletedLive && (
+          <PublishingHistoryScreen
+            jobs={persisted.publishingJobs}
+            liveHistory={persisted.history}
+            platforms={persisted.platforms}
+            onJobUpdated={handlePublishingJobSaved}
+            onResumeDraft={handleResumeDraft}
+            onNavigate={navigateTo}
+            onNotify={showToast}
+          />
+        )}
+
+        {currentScreen === 'upload_video' && (
+          <VideoUploadScreen
+            key={draftToResume?.jobId ?? 'new_video'}
+            userId={persisted.user.uid}
+            platforms={persisted.platforms}
+            initialDraft={draftToResume}
+            onOpenConnectFlow={setConnectModalPlatform}
+            onJobSaved={handlePublishingJobSaved}
+            onNavigate={navigateTo}
+            onNotify={showToast}
+          />
+        )}
+
+        {currentScreen === 'upload_shorts' && (
+          <ShortsUploadScreen
+            key={draftToResume?.jobId ?? 'new_short'}
+            userId={persisted.user.uid}
+            platforms={persisted.platforms}
+            initialDraft={draftToResume}
+            onOpenConnectFlow={setConnectModalPlatform}
+            onJobSaved={handlePublishingJobSaved}
+            onNavigate={navigateTo}
+            onNotify={showToast}
+          />
+        )}
+
+        {currentScreen === 'content' && (
+          <PublishingHistoryScreen
+            jobs={persisted.publishingJobs}
+            liveHistory={persisted.history}
+            platforms={persisted.platforms}
+            onJobUpdated={handlePublishingJobSaved}
+            onResumeDraft={handleResumeDraft}
+            onNavigate={navigateTo}
+            onNotify={showToast}
           />
         )}
 
@@ -489,6 +633,8 @@ export default function App() {
         onClose={() => setConnectModalPlatform(null)}
         onConfirmConnect={handleConfirmConnect}
       />
+
+      <OfflineIndicator />
 
       {toastMessage && (
         <div

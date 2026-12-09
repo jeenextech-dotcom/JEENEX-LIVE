@@ -6,6 +6,11 @@ import {
   ScheduledLiveItem,
   UserProfile,
 } from '../types/app';
+import type {
+  CompletedLiveDraftContext,
+  ContentLibraryRecord,
+  PublishingJobRecord,
+} from '../types/publishing';
 
 const STORAGE_PREFIX = 'jeenex_live_v1_';
 
@@ -16,6 +21,9 @@ export interface PrototypePersistedState {
   schedules: ScheduledLiveItem[];
   history: HistorySessionItem[];
   settings: AppSettingsState;
+  publishingJobs: PublishingJobRecord[];
+  contentLibrary: ContentLibraryRecord[];
+  latestCompletedLive: CompletedLiveDraftContext | null;
 }
 
 function getScopedStorageKey(userId: string): string {
@@ -45,6 +53,9 @@ export function loadPrototypeState(
       schedules: parsed.schedules ?? defaults.schedules,
       history: parsed.history ?? defaults.history,
       settings: {...defaults.settings, ...parsed.settings},
+      publishingJobs: parsed.publishingJobs ?? defaults.publishingJobs ?? [],
+      contentLibrary: parsed.contentLibrary ?? defaults.contentLibrary ?? [],
+      latestCompletedLive: parsed.latestCompletedLive ?? defaults.latestCompletedLive ?? null,
     };
   } catch {
     return defaults;

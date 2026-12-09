@@ -10,6 +10,7 @@ import {
   User,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {PWAInstallButton} from '../components/PWAInstallButton';
 import {
   AppLanguageOption,
   AppSettingsState,
@@ -473,23 +474,65 @@ export function SettingsScreen({
           </div>
         </section>
 
-        {/* 12. About JEENEX LIVE */}
+        {/* 12. Plan Architecture (No Payment Processing Yet) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h2 className="font-display text-base font-bold text-[#0A1E4D]">
+            12. Plan &amp; Access Capabilities
+          </h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Personal Creator tier active (no payment processing enabled). Architecture supports multi-tier expansion:
+          </p>
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
+            {[
+              {name: 'Free Personal', detail: 'Active · Live + Video + Shorts'},
+              {name: 'Creator Plan', detail: 'Future · Up to 3 seats'},
+              {name: 'Professional', detail: 'Future · Team & Priority Queue'},
+            ].map((tier, index) => (
+              <div
+                key={tier.name}
+                className={`rounded-xl border p-3 text-xs ${
+                  index === 0
+                    ? 'border-[#0D47A1] bg-[#0D47A1]/5'
+                    : 'border-slate-200 bg-slate-50'
+                }`}
+              >
+                <p className="font-bold text-[#0A1E4D]">{tier.name}</p>
+                <p className="mt-0.5 text-[11px] text-slate-600">{tier.detail}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* 13. Install Mobile App (PWA) */}
+        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
+              13. Install JEENEX LIVE App (PWA)
+            </h2>
+            <p className="mt-1 text-xs text-slate-500">
+              Install JEENEX LIVE on Android Chrome, desktop Chrome/Edge, or iPhone/iPad Safari (Add to Home Screen) for a standalone creator studio experience.
+            </p>
+          </div>
+          <PWAInstallButton variant="card" />
+        </section>
+
+        {/* 14. About JEENEX LIVE */}
         <section className="rounded-2xl border border-slate-200 bg-[#0A1E4D] p-5 text-white shadow-xs">
           <div className="flex items-center gap-2.5">
             <Info className="h-5 w-5 text-[#FF6A00]" aria-hidden="true" />
             <h2 className="font-display text-base font-bold">
-              12. About JEENEX LIVE
+              14. About JEENEX LIVE
             </h2>
           </div>
 
           <div className="mt-3 space-y-1.5 text-xs text-slate-300">
             <p className="text-sm font-bold text-white">
-              JEENEX LIVE — Version 1.0 (UI Prototype)
+              JEENEX LIVE — Phase 2 Creator Studio
             </p>
             <p>Developer Brand: JEENEX.TECH</p>
             <p>Tagline: One App. Live Everywhere.</p>
             <p className="pt-2 leading-relaxed text-slate-300">
-              Modular architecture prepared for future Capacitor Android packaging, Render backend services, and official YouTube, Facebook Page, and eligible Instagram live integrations.
+              Multi-platform live streaming, normal video publishing, and Shorts/Reels workflows built on Firebase Auth, Cloud Firestore, and Render Web/Static hosting.
             </p>
           </div>
 

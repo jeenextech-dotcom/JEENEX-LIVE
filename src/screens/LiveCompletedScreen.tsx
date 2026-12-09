@@ -1,0 +1,361 @@
+import {useState} from 'react';
+import {CheckCircle2, Radio, Save, Send, ShieldAlert} from 'lucide-react';
+import {PlatformContentEditors} from '../components/PlatformContentEditors';
+import {PlatformSelector} from '../components/PlatformSelector';
+import {PublishStatusCard} from '../components/PublishStatusCard';
+import {VideoThumbnailPicker} from '../components/VideoThumbnailPicker';
+import {
+  formatDurationLabel,
+  validatePublishingClient,
+} from '../services/mediaValidationService';
+import {
+  publishToSelectedPlatforms,
+  retryFailedPlatformsOnJob,
+} from '../services/multiPlatformPublishService';
+import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
+import type {
+  CompletedLiveDraftContext,
+  FacebookContentPayload,
+  InstagramContentPayload,
+  LocalThumbnailSelection,
+  LocalVideoSelection,
+  PublishingJobRecord,
+  YouTubeContentPayload,
+} from '../types/publishing';
+
+interface LiveCompletedScreenProps {
+  userId: string;
+  context: CompletedLiveDraftContext;
+  platforms: Record<PlatformId, PlatformAccount>;
+  onOpenConnectFlow: (platform: PlatformAccount) => void;
+  onJobSaved: (job: PublishingJobRecord) => void;
+  onSaveForLaterAndExit: () => void;
+  onNavigate: (screen: AppScreen) => void;
+  onNotify: (msg: string) => void;
+}
+
+export function LiveCompletedScreen({
+  userId,
+  context,
+  platforms,
+  onOpenConnectFlow,
+  onJobSaved,
+  onSaveForLaterAndExit,
+  onNavigate,
+  onNotify,
+}: LiveCompletedScreenProps) {
+  const [video, setVideo] = useState<LocalVideoSelection | null>(null);
+  const [thumbnail, setThumbnail] = useState<LocalThumbnailSelection | null>(null);
+  const [temporaryMediaUrl, setTemporaryMediaUrl] = useState('');
+  const [commonDescription, setCommonDescription] = useState(context.description);
+
+  const [youtubeContent, setYoutubeContent] = useState<YouTubeContentPayload>({
+    enabled: context.selectedPlatforms.youtube ?? true,
+    channelId: platforms.youtube.accountHandle,
+    channelName: platforms.youtube.accountHandle,
+    title: context.title,
+    description: context.description,
+    hashtags: ['#JeenexLive', '#LiveReplay'],
+    tags: ['jeenex live', 'live replay'],
+    privacy: 'public',
+    thumbnailName: null,
+  });
+
+  const [facebookContent, setFacebookContent] = useState<FacebookContentPayload>({
+    enabled: context.selectedPlatforms.facebook ?? true,
+    pageId: platforms.facebook.accountHandle,
+    pageName: platforms.facebook.accountHandle,
+    title: context.title,
+    caption: context.description,
+    hashtags: ['#JeenexLive'],
+    publishingType: 'video',
+    coverImageName: null,
+  });
+
+  const [instagramContent, setInstagramContent] = useState<InstagramContentPayload>({
+    enabled: context.selectedPlatforms.instagram ?? false,
+    accountId: platforms.instagram.accountHandle,
+    accountHandle: platforms.instagram.accountHandle,
+    caption: context.description,
+    hashtags: ['#JeenexLive', '#Reels'],
+    shareToFeed: true,
+    coverImageName: null,
+  });
+
+  const [validationError, setValidationError] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+
+  const effectiveVideoRef = video
+    ? {
+        ...video.reference,
+        temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+      }
+    : {
+        fileName: `${context.title.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'live_recording'}.mp4`,
+        mimeType: 'video/mp4',
+        fileSizeBytes: 0,
+        durationSeconds: Math.max(1, context.durationSeconds),
+        width: 1920,
+        height: 1080,
+        aspectRatio: '16:9',
+        storageProvider: 'local_device_reference' as const,
+        temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+      };
+
+  const handleTogglePlatform = (id: PlatformId) => {
+    if (id === 'youtube') {
+      setYoutubeContent((prev) => ({...prev, enabled: !prev.enabled}));
+    } else if (id === 'facebook') {
+      setFacebookContent((prev) => ({...prev, enabled: !prev.enabled}));
+    } else {
+      setInstagramContent((prev) => ({...prev, enabled: !prev.enabled}));
+    }
+  };
+
+  const handleCopyCommonToAll = () => {
+    const desc = commonDescription.trim();
+    if (!desc) {
+      onNotify('Enter a common description first');
+      return;
+    }
+    setYoutubeContent((prev) => ({...prev, description: desc}));
+    setFacebookContent((prev) => ({...prev, caption: desc}));
+    setInstagramContent((prev) => ({...prev, caption: desc.slice(0, 2200)}));
+    onNotify('Copied common description to YouTube, Facebook, and Instagram');
+  };
+
+  const handleSubmit = async (mode: 'draft' | 'publish', forceAllThree = false) => {
+    if (isSubmitting) return;
+    setValidationError(null);
+
+    const nextYoutube: YouTubeContentPayload = {
+      ...youtubeContent,
+      enabled: forceAllThree ? true : youtubeContent.enabled,
+      thumbnailName: thumbnail?.reference.fileName ?? youtubeContent.thumbnailName ?? null,
+    };
+    const nextFacebook: FacebookContentPayload = {
+      ...facebookContent,
+      enabled: forceAllThree ? true : facebookContent.enabled,
+      coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
+    };
+    const nextInstagram: InstagramContentPayload = {
+      ...instagramContent,
+      enabled: forceAllThree ? true : instagramContent.enabled,
+      coverImageName: thumbnail?.reference.fileName ?? instagramContent.coverImageName ?? null,
+    };
+
+    if (forceAllThree) {
+      setYoutubeContent(nextYoutube);
+      setFacebookContent(nextFacebook);
+      setInstagramContent(nextInstagram);
+    }
+
+    if (mode === 'publish' && !video) {
+      setValidationError(
+        'Select the recorded video file from your device before publishing to platforms (or choose Save as Draft for later).'
+      );
+      return;
+    }
+
+    if (mode === 'publish') {
+      const check = validatePublishingClient({
+        sourceType: 'live_recording',
+        video: effectiveVideoRef,
+        platforms,
+        youtubeContent: nextYoutube,
+        facebookContent: nextFacebook,
+        instagramContent: nextInstagram,
+      });
+
+      if (check.enabledPlatforms.length === 0) {
+        setValidationError('Enable at least one destination platform.');
+        return;
+      }
+
+      const blockingErrors = check.enabledPlatforms
+        .flatMap((p) => check.checks[p].errors);
+      if (blockingErrors.length > 0 && check.enabledPlatforms.every((p) => !check.checks[p].valid)) {
+        setValidationError(blockingErrors[0] ?? 'Please fix validation errors before publishing.');
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
+    try {
+      const result = await publishToSelectedPlatforms({
+        userId,
+        idempotencyKey: `live_${context.sessionId}_${mode}`,
+        mode,
+        sourceType: 'live_recording',
+        videoFileReference: effectiveVideoRef,
+        thumbnailReference: thumbnail?.reference ?? null,
+        youtubeContent: nextYoutube,
+        facebookContent: nextFacebook,
+        instagramContent: nextInstagram,
+        platforms,
+      });
+      setActiveJob(result);
+      onJobSaved(result);
+      onNotify(
+        mode === 'draft'
+          ? 'Live recording draft saved to My Content'
+          : 'Live recording publish job submitted'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
+    setRetryingPlatform(platform);
+    try {
+      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms);
+      setActiveJob(updated);
+      onJobSaved(updated);
+      onNotify(`Retried ${platform} publishing`);
+    } finally {
+      setRetryingPlatform(null);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* LIVE COMPLETED Banner */}
+      <section className="rounded-3xl bg-[#0A1E4D] p-6 text-white shadow-md">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-4">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FF6A00] text-white shrink-0">
+              <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <div>
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-[#E53935] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider">
+                <Radio className="h-3 w-3" aria-hidden="true" />
+                LIVE COMPLETED
+              </span>
+              <h2 className="mt-2 font-display text-xl font-bold sm:text-2xl">
+                {context.title}
+              </h2>
+              <p className="mt-1 text-xs text-slate-200 tabular-nums">
+                Recorded Duration: {formatDurationLabel(context.durationSeconds)} · Peak{' '}
+                {context.sampleStats.views} viewers · {context.sampleStats.likes} likes
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onSaveForLaterAndExit}
+            className="h-11 rounded-xl border border-white/25 bg-white/10 px-4 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
+          >
+            Back to History
+          </button>
+        </div>
+      </section>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="space-y-5 lg:col-span-7">
+          <VideoThumbnailPicker
+            sourceType="live_recording"
+            video={video}
+            thumbnail={thumbnail}
+            temporaryMediaUrl={temporaryMediaUrl}
+            onVideoSelected={setVideo}
+            onThumbnailSelected={setThumbnail}
+            onTemporaryMediaUrlChange={setTemporaryMediaUrl}
+            showInstagramUrlField={instagramContent.enabled}
+          />
+
+          <PlatformContentEditors
+            platforms={platforms}
+            commonDescription={commonDescription}
+            onCommonDescriptionChange={setCommonDescription}
+            onCopyCommonToAll={handleCopyCommonToAll}
+            youtube={youtubeContent}
+            facebook={facebookContent}
+            instagram={instagramContent}
+            onYouTubeChange={setYoutubeContent}
+            onFacebookChange={setFacebookContent}
+            onInstagramChange={setInstagramContent}
+          />
+        </div>
+
+        <div className="space-y-5 lg:col-span-5">
+          <PlatformSelector
+            platforms={platforms}
+            selected={{
+              youtube: youtubeContent.enabled,
+              facebook: facebookContent.enabled,
+              instagram: instagramContent.enabled,
+            }}
+            onToggle={handleTogglePlatform}
+            onOpenConnectFlow={onOpenConnectFlow}
+            title="Post-Live Destinations"
+            subtitle="Publish your recording to YouTube, Facebook Page, and Instagram"
+          />
+
+          {validationError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2.5 rounded-2xl border border-[#E53935]/30 bg-[#E53935]/10 p-4 text-xs font-medium text-[#B71C1C]"
+            >
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{validationError}</span>
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => handleSubmit('publish', true)}
+              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-5 text-sm font-bold text-white shadow-sm hover:bg-[#E65F00] disabled:opacity-60 cursor-pointer"
+            >
+              <Send className="h-4 w-4" aria-hidden="true" />
+              PUBLISH TO ALL THREE PLATFORMS
+            </button>
+
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => handleSubmit('publish', false)}
+                className="h-11 rounded-xl bg-[#0D47A1] px-4 text-xs font-bold text-white hover:bg-[#0A1E4D] disabled:opacity-60 cursor-pointer"
+              >
+                Publish Selected
+              </button>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => handleSubmit('draft', false)}
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-[#0A1E4D] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                Save as Draft
+              </button>
+            </div>
+          </div>
+
+          {activeJob && (
+            <div className="space-y-3">
+              <PublishStatusCard
+                job={activeJob}
+                retryingPlatform={retryingPlatform}
+                onRetryPlatform={handleRetry}
+              />
+              <button
+                type="button"
+                onClick={() => onNavigate('content')}
+                className="h-10 w-full rounded-xl border border-slate-300 bg-white text-xs font-bold text-[#0D47A1] hover:bg-slate-50 cursor-pointer"
+              >
+                View in My Content &amp; Publishing History
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

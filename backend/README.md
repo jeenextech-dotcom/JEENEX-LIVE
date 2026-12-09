@@ -211,6 +211,12 @@ Requires `Authorization: Bearer <firebase-id-token>`. Fetches (or initializes on
 ### `PUT /api/v1/user/profile` *(Protected)*
 Requires `Authorization: Bearer <firebase-id-token>`. Updates `displayName` and optional `photoURL` in Cloud Firestore (`users/{uid}`) for the authenticated user only and records an event in `audit_logs`.
 
+### `GET /api/v1/platforms/connections` & `GET /api/v1/platforms/plans/current` *(Protected)*
+Returns sanitized YouTube, Facebook Page, and Instagram Professional account connection summaries (never exposing encrypted tokens), media storage capabilities (`MEDIA_STORAGE_PROVIDER`), and current subscription capability tier (`free_personal`, `creator`, `professional`).
+
+### `POST /api/v1/publishing/validate`, `POST /api/v1/publishing/jobs`, `GET /api/v1/publishing/jobs`, `GET /api/v1/publishing/jobs/:jobId`, `POST /api/v1/publishing/jobs/:jobId/retry` *(Protected)*
+Enforces platform-specific Video/Shorts/Reels constraints and SSRF-safe HTTPS temporary media URL validation, runs YouTube/Facebook/Instagram publishing independently (`Promise.allSettled`), prevents duplicate publishing via `idempotencyKey`, and retries only failed/pending platforms. When official OAuth credentials (`YOUTUBE_CLIENT_ID/SECRET`, `META_APP_ID/SECRET`) or connected tokens are absent, endpoints return honest `integration_pending` status.
+
 ---
 
 ## 10. Security Precautions
