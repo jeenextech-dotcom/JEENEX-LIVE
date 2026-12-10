@@ -1,4 +1,4 @@
-import {Router} from 'express';
+import {Router, type NextFunction, type Request, type Response} from 'express';
 import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {checkDatabaseHealth} from '../../db/pool.js';
@@ -6,7 +6,7 @@ import {sendSuccess} from '../../utils/response.js';
 
 const healthRouter = Router();
 
-healthRouter.get('/health', async (req, res, next) => {
+healthRouter.get('/health', async (req: Request, res: Response, next: NextFunction) => {
   try {
     const env = getEnv();
     const database = await checkDatabaseHealth();

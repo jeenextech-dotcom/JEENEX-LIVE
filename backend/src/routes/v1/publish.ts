@@ -1,4 +1,4 @@
-import {Router} from 'express';
+import {Router, type NextFunction, type Request, type Response} from 'express';
 import {z} from 'zod';
 import {
   createFirebaseAuthMiddleware,
@@ -140,7 +140,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     '/validate',
     authMiddleware,
     validateRequest({body: validatePayloadSchema}),
-    (req, res) => {
+    (req: Request, res: Response) => {
       const body = req.body as z.infer<typeof validatePayloadSchema>;
       const validation = validateMultiPlatformPublishing(body);
       sendSuccess(req, res, {
@@ -154,7 +154,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     '/jobs',
     authMiddleware,
     validateRequest({body: createJobPayloadSchema}),
-    async (req, res, next) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = req.body as z.infer<typeof createJobPayloadSchema>;
         const job = await createAndExecutePublishingJob(
@@ -182,7 +182,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
-  router.get('/jobs', authMiddleware, async (req, res, next) => {
+  router.get('/jobs', authMiddleware, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const jobs = await store.listJobsByUser(req.authUser!.uid, 50);
       sendSuccess(req, res, {jobs});
@@ -195,7 +195,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     '/jobs/:jobId',
     authMiddleware,
     validateRequest({params: jobParamsSchema}),
-    async (req, res, next) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
         const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
         const job = await store.getJobById(jobId);
@@ -213,7 +213,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     '/jobs/:jobId/retry',
     authMiddleware,
     validateRequest({params: jobParamsSchema, body: retryPayloadSchema}),
-    async (req, res, next) => {
+    async (req: Request, res: Response, next: NextFunction) => {
       try {
         const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
         const body = req.body as z.infer<typeof retryPayloadSchema>;

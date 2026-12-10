@@ -1,4 +1,4 @@
-import {Router} from 'express';
+import {Router, type NextFunction, type Request, type Response} from 'express';
 import {getPlanCapabilities, PLAN_CATALOG} from '../../config/plans.js';
 import {
   createFirebaseAuthMiddleware,
@@ -21,7 +21,10 @@ export function createPlatformsRouter(
     ? createFirebaseAuthMiddleware(deps.verifyToken)
     : requireFirebaseAuth;
 
-  router.get('/connections', authMiddleware, async (req, res, next) => {
+  router.get(
+    '/connections',
+    authMiddleware,
+    async (req: Request, res: Response, next: NextFunction) => {
     try {
       const connections = await listUserPlatformConnections(req.authUser!.uid);
       const mediaStorage = getMediaStorageCapabilities();
@@ -34,7 +37,7 @@ export function createPlatformsRouter(
     }
   });
 
-  router.get('/plans/current', authMiddleware, (_req, res) => {
+  router.get('/plans/current', authMiddleware, (_req: Request, res: Response) => {
     const currentPlan = getPlanCapabilities('free_personal');
     sendSuccess(_req, res, {
       currentPlan,

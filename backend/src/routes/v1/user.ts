@@ -1,4 +1,4 @@
-import {Router} from 'express';
+import {Router, type NextFunction, type Request, type Response} from 'express';
 import {z} from 'zod';
 import {requireFirebaseAuth} from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
@@ -35,7 +35,10 @@ const updateUserProfileSchema = z
 
 const userRouter = Router();
 
-userRouter.get('/profile', requireFirebaseAuth, async (req, res, next) => {
+userRouter.get(
+  '/profile',
+  requireFirebaseAuth,
+  async (req: Request, res: Response, next: NextFunction) => {
   try {
     const profile = await getOrCreateFirestoreUserProfile(req.authUser!);
     sendSuccess(req, res, {profile});
@@ -48,7 +51,7 @@ userRouter.put(
   '/profile',
   requireFirebaseAuth,
   validateRequest({body: updateUserProfileSchema}),
-  async (req, res, next) => {
+  async (req: Request, res: Response, next: NextFunction) => {
     try {
       const body = req.body as z.infer<typeof updateUserProfileSchema>;
       const profile = await updateFirestoreUserProfile(req.authUser!, {

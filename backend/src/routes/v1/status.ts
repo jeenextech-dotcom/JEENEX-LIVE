@@ -1,4 +1,4 @@
-import {Router} from 'express';
+import {Router, type Request, type Response} from 'express';
 import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
@@ -6,7 +6,7 @@ import {sendSuccess} from '../../utils/response.js';
 
 const statusRouter = Router();
 
-statusRouter.get('/status', (req, res) => {
+statusRouter.get('/status', (req: Request, res: Response) => {
   const env = getEnv();
   const firebase = getFirebaseAdminStatus();
 
