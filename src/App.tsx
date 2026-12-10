@@ -19,6 +19,7 @@ import {ShortsUploadScreen} from './screens/ShortsUploadScreen';
 import {SplashScreen} from './screens/SplashScreen';
 import {VideoUploadScreen} from './screens/VideoUploadScreen';
 import {
+  initializeFirebaseServices,
   isFirebaseConfigured,
   testFirestoreConnection,
 } from './services/firebaseClient';
@@ -112,7 +113,8 @@ export default function App() {
 
   useEffect(() => {
     if (!isFirebaseConfigured()) return;
-    void testFirestoreConnection();
+    const services = initializeFirebaseServices();
+    if (!services) return;
 
     const unsubscribe = subscribeToFirebaseAuthState((firebaseUser) => {
       if (!firebaseUser) {
@@ -161,6 +163,8 @@ export default function App() {
           // Keep existing state safely if Firestore sync fails offline
         });
     });
+
+    void testFirestoreConnection();
 
     return unsubscribe;
   }, []);

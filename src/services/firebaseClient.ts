@@ -1,13 +1,15 @@
-import {FirebaseApp, getApp, getApps, initializeApp} from 'firebase/app';
+import 'firebase/auth';
+import 'firebase/firestore';
+import {type FirebaseApp, getApp, getApps, initializeApp} from 'firebase/app';
 import {
-  Auth,
+  type Auth,
   browserLocalPersistence,
   getAuth,
   setPersistence,
 } from 'firebase/auth';
 import {
   doc,
-  Firestore,
+  type Firestore,
   getDocFromServer,
   getFirestore,
 } from 'firebase/firestore';
@@ -47,20 +49,25 @@ export interface FirebaseWebConfig {
   appId: string;
 }
 
+export interface FirebaseServices {
+  app: FirebaseApp;
+  auth: Auth;
+  db: Firestore;
+}
+
+function readEnvString(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
 export function getFirebaseWebConfig(): FirebaseWebConfig {
   return {
-    apiKey: (import.meta.env.VITE_FIREBASE_API_KEY as string | undefined)?.trim() ?? '',
-    authDomain:
-      (import.meta.env.VITE_FIREBASE_AUTH_DOMAIN as string | undefined)?.trim() ?? '',
-    projectId:
-      (import.meta.env.VITE_FIREBASE_PROJECT_ID as string | undefined)?.trim() ||
-      'jeenex-live',
-    storageBucket:
-      (import.meta.env.VITE_FIREBASE_STORAGE_BUCKET as string | undefined)?.trim() ?? '',
-    messagingSenderId:
-      (import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID as string | undefined)?.trim() ??
-      '',
-    appId: (import.meta.env.VITE_FIREBASE_APP_ID as string | undefined)?.trim() ?? '',
+    apiKey: readEnvString(import.meta.env.VITE_FIREBASE_API_KEY),
+    authDomain: readEnvString(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
+    projectId: readEnvString(import.meta.env.VITE_FIREBASE_PROJECT_ID) || 'jeenex-live',
+    storageBucket: readEnvString(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
+    messagingSenderId: readEnvString(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+    appId: readEnvString(import.meta.env.VITE_FIREBASE_APP_ID),
   };
 }
 
@@ -69,50 +76,50 @@ export function isFirebaseConfigured(): boolean {
   return Boolean(cfg.apiKey && cfg.authDomain && cfg.projectId && cfg.appId);
 }
 
-let cachedApp: FirebaseApp | null = null;
-let cachedAuth: Auth | null = null;
-let cachedDb: Firestore | null = null;
+let cachedServices: FirebaseServices | null = null;
 let persistenceConfigured = false;
 let connectionTested = false;
 
-export function getFirebaseApp(): FirebaseApp | null {
+export function initializeFirebaseServices(): FirebaseServices | null {
   if (!isFirebaseConfigured()) {
     return null;
   }
-  if (cachedApp) {
-    return cachedApp;
+
+  if (cachedServices) {
+    return cachedServices;
   }
-  const config = getFirebaseWebConfig();
-  cachedApp = getApps().length > 0 ? getApp() : initializeApp(config);
-  return cachedApp;
+
+  try {
+    const config = getFirebaseWebConfig();
+    const app = getApps().length > 0 ? getApp() : initializeApp(config);
+    const auth = getAuth(app);
+
+    if (!persistenceConfigured) {
+      persistenceConfigured = true;
+      void setPersistence(auth, browserLocalPersistence).catch(() => {
+        // Fallback safely if persistence is restricted in embedded frames
+      });
+    }
+
+    const db = getFirestore(app);
+    cachedServices = {app, auth, db};
+    return cachedServices;
+  } catch (error) {
+    console.error('Firebase initialization failed:', error);
+    return null;
+  }
+}
+
+export function getFirebaseApp(): FirebaseApp | null {
+  return initializeFirebaseServices()?.app ?? null;
 }
 
 export function getFirebaseAuth(): Auth | null {
-  const app = getFirebaseApp();
-  if (!app) {
-    return null;
-  }
-  if (!cachedAuth) {
-    cachedAuth = getAuth(app);
-  }
-  if (!persistenceConfigured) {
-    persistenceConfigured = true;
-    void setPersistence(cachedAuth, browserLocalPersistence).catch(() => {
-      // Fallback safely if persistence is restricted in embedded frames
-    });
-  }
-  return cachedAuth;
+  return initializeFirebaseServices()?.auth ?? null;
 }
 
 export function getFirebaseDb(): Firestore | null {
-  const app = getFirebaseApp();
-  if (!app) {
-    return null;
-  }
-  if (!cachedDb) {
-    cachedDb = getFirestore(app);
-  }
-  return cachedDb;
+  return initializeFirebaseServices()?.db ?? null;
 }
 
 export function handleFirestoreError(
@@ -147,12 +154,12 @@ export function handleFirestoreError(
 
 export async function testFirestoreConnection(): Promise<void> {
   if (connectionTested) return;
-  const db = getFirebaseDb();
-  if (!db) return;
+  const services = initializeFirebaseServices();
+  if (!services) return;
 
   connectionTested = true;
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(doc(services.db, 'test', 'connection'));
   } catch (error) {
     if (
       error instanceof Error &&

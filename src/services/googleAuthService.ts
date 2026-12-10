@@ -3,10 +3,14 @@ import {
   onAuthStateChanged,
   signInWithPopup,
   signOut,
-  User as FirebaseUser,
+  type User as FirebaseUser,
 } from 'firebase/auth';
 import {GoogleIdentityProfile} from '../types/app';
-import {getFirebaseAuth, isFirebaseConfigured} from './firebaseClient';
+import {
+  getFirebaseAuth,
+  initializeFirebaseServices,
+  isFirebaseConfigured,
+} from './firebaseClient';
 import {syncUserProfileOnLogin} from './firestoreUserService';
 
 export const GOOGLE_IDENTITY_SCOPES = ['openid', 'email', 'profile'] as const;
@@ -88,7 +92,7 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
 }
 
 export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
-  const auth = getFirebaseAuth();
+  const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
   if (!auth) {
     return {
       status: 'unconfigured_prototype',
