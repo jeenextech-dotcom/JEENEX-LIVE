@@ -2,6 +2,7 @@ import type {User as FirebaseUser} from 'firebase/auth';
 import {
   doc,
   getDoc,
+  getDocFromServer,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -43,6 +44,17 @@ function sanitizeEmail(raw: string | null | undefined): string {
   return (raw ?? '').trim().slice(0, 254);
 }
 
+function resolveFirebaseUserEmail(firebaseUser: FirebaseUser): string {
+  const directEmail = sanitizeEmail(firebaseUser.email);
+  if (directEmail) {
+    return directEmail;
+  }
+  const providerEmail = firebaseUser.providerData
+    ?.map((provider) => sanitizeEmail(provider?.email))
+    .find((candidate) => candidate.length > 0);
+  return providerEmail ?? '';
+}
+
 function sanitizePhotoUrl(raw: string | null | undefined): string | null {
   const trimmed = raw?.trim();
   return trimmed ? trimmed.slice(0, 1000) : null;
@@ -53,7 +65,7 @@ async function performUserProfileSync(
 ): Promise<SyncUserProfileResult> {
   const db = getFirebaseDb();
   const uid = firebaseUser.uid;
-  const email = sanitizeEmail(firebaseUser.email);
+  const email = resolveFirebaseUserEmail(firebaseUser);
   const fallbackName = sanitizeDisplayName(firebaseUser.displayName, email);
   const photoURL = sanitizePhotoUrl(firebaseUser.photoURL);
 
@@ -89,19 +101,29 @@ async function performUserProfileSync(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, userDocPath);
-    }
 
-    return {
-      isNewUser: true,
-      profile: {
-        uid,
-        displayName: fallbackName,
-        email,
-        photoURL,
-      },
-    };
+      return {
+        isNewUser: true,
+        profile: {
+          uid,
+          displayName: fallbackName,
+          email,
+          photoURL,
+        },
+      };
+    } catch (createError) {
+      let serverSnapAfterCreateError = null;
+      try {
+        serverSnapAfterCreateError = await getDocFromServer(userRef);
+      } catch {
+        serverSnapAfterCreateError = null;
+      }
+
+      if (!serverSnapAfterCreateError?.exists()) {
+        handleFirestoreError(createError, OperationType.CREATE, userDocPath);
+      }
+      existingSnap = serverSnapAfterCreateError;
+    }
   }
 
   const existingData = existingSnap.data() as Partial<FirestoreUserRecord>;
@@ -167,7 +189,8 @@ export async function updateFirestoreUserProfile(
 
   const userDocPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
-  const authEmail = sanitizeEmail(getFirebaseAuth()?.currentUser?.email);
+  const currentAuthUser = getFirebaseAuth()?.currentUser ?? null;
+  const authEmail = currentAuthUser ? resolveFirebaseUserEmail(currentAuthUser) : '';
   const rawInputEmail = sanitizeEmail(updates.email);
   const sanitizedDisplayName = sanitizeDisplayName(
     updates.displayName,
