@@ -150,6 +150,16 @@ const rawEnvSchema = z.object({
   MEDIA_STORAGE_PROVIDER: z
     .enum(['none', 'external_url', 's3_compatible'])
     .default('external_url'),
+  SCHEDULER_CRON_SECRET: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      return trimmed ? trimmed : undefined;
+    })
+    .refine((val) => !val || val.length >= 16, {
+      message: 'SCHEDULER_CRON_SECRET must be at least 16 characters long.',
+    }),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
@@ -169,6 +179,7 @@ export interface AppEnv {
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   MEDIA_STORAGE_PROVIDER: 'none' | 'external_url' | 's3_compatible';
+  SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   API_VERSION: 'v1';
 }
@@ -204,6 +215,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     META_APP_ID: parsed.META_APP_ID,
     META_APP_SECRET: parsed.META_APP_SECRET,
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
+    SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
     API_VERSION: 'v1',
   };

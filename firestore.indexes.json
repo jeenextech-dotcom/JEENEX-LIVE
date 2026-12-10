@@ -42,6 +42,32 @@
       ]
     },
     {
+      "collectionGroup": "publishing_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "overallStatus", "order": "ASCENDING"},
+        {"fieldPath": "scheduledAt", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "publishing_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "userId", "order": "ASCENDING"},
+        {"fieldPath": "overallStatus", "order": "ASCENDING"},
+        {"fieldPath": "scheduledAt", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "publishing_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "userId", "order": "ASCENDING"},
+        {"fieldPath": "scheduleMode", "order": "ASCENDING"},
+        {"fieldPath": "scheduledAt", "order": "ASCENDING"}
+      ]
+    },
+    {
       "collectionGroup": "content_library",
       "queryScope": "COLLECTION",
       "fields": [

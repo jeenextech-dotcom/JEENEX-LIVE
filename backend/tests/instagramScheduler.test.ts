@@ -1,0 +1,789 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type {AddressInfo} from 'node:net';
+import {after, before, describe, it} from 'node:test';
+import {Router} from 'express';
+import {createApp} from '../src/app.js';
+import {parseEnv, resetEnvCacheForTests} from '../src/config/env.js';
+import {createPublishRouter} from '../src/routes/v1/publish.js';
+import {encryptToken} from '../src/security/tokenEncryption.js';
+import {
+  checkHttpsMediaUrlAccessibility,
+  inspectMediaUrlExpiry,
+} from '../src/services/media/mediaStorageService.js';
+import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
+import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
+import {computeOverallJobStatus} from '../src/services/publishing/publishingStatusService.js';
+import {
+  cancelScheduledPublishingJob,
+  createInstagramScheduledJob,
+  runInstagramScheduledPublishTick,
+  updateOrRescheduleScheduledJob,
+} from '../src/services/publishing/scheduledPublishingWorker.js';
+import type {ContentLibraryRecord, PublishingJobRecord} from '../src/types/publishing.js';
+
+class InMemoryScheduleStore implements PublishingStore {
+  public jobs = new Map<string, PublishingJobRecord>();
+  public library = new Map<string, ContentLibraryRecord>();
+  public audits: Array<{userId: string; action: string; metadata: Record<string, unknown>}> = [];
+
+  async getJobById(jobId: string): Promise<PublishingJobRecord | null> {
+    const job = this.jobs.get(jobId);
+    return job ? structuredClone(job) : null;
+  }
+
+  async findJobByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string
+  ): Promise<PublishingJobRecord | null> {
+    for (const job of this.jobs.values()) {
+      if (job.userId === userId && job.idempotencyKey === idempotencyKey) {
+        return structuredClone(job);
+      }
+    }
+    return null;
+  }
+
+  async listJobsByUser(userId: string, limitCount = 50): Promise<PublishingJobRecord[]> {
+    return Array.from(this.jobs.values())
+      .filter((job) => job.userId === userId)
+      .slice(0, limitCount)
+      .map((job) => structuredClone(job));
+  }
+
+  async listDueScheduledJobs(nowIso: string, limitCount = 20): Promise<PublishingJobRecord[]> {
+    const nowMs = Date.parse(nowIso);
+    return Array.from(this.jobs.values())
+      .filter((job) => {
+        if (job.cancelledAt || job.overallStatus === 'cancelled') return false;
+        if (job.overallStatus !== 'scheduled' && job.overallStatus !== 'publishing') return false;
+        if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return false;
+        if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) return false;
+        return true;
+      })
+      .sort((a, b) => (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? ''))
+      .slice(0, limitCount)
+      .map((job) => structuredClone(job));
+  }
+
+  async acquireScheduleLock(
+    jobId: string,
+    lockId: string,
+    nowIso: string,
+    lockTtlMs: number
+  ): Promise<PublishingJobRecord | null> {
+    const job = this.jobs.get(jobId);
+    if (!job) return null;
+    const nowMs = Date.parse(nowIso);
+
+    if (job.cancelledAt || job.overallStatus === 'cancelled') return null;
+    if (
+      !job.instagramContent?.enabled ||
+      job.platformScheduleTypes?.instagram !== 'backend_scheduler'
+    ) {
+      return null;
+    }
+    if (
+      job.platformStatuses.instagram === 'published' ||
+      Boolean(job.platformPostIds.instagram)
+    ) {
+      return null;
+    }
+    if (
+      job.platformStatuses.instagram !== 'scheduled' &&
+      job.platformStatuses.instagram !== 'uploading'
+    ) {
+      return null;
+    }
+    if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return null;
+    if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) return null;
+    if (job.executionLockId && job.lockedAt) {
+      const age = nowMs - Date.parse(job.lockedAt);
+      if (!Number.isNaN(age) && age < lockTtlMs) return null;
+    }
+
+    const nextStatuses = {
+      ...job.platformStatuses,
+      instagram: 'uploading' as const,
+    };
+    const updated: PublishingJobRecord = {
+      ...structuredClone(job),
+      executionLockId: lockId,
+      lockedAt: nowIso,
+      platformStatuses: nextStatuses,
+      overallStatus: computeOverallJobStatus(nextStatuses),
+      updatedAt: nowIso,
+    };
+    this.jobs.set(jobId, updated);
+    return structuredClone(updated);
+  }
+
+  async saveJob(job: PublishingJobRecord): Promise<void> {
+    this.jobs.set(job.jobId, structuredClone(job));
+  }
+
+  async upsertContentLibrary(item: ContentLibraryRecord): Promise<void> {
+    this.library.set(item.contentId, structuredClone(item));
+  }
+
+  async appendAuditLog(
+    userId: string,
+    action: string,
+    metadata: Record<string, unknown>
+  ): Promise<void> {
+    this.audits.push({userId, action, metadata});
+  }
+}
+
+function buildSampleInstagramJobInput(overrides: {
+  temporaryMediaUrl?: string | null;
+  scheduledAt?: string;
+  instagramScheduleFallback?: 'auto' | 'reminder';
+  idempotencyKey?: string;
+} = {}) {
+  return {
+    userId: 'user-ig-1',
+    idempotencyKey: overrides.idempotencyKey,
+    sourceType: 'short' as const,
+    videoFileReference: {
+      fileName: 'physics_reel.mp4',
+      mimeType: 'video/mp4',
+      fileSizeBytes: 18_500_000,
+      durationSeconds: 45,
+      width: 1080,
+      height: 1920,
+      aspectRatio: '9:16',
+      storageProvider: 'external_url' as const,
+      temporaryMediaUrl:
+        overrides.temporaryMediaUrl === undefined
+          ? 'https://media.jeenex.tech/reels/physics_reel.mp4'
+          : overrides.temporaryMediaUrl,
+    },
+    thumbnailReference: null,
+    youtubeContent: {
+      enabled: false,
+      title: '',
+      description: '',
+      hashtags: [],
+      tags: [],
+      privacy: 'private' as const,
+    },
+    facebookContent: {
+      enabled: false,
+      caption: '',
+      hashtags: [],
+      publishingType: 'reel' as const,
+    },
+    instagramContent: {
+      enabled: true,
+      accountId: '178414000012345',
+      accountHandle: '@jeenexlive',
+      caption: 'JEE Physics Quick Trick!',
+      hashtags: ['#JEE', '#PhysicsReels'],
+      shareToFeed: true,
+    },
+    scheduledAt: overrides.scheduledAt ?? '2026-12-10T18:00:00.000Z',
+    scheduleTimezone: 'Asia/Kolkata',
+    instagramScheduleFallback: overrides.instagramScheduleFallback ?? 'auto',
+  };
+}
+
+describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API', () => {
+  const validHexKey = crypto.randomBytes(32).toString('hex');
+  const schedulerSecret = 'super-secret-cron-trigger-key-1234';
+  let baseUrl = '';
+  let closeServer: () => Promise<void>;
+  const routeStore = new InMemoryScheduleStore();
+  let mockTickPublishCount = 0;
+
+  before(async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.FRONTEND_URL = 'https://jeenex-live.onrender.com';
+    process.env.TOKEN_ENCRYPTION_KEY = validHexKey;
+    process.env.SCHEDULER_CRON_SECRET = schedulerSecret;
+    resetEnvCacheForTests();
+
+    const verifyToken = async (token: string) => {
+      if (token === 'creator-a') {
+        return {
+          uid: 'user-ig-1',
+          email: 'creator@jeenex.tech',
+          emailVerified: true,
+          name: 'Creator A',
+          picture: null,
+        };
+      }
+      if (token === 'creator-b') {
+        return {
+          uid: 'user-ig-2',
+          email: 'other@jeenex.tech',
+          emailVerified: true,
+          name: 'Creator B',
+          picture: null,
+        };
+      }
+      throw new Error('Unauthorized');
+    };
+
+    const extraRouter = Router();
+    extraRouter.use(
+      '/test-sched',
+      createPublishRouter({
+        verifyToken,
+        store: routeStore,
+        schedulerSecret,
+        verifyMediaUrlAccessibility: async (rawUrl) => ({
+          accessible: Boolean(rawUrl && rawUrl.startsWith('https://media.jeenex.tech/')),
+          normalizedUrl: rawUrl ?? null,
+          statusCode: rawUrl?.startsWith('https://media.jeenex.tech/') ? 200 : 404,
+          contentType: 'video/mp4',
+          contentLengthBytes: 18_500_000,
+          expiresAtIso: null,
+          errorCode: rawUrl?.startsWith('https://media.jeenex.tech/')
+            ? null
+            : 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: rawUrl?.startsWith('https://media.jeenex.tech/')
+            ? null
+            : 'Simulated unreachable HTTPS URL',
+        }),
+        instagramAdapter: async () => {
+          mockTickPublishCount += 1;
+          return {
+            platform: 'instagram',
+            status: 'published',
+            postId: `ig_media_${mockTickPublishCount}`,
+            publishedUrl: `https://www.instagram.com/reel/mock_${mockTickPublishCount}/`,
+            errorCode: null,
+            errorMessage: null,
+          };
+        },
+      })
+    );
+
+    const app = createApp(extraRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    closeServer = () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+  });
+
+  after(async () => {
+    await closeServer();
+    delete process.env.SCHEDULER_CRON_SECRET;
+    delete process.env.TOKEN_ENCRYPTION_KEY;
+    resetEnvCacheForTests();
+  });
+
+  it('validates SCHEDULER_CRON_SECRET min length in env config', () => {
+    assert.throws(
+      () =>
+        parseEnv({
+          NODE_ENV: 'test',
+          SCHEDULER_CRON_SECRET: 'too-short',
+        }),
+      /at least 16 characters/
+    );
+  });
+
+  it('inspects signed HTTPS media URL expiry, DNS SSRF rebinding, and HTTP accessibility', async () => {
+    const nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+
+    // Signed S3 URL expiring BEFORE scheduled publish time (18:00Z)
+    const shortLivedUrl =
+      'https://cdn.jeenex.tech/reel.mp4?X-Amz-Date=20261210T100000Z&X-Amz-Expires=3600';
+    const expiryCheck = inspectMediaUrlExpiry(
+      shortLivedUrl,
+      '2026-12-10T18:00:00.000Z',
+      nowMs
+    );
+    assert.equal(expiryCheck.hasExpiryParam, true);
+    assert.equal(expiryCheck.isAlreadyExpired, false);
+    assert.equal(expiryCheck.expiresBeforeScheduledTime, true);
+
+    // DNS rebinding to private IP must be blocked
+    const dnsRebindResult = await checkHttpsMediaUrlAccessibility(
+      'https://rebind.attacker.example/reel.mp4',
+      {
+        lookupFn: async () => [{address: '127.0.0.1', family: 4}],
+        fetchFn: async () => {
+          throw new Error('Should never fetch private IP');
+        },
+      }
+    );
+    assert.equal(dnsRebindResult.accessible, false);
+    assert.equal(dnsRebindResult.errorCode, 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED');
+
+    // Non-video web viewer HTML page must be rejected
+    const htmlPageResult = await checkHttpsMediaUrlAccessibility(
+      'https://drive.example.com/view/123',
+      {
+        lookupFn: async () => [{address: '93.184.216.34', family: 4}],
+        fetchFn: async () =>
+          new Response('<html>Not a raw MP4</html>', {
+            status: 200,
+            headers: {'content-type': 'text/html; charset=utf-8'},
+          }),
+      }
+    );
+    assert.equal(htmlPageResult.accessible, false);
+    assert.equal(htmlPageResult.errorCode, 'INSTAGRAM_MEDIA_URL_INACCESSIBLE');
+
+    // Server rejecting HEAD (405) falls back cleanly to GET Range: bytes=0-0
+    let seenMethods: string[] = [];
+    const rangeFallbackResult = await checkHttpsMediaUrlAccessibility(
+      'https://cdn.jeenex.tech/video.mp4',
+      {
+        lookupFn: async () => [{address: '93.184.216.34', family: 4}],
+        fetchFn: async (_url, init) => {
+          seenMethods.push(init?.method ?? 'GET');
+          if (init?.method === 'HEAD') {
+            return new Response(null, {status: 405});
+          }
+          return new Response(new Uint8Array([0]), {
+            status: 206,
+            headers: {'content-type': 'video/mp4', 'content-length': '1048576'},
+          });
+        },
+      }
+    );
+    assert.deepEqual(seenMethods, ['HEAD', 'GET']);
+    assert.equal(rangeFallbackResult.accessible, true);
+    assert.equal(rangeFallbackResult.contentType, 'video/mp4');
+  });
+
+  it('publishes Reel via Meta Graph API v25.0 only when OAuth token and permissions are present', async () => {
+    process.env.META_APP_ID = 'meta_app_123';
+    process.env.META_APP_SECRET = 'meta_secret_123';
+    resetEnvCacheForTests();
+
+    const encrypted = encryptToken('EAAG_valid_ig_token', {
+      key: validHexKey,
+      aad: 'user-ig-1:instagram',
+    });
+
+    // Missing publish permission must fail honestly with integration_pending
+    const noPermOutcome = await publishToInstagram(
+      {
+        userId: 'user-ig-1',
+        sourceType: 'short',
+        videoFileReference: buildSampleInstagramJobInput().videoFileReference,
+        content: buildSampleInstagramJobInput().instagramContent,
+      },
+      {
+        loadConnection: async () => ({
+          accountId: '178414000012345',
+          connectionStatus: 'connected',
+          encryptedAccessToken: encrypted,
+          grantedScopes: ['instagram_business_basic'],
+        }),
+      }
+    );
+    assert.equal(noPermOutcome.status, 'integration_pending');
+    assert.equal(noPermOutcome.errorCode, 'INSTAGRAM_PERMISSION_MISSING');
+
+    // Authorized connection executes container -> status poll -> media_publish -> permalink
+    const apiCalls: string[] = [];
+    let pollCount = 0;
+    const publishedOutcome = await publishToInstagram(
+      {
+        userId: 'user-ig-1',
+        sourceType: 'short',
+        videoFileReference: buildSampleInstagramJobInput().videoFileReference,
+        content: buildSampleInstagramJobInput().instagramContent,
+      },
+      {
+        pollIntervalMs: 0,
+        loadConnection: async () => ({
+          accountId: '178414000012345',
+          connectionStatus: 'connected',
+          encryptedAccessToken: encrypted,
+          grantedScopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+        }),
+        fetchFn: async (input) => {
+          const url = String(input);
+          apiCalls.push(url);
+          if (url.endsWith('/178414000012345/media')) {
+            return new Response(JSON.stringify({id: 'creation_999'}), {status: 200});
+          }
+          if (url.includes('/creation_999')) {
+            pollCount += 1;
+            return new Response(
+              JSON.stringify({
+                status_code: pollCount === 1 ? 'IN_PROGRESS' : 'FINISHED',
+              }),
+              {status: 200}
+            );
+          }
+          if (url.endsWith('/178414000012345/media_publish')) {
+            return new Response(JSON.stringify({id: 'ig_published_777'}), {status: 200});
+          }
+          if (url.includes('/ig_published_777')) {
+            return new Response(
+              JSON.stringify({
+                id: 'ig_published_777',
+                permalink: 'https://www.instagram.com/reel/Cxyz123/',
+              }),
+              {status: 200}
+            );
+          }
+          return new Response('{}', {status: 404});
+        },
+      }
+    );
+
+    assert.equal(publishedOutcome.status, 'published');
+    assert.equal(publishedOutcome.postId, 'ig_published_777');
+    assert.equal(publishedOutcome.publishedUrl, 'https://www.instagram.com/reel/Cxyz123/');
+    assert.equal(pollCount, 2);
+    assert.equal(apiCalls.length, 5);
+  });
+
+  it('supports HTTPS URL requirement, reminder fallback, atomic locks, retries, and duplicate prevention in worker', async () => {
+    const store = new InMemoryScheduleStore();
+    const baseNowMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const dueTimeIso = '2026-12-10T10:15:00.000Z';
+
+    const okVerifier = async (rawUrl: string | null | undefined) => ({
+      accessible: true,
+      normalizedUrl: rawUrl ?? null,
+      statusCode: 200,
+      contentType: 'video/mp4',
+      contentLengthBytes: 18_000_000,
+      expiresAtIso: null,
+      errorCode: null,
+      reason: null,
+    });
+
+    // 1. Auto mode without HTTPS URL is rejected with clear fallback guidance
+    await assert.rejects(
+      () =>
+        createInstagramScheduledJob(
+          buildSampleInstagramJobInput({
+            temporaryMediaUrl: null,
+            scheduledAt: dueTimeIso,
+            instagramScheduleFallback: 'auto',
+          }),
+          {store, nowMs: baseNowMs, verifyMediaUrlAccessibility: okVerifier}
+        ),
+      (err: Error & {code?: string}) => err.code === 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED'
+    );
+
+    // 2. Reminder mode without HTTPS URL saves reminder_pending and worker does NOT publish it
+    const reminderJob = await createInstagramScheduledJob(
+      buildSampleInstagramJobInput({
+        temporaryMediaUrl: null,
+        scheduledAt: dueTimeIso,
+        instagramScheduleFallback: 'reminder',
+      }),
+      {store, nowMs: baseNowMs, verifyMediaUrlAccessibility: okVerifier}
+    );
+    assert.equal(reminderJob.overallStatus, 'reminder_pending');
+    assert.equal(reminderJob.platformStatuses.instagram, 'reminder_pending');
+    assert.equal(reminderJob.platformScheduleTypes?.instagram, 'manual_reminder');
+
+    // 3. Auto scheduled job with idempotency deduplication
+    const scheduledJob = await createInstagramScheduledJob(
+      buildSampleInstagramJobInput({
+        scheduledAt: dueTimeIso,
+        idempotencyKey: 'sched-idem-1',
+      }),
+      {store, nowMs: baseNowMs, verifyMediaUrlAccessibility: okVerifier}
+    );
+    assert.equal(scheduledJob.overallStatus, 'scheduled');
+    assert.equal(scheduledJob.platformStatuses.instagram, 'scheduled');
+
+    const dupScheduledJob = await createInstagramScheduledJob(
+      buildSampleInstagramJobInput({
+        scheduledAt: dueTimeIso,
+        idempotencyKey: 'sched-idem-1',
+      }),
+      {store, nowMs: baseNowMs, verifyMediaUrlAccessibility: okVerifier}
+    );
+    assert.equal(dupScheduledJob.jobId, scheduledJob.jobId);
+
+    // 4. Not due yet at 10:10Z -> scanned 0
+    const earlyTick = await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T10:10:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: async () => {
+        throw new Error('Must not run before scheduledAt');
+      },
+    });
+    assert.equal(earlyTick.scanned, 0);
+
+    // 5. Attempt 1 transient failure -> queued for retry (stays 'scheduled' with retryAfterAt)
+    let igCalls = 0;
+    const retryTick = await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T10:16:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: async () => {
+        igCalls += 1;
+        return {
+          platform: 'instagram',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'INSTAGRAM_GRAPH_NETWORK_ERROR',
+          errorMessage: 'Temporary Meta gateway timeout',
+        };
+      },
+    });
+    assert.equal(retryTick.retried, 1);
+    const afterRetry = await store.getJobById(scheduledJob.jobId);
+    assert.equal(afterRetry?.overallStatus, 'scheduled');
+    assert.equal(afterRetry?.retryCount, 1);
+    assert.ok(afterRetry?.retryAfterAt);
+
+    // 6. Concurrent ticks at retry window (10:20Z) publish EXACTLY ONCE via atomic lock
+    const [tickA, tickB] = await Promise.all([
+      runInstagramScheduledPublishTick({
+        store,
+        nowMs: Date.parse('2026-12-10T10:20:00.000Z'),
+        verifyMediaUrlAccessibility: okVerifier,
+        instagramAdapter: async () => {
+          igCalls += 1;
+          await new Promise((r) => setTimeout(r, 20));
+          return {
+            platform: 'instagram',
+            status: 'published',
+            postId: 'ig_final_001',
+            publishedUrl: 'https://www.instagram.com/reel/final_001/',
+            errorCode: null,
+            errorMessage: null,
+          };
+        },
+      }),
+      runInstagramScheduledPublishTick({
+        store,
+        nowMs: Date.parse('2026-12-10T10:20:00.000Z'),
+        verifyMediaUrlAccessibility: okVerifier,
+        instagramAdapter: async () => {
+          igCalls += 1;
+          return {
+            platform: 'instagram',
+            status: 'published',
+            postId: 'ig_duplicate_should_not_happen',
+            publishedUrl: null,
+            errorCode: null,
+            errorMessage: null,
+          };
+        },
+      }),
+    ]);
+
+    assert.equal(tickA.published + tickB.published, 1);
+    assert.equal(igCalls, 2); // 1 transient fail + 1 publish only!
+    const completed = await store.getJobById(scheduledJob.jobId);
+    assert.equal(completed?.overallStatus, 'published');
+    assert.equal(completed?.platformPostIds.instagram, 'ig_final_001');
+    assert.equal(store.library.get(scheduledJob.jobId)?.overallStatus, 'published');
+
+    // Reminder job must still remain reminder_pending untouched
+    const remAfter = await store.getJobById(reminderJob.jobId);
+    assert.equal(remAfter?.overallStatus, 'reminder_pending');
+  });
+
+  it('transitions job to failed after max retries and supports edit, reschedule, and cancel', async () => {
+    const store = new InMemoryScheduleStore();
+    const nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const okVerifier = async (rawUrl: string | null | undefined) => ({
+      accessible: true,
+      normalizedUrl: rawUrl ?? null,
+      statusCode: 200,
+      contentType: 'video/mp4',
+      contentLengthBytes: 12_000_000,
+      expiresAtIso: null,
+      errorCode: null,
+      reason: null,
+    });
+
+    const job = await createInstagramScheduledJob(
+      buildSampleInstagramJobInput({scheduledAt: '2026-12-10T10:15:00.000Z'}),
+      {store, nowMs, verifyMediaUrlAccessibility: okVerifier}
+    );
+
+    const transientFailAdapter = async () => ({
+      platform: 'instagram' as const,
+      status: 'failed' as const,
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_CONTAINER_PROCESSING_TIMEOUT',
+      errorMessage: 'Timeout',
+    });
+
+    // Attempt 1 (10:16) -> retried (retryCount 1, backoff 2m)
+    await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T10:16:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: transientFailAdapter,
+    });
+    // Attempt 2 (10:19) -> retried (retryCount 2, backoff 5m)
+    await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T10:19:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: transientFailAdapter,
+    });
+    // Attempt 3 (10:25) -> terminal failed!
+    const third = await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T10:25:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: transientFailAdapter,
+    });
+    assert.equal(third.failed, 1);
+    assert.equal((await store.getJobById(job.jobId))?.overallStatus, 'failed');
+
+    // Reschedule failed job back to scheduled with updated caption
+    const rescheduled = await updateOrRescheduleScheduledJob(
+      job.jobId,
+      'user-ig-1',
+      {
+        scheduledAt: '2026-12-10T12:00:00.000Z',
+        instagramContent: {caption: 'Updated Reel Caption'},
+      },
+      {store, nowMs: Date.parse('2026-12-10T10:30:00.000Z'), verifyMediaUrlAccessibility: okVerifier}
+    );
+    assert.equal(rescheduled.overallStatus, 'scheduled');
+    assert.equal(rescheduled.retryCount, 0);
+    assert.equal(rescheduled.instagramContent.caption, 'Updated Reel Caption');
+
+    // Cancel job -> worker never runs it
+    const cancelled = await cancelScheduledPublishingJob(job.jobId, 'user-ig-1', {
+      store,
+      nowMs: Date.parse('2026-12-10T10:35:00.000Z'),
+    });
+    assert.equal(cancelled.overallStatus, 'cancelled');
+    const tickAfterCancel = await runInstagramScheduledPublishTick({
+      store,
+      nowMs: Date.parse('2026-12-10T12:05:00.000Z'),
+      verifyMediaUrlAccessibility: okVerifier,
+      instagramAdapter: async () => {
+        throw new Error('Cancelled job must never run');
+      },
+    });
+    assert.equal(tickAfterCancel.scanned, 0);
+  });
+
+  it('secures /scheduler/tick with X-Scheduler-Secret and serves schedule/edit/reschedule/cancel HTTP APIs', async () => {
+    // Missing or wrong X-Scheduler-Secret -> 401
+    const unauthTick = await fetch(`${baseUrl}/api/v1/test-sched/scheduler/tick`, {
+      method: 'POST',
+    });
+    assert.equal(unauthTick.status, 401);
+
+    const wrongSecretTick = await fetch(`${baseUrl}/api/v1/test-sched/scheduler/tick`, {
+      method: 'POST',
+      headers: {'X-Scheduler-Secret': 'wrong-secret'},
+    });
+    assert.equal(wrongSecretTick.status, 401);
+
+    // Pre-validate HTTPS URL
+    const urlCheckRes = await fetch(`${baseUrl}/api/v1/test-sched/validate-media-url`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer creator-a',
+      },
+      body: JSON.stringify({
+        temporaryMediaUrl: 'https://media.jeenex.tech/clip_99.mp4',
+      }),
+    });
+    assert.equal(urlCheckRes.status, 200);
+    const urlCheckJson = (await urlCheckRes.json()) as {
+      data: {accessible: boolean};
+    };
+    assert.equal(urlCheckJson.data.accessible, true);
+
+    // Schedule job far in future -> save cleanly
+    const futureAt = new Date(Date.now() + 3600_000).toISOString();
+    const scheduleRes = await fetch(`${baseUrl}/api/v1/test-sched/jobs/schedule`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer creator-a',
+      },
+      body: JSON.stringify({
+        ...buildSampleInstagramJobInput({scheduledAt: futureAt}),
+        userId: undefined,
+      }),
+    });
+    assert.equal(scheduleRes.status, 201);
+    const scheduleJson = (await scheduleRes.json()) as {
+      data: {job: PublishingJobRecord};
+    };
+    const jobId = scheduleJson.data.job.jobId;
+    assert.equal(scheduleJson.data.job.overallStatus, 'scheduled');
+
+    // Creator B cannot edit or cancel Creator A's job
+    const forbiddenEdit = await fetch(`${baseUrl}/api/v1/test-sched/jobs/${jobId}`, {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer creator-b',
+      },
+      body: JSON.stringify({
+        instagramContent: {caption: 'Hijack'},
+      }),
+    });
+    assert.equal(forbiddenEdit.status, 404);
+
+    // Creator A edits & reschedules via PATCH and POST /reschedule
+    const nextFutureAt = new Date(Date.now() + 7200_000).toISOString();
+    const rescheduleRes = await fetch(
+      `${baseUrl}/api/v1/test-sched/jobs/${jobId}/reschedule`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer creator-a',
+        },
+        body: JSON.stringify({
+          scheduledAt: nextFutureAt,
+          scheduleTimezone: 'Asia/Kolkata',
+        }),
+      }
+    );
+    assert.equal(rescheduleRes.status, 200);
+
+    // Move job due in store & trigger authorized /scheduler/tick
+    const stored = await routeStore.getJobById(jobId);
+    assert.ok(stored);
+    stored.scheduledAt = new Date(Date.now() - 60_000).toISOString();
+    await routeStore.saveJob(stored);
+
+    const validTick = await fetch(`${baseUrl}/api/v1/test-sched/scheduler/tick`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Scheduler-Secret': schedulerSecret,
+      },
+      body: JSON.stringify({limit: 10}),
+    });
+    assert.equal(validTick.status, 200);
+    const tickJson = (await validTick.json()) as {
+      success: boolean;
+      data: {published: number};
+    };
+    assert.equal(tickJson.success, true);
+    assert.equal(tickJson.data.published, 1);
+
+    // Cancel after already published returns 409 Conflict
+    const cancelPublishedRes = await fetch(
+      `${baseUrl}/api/v1/test-sched/jobs/${jobId}/cancel`,
+      {
+        method: 'POST',
+        headers: {Authorization: 'Bearer creator-a'},
+      }
+    );
+    assert.equal(cancelPublishedRes.status, 409);
+  });
+});

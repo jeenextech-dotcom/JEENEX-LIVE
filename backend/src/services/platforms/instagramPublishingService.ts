@@ -5,15 +5,26 @@ import type {
   PublishingSourceType,
   VideoFileReference,
 } from '../../types/publishing.js';
-import {validateTemporaryMediaUrl} from '../media/mediaStorageService.js';
+import {
+  inspectMediaUrlExpiry,
+  validateTemporaryMediaUrl,
+} from '../media/mediaStorageService.js';
 import {isMetaApiConfigured} from './facebookPublishingService.js';
-import {loadUserPlatformConnection} from './youtubePublishingService.js';
+import {
+  loadUserPlatformConnection,
+  type PlatformConnectionDoc,
+} from './youtubePublishingService.js';
 
 export const INSTAGRAM_REQUIRED_SCOPES = [
-  'instagram_basic',
-  'instagram_content_publish',
+  'instagram_business_basic',
+  'instagram_business_content_publish',
   'pages_show_list',
 ];
+
+const INSTAGRAM_PUBLISH_PERMISSION_NAMES = new Set([
+  'instagram_content_publish',
+  'instagram_business_content_publish',
+]);
 
 export interface InstagramPublishInput {
   userId: string;
@@ -22,8 +33,84 @@ export interface InstagramPublishInput {
   content: InstagramContentPayload;
 }
 
+export interface InstagramPublishOptions {
+  fetchFn?: typeof fetch;
+  loadConnection?: (userId: string) => Promise<PlatformConnectionDoc | null>;
+  maxPollAttempts?: number;
+  pollIntervalMs?: number;
+  timeoutMs?: number;
+}
+
+interface MetaGraphErrorPayload {
+  error?: {
+    message?: string;
+    type?: string;
+    code?: number;
+    error_subcode?: number;
+  };
+}
+
+function buildInstagramCaption(content: InstagramContentPayload): string {
+  const hashtagsText = content.hashtags
+    .map((tag) => tag.trim())
+    .filter(Boolean)
+    .map((tag) => (tag.startsWith('#') ? tag : `#${tag}`))
+    .join(' ');
+  return [content.caption.trim(), hashtagsText]
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 2200);
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function mapMetaApiErrorOutcome(
+  status: number,
+  payload: MetaGraphErrorPayload | null,
+  fallbackCode: string,
+  fallbackMessage: string
+): PlatformPublishOutcome {
+  const code = payload?.error?.code;
+  const message = payload?.error?.message?.trim() || fallbackMessage;
+
+  if (code === 190 || status === 401) {
+    return {
+      platform: 'instagram',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
+      errorMessage: `Instagram OAuth access token expired or revoked (${message}). Reconnect your Instagram Professional account.`,
+    };
+  }
+
+  if (code === 10 || code === 200 || status === 403) {
+    return {
+      platform: 'instagram',
+      status: 'integration_pending',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_PERMISSION_OR_APP_REVIEW_REQUIRED',
+      errorMessage: `Meta Graph API rejected publishing due to missing permissions or App Review (${message}).`,
+    };
+  }
+
+  return {
+    platform: 'instagram',
+    status: 'failed',
+    postId: null,
+    publishedUrl: null,
+    errorCode: fallbackCode,
+    errorMessage: message,
+  };
+}
+
 export async function publishToInstagram(
-  input: InstagramPublishInput
+  input: InstagramPublishInput,
+  options: InstagramPublishOptions = {}
 ): Promise<PlatformPublishOutcome> {
   if (!input.content.enabled) {
     return {
@@ -36,8 +123,10 @@ export async function publishToInstagram(
     };
   }
 
-  const tempUrlValidation = validateTemporaryMediaUrl(input.videoFileReference.temporaryMediaUrl);
-  if (!tempUrlValidation.valid) {
+  const tempUrlValidation = validateTemporaryMediaUrl(
+    input.videoFileReference.temporaryMediaUrl
+  );
+  if (!tempUrlValidation.valid || !tempUrlValidation.normalizedUrl) {
     return {
       platform: 'instagram',
       status: 'failed',
@@ -47,6 +136,19 @@ export async function publishToInstagram(
       errorMessage:
         tempUrlValidation.reason ??
         'Instagram Graph API requires a valid temporary public HTTPS video URL.',
+    };
+  }
+
+  const expiryCheck = inspectMediaUrlExpiry(tempUrlValidation.normalizedUrl);
+  if (expiryCheck.isAlreadyExpired) {
+    return {
+      platform: 'instagram',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_MEDIA_URL_EXPIRED',
+      errorMessage:
+        expiryCheck.reason ?? 'Provided Instagram HTTPS video URL has expired.',
     };
   }
 
@@ -62,8 +164,15 @@ export async function publishToInstagram(
     };
   }
 
-  const connection = await loadUserPlatformConnection(input.userId, 'instagram');
-  if (!connection || connection.connectionStatus !== 'connected' || !connection.encryptedAccessToken) {
+  const connection = options.loadConnection
+    ? await options.loadConnection(input.userId)
+    : await loadUserPlatformConnection(input.userId, 'instagram');
+
+  if (
+    !connection ||
+    connection.connectionStatus !== 'connected' ||
+    !connection.encryptedAccessToken
+  ) {
     return {
       platform: 'instagram',
       status: 'integration_pending',
@@ -75,18 +184,20 @@ export async function publishToInstagram(
     };
   }
 
+  let accessToken: string;
   try {
-    const token = decryptToken(connection.encryptedAccessToken, {
+    accessToken = decryptToken(connection.encryptedAccessToken, {
       aad: `${input.userId}:instagram`,
     });
-    if (!token) {
+    if (!accessToken) {
       return {
         platform: 'instagram',
         status: 'integration_pending',
         postId: null,
         publishedUrl: null,
         errorCode: 'INSTAGRAM_TOKEN_MISSING',
-        errorMessage: 'Instagram access token is empty. Reconnect your Instagram account.',
+        errorMessage:
+          'Instagram access token is empty. Reconnect your Instagram account.',
       };
     }
   } catch {
@@ -101,13 +212,214 @@ export async function publishToInstagram(
     };
   }
 
-  return {
-    platform: 'instagram',
-    status: 'integration_pending',
-    postId: null,
-    publishedUrl: null,
-    errorCode: 'INSTAGRAM_GRAPH_PUBLISH_PENDING',
-    errorMessage:
-      'Instagram Graph API Reel container publishing requires Meta App Review approval for instagram_content_publish.',
-  };
+  const igUserId =
+    connection.accountId?.trim() || input.content.accountId?.trim() || '';
+  if (!igUserId) {
+    return {
+      platform: 'instagram',
+      status: 'integration_pending',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_ACCOUNT_ID_MISSING',
+      errorMessage:
+        'Connected Instagram Business/Creator account ID is missing. Reconnect your Instagram account via Meta OAuth.',
+    };
+  }
+
+  if (
+    Array.isArray(connection.grantedScopes) &&
+    connection.grantedScopes.length > 0 &&
+    !connection.grantedScopes.some((scope) =>
+      INSTAGRAM_PUBLISH_PERMISSION_NAMES.has(scope)
+    )
+  ) {
+    return {
+      platform: 'instagram',
+      status: 'integration_pending',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_PERMISSION_MISSING',
+      errorMessage:
+        'Instagram publishing permission (instagram_business_content_publish / instagram_content_publish) is not granted on this OAuth token.',
+    };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 20_000;
+  const maxPollAttempts = options.maxPollAttempts ?? 8;
+  const pollIntervalMs = options.pollIntervalMs ?? 2000;
+  const graphBaseUrl =
+    connection.apiHost === 'instagram'
+      ? 'https://graph.instagram.com/v25.0'
+      : 'https://graph.facebook.com/v25.0';
+
+  const caption = buildInstagramCaption(input.content);
+
+  try {
+    // 1. Create Reels media container
+    const createBody = new URLSearchParams({
+      media_type: 'REELS',
+      video_url: tempUrlValidation.normalizedUrl,
+      caption,
+      share_to_feed: input.content.shareToFeed ? 'true' : 'false',
+      access_token: accessToken,
+    });
+
+    const createRes = await fetchFn(`${graphBaseUrl}/${encodeURIComponent(igUserId)}/media`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+      body: createBody.toString(),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const createJson = (await createRes.json().catch(() => null)) as
+      | ({id?: string} & MetaGraphErrorPayload)
+      | null;
+
+    if (!createRes.ok || !createJson?.id) {
+      return mapMetaApiErrorOutcome(
+        createRes.status,
+        createJson,
+        'INSTAGRAM_CONTAINER_CREATE_FAILED',
+        `Instagram Graph API failed to create Reel media container (HTTP ${createRes.status}).`
+      );
+    }
+
+    const creationId = createJson.id;
+
+    // 2. Poll container processing status until FINISHED
+    let containerReady = false;
+    for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
+      const statusUrl = new URL(`${graphBaseUrl}/${encodeURIComponent(creationId)}`);
+      statusUrl.searchParams.set('fields', 'status_code,status');
+      statusUrl.searchParams.set('access_token', accessToken);
+
+      const statusRes = await fetchFn(statusUrl.toString(), {
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      const statusJson = (await statusRes.json().catch(() => null)) as
+        | ({status_code?: string; status?: string} & MetaGraphErrorPayload)
+        | null;
+
+      if (!statusRes.ok) {
+        return mapMetaApiErrorOutcome(
+          statusRes.status,
+          statusJson,
+          'INSTAGRAM_CONTAINER_STATUS_FAILED',
+          `Failed to check Instagram Reel container status (HTTP ${statusRes.status}).`
+        );
+      }
+
+      const statusCode = statusJson?.status_code?.toUpperCase() ?? 'IN_PROGRESS';
+      if (statusCode === 'FINISHED' || statusCode === 'PUBLISHED') {
+        containerReady = true;
+        break;
+      }
+      if (statusCode === 'ERROR' || statusCode === 'EXPIRED') {
+        return {
+          platform: 'instagram',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'INSTAGRAM_CONTAINER_PROCESSING_FAILED',
+          errorMessage:
+            statusJson?.status ||
+            `Instagram failed to process Reel media container (${statusCode}).`,
+        };
+      }
+
+      if (attempt < maxPollAttempts - 1) {
+        await sleep(pollIntervalMs);
+      }
+    }
+
+    if (!containerReady) {
+      return {
+        platform: 'instagram',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_CONTAINER_PROCESSING_TIMEOUT',
+        errorMessage:
+          'Instagram Reel media container is still processing and timed out; the scheduler will retry automatically.',
+      };
+    }
+
+    // 3. Publish the finished Reels container
+    const publishBody = new URLSearchParams({
+      creation_id: creationId,
+      access_token: accessToken,
+    });
+
+    const publishRes = await fetchFn(
+      `${graphBaseUrl}/${encodeURIComponent(igUserId)}/media_publish`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body: publishBody.toString(),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+
+    const publishJson = (await publishRes.json().catch(() => null)) as
+      | ({id?: string} & MetaGraphErrorPayload)
+      | null;
+
+    if (!publishRes.ok || !publishJson?.id) {
+      return mapMetaApiErrorOutcome(
+        publishRes.status,
+        publishJson,
+        'INSTAGRAM_MEDIA_PUBLISH_FAILED',
+        `Instagram Graph API failed to publish Reel container (HTTP ${publishRes.status}).`
+      );
+    }
+
+    const mediaId = publishJson.id;
+
+    // 4. Fetch canonical Instagram permalink best-effort
+    let permalink: string | null = null;
+    try {
+      const permalinkUrl = new URL(`${graphBaseUrl}/${encodeURIComponent(mediaId)}`);
+      permalinkUrl.searchParams.set('fields', 'id,permalink');
+      permalinkUrl.searchParams.set('access_token', accessToken);
+      const permalinkRes = await fetchFn(permalinkUrl.toString(), {
+        method: 'GET',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (permalinkRes.ok) {
+        const permalinkJson = (await permalinkRes.json().catch(() => null)) as
+          | {permalink?: string}
+          | null;
+        if (permalinkJson?.permalink) {
+          permalink = permalinkJson.permalink;
+        }
+      }
+    } catch {
+      // Non-fatal: postId is already returned and published
+    }
+
+    return {
+      platform: 'instagram',
+      status: 'published',
+      postId: mediaId,
+      publishedUrl: permalink,
+      errorCode: null,
+      errorMessage: null,
+    };
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Unexpected network error communicating with Instagram Graph API.';
+    return {
+      platform: 'instagram',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_GRAPH_NETWORK_ERROR',
+      errorMessage: message,
+    };
+  }
 }

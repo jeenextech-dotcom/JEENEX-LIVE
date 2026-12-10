@@ -24,6 +24,8 @@ export interface PlatformConnectionDoc {
   accountName?: string;
   connectionStatus?: string;
   encryptedAccessToken?: string | null;
+  grantedScopes?: string[];
+  apiHost?: 'facebook' | 'instagram';
 }
 
 export async function loadUserPlatformConnection(

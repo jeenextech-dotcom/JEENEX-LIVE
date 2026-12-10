@@ -48,6 +48,21 @@ function getStatusBadge(status: PlatformPublishStatus): {
         label: 'Integration Pending',
         classes: 'bg-[#FF6A00]/15 text-[#B44500] border border-[#FF6A00]/30',
       };
+    case 'scheduled':
+      return {
+        label: 'Scheduled',
+        classes: 'bg-[#FF6A00]/15 text-[#B44500] border border-[#FF6A00]/30',
+      };
+    case 'reminder_pending':
+      return {
+        label: 'Reminder Scheduled',
+        classes: 'bg-[#0D47A1]/10 text-[#0D47A1] border border-[#0D47A1]/25',
+      };
+    case 'cancelled':
+      return {
+        label: 'Cancelled',
+        classes: 'bg-slate-200 text-slate-600',
+      };
     case 'draft':
       return {
         label: 'Draft Saved',

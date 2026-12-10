@@ -17,36 +17,54 @@ export function computeOverallJobStatus(
     return 'draft';
   }
 
-  if (active.every((s) => s === 'draft')) {
+  const nonCancelled = active.filter((s) => s !== 'cancelled');
+  if (nonCancelled.length === 0) {
+    return 'cancelled';
+  }
+
+  if (nonCancelled.every((s) => s === 'draft')) {
     return 'draft';
   }
 
-  if (active.some((s) => s === 'uploading' || s === 'processing')) {
+  if (nonCancelled.some((s) => s === 'uploading' || s === 'processing')) {
     return 'publishing';
   }
 
-  if (active.every((s) => s === 'waiting')) {
-    return 'waiting';
-  }
+  const hasPublished = nonCancelled.some((s) => s === 'published');
+  const hasScheduled = nonCancelled.some((s) => s === 'scheduled');
+  const hasReminderPending = nonCancelled.some((s) => s === 'reminder_pending');
+  const hasFailed = nonCancelled.some((s) => s === 'failed');
+  const hasIntegrationPending = nonCancelled.some((s) => s === 'integration_pending');
 
-  if (active.every((s) => s === 'published')) {
-    return 'published';
-  }
-
-  const hasPublished = active.some((s) => s === 'published');
-  const hasFailed = active.some((s) => s === 'failed');
-  const hasIntegrationPending = active.some((s) => s === 'integration_pending');
-
-  if (hasPublished && (hasFailed || hasIntegrationPending)) {
+  if (
+    hasFailed &&
+    (hasPublished || hasScheduled || hasReminderPending || hasIntegrationPending)
+  ) {
     return 'partial_failed';
   }
 
   if (hasFailed) {
-    return hasIntegrationPending ? 'partial_failed' : 'failed';
+    return 'failed';
+  }
+
+  if (hasIntegrationPending && (hasPublished || hasScheduled || hasReminderPending)) {
+    return 'partial_failed';
   }
 
   if (hasIntegrationPending) {
     return 'integration_pending';
+  }
+
+  if (hasScheduled) {
+    return 'scheduled';
+  }
+
+  if (hasReminderPending) {
+    return 'reminder_pending';
+  }
+
+  if (nonCancelled.every((s) => s === 'published')) {
+    return 'published';
   }
 
   return 'waiting';

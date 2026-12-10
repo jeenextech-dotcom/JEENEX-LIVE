@@ -2,23 +2,37 @@ export type PlatformId = 'youtube' | 'facebook' | 'instagram';
 
 export type PublishingSourceType = 'live_recording' | 'video' | 'short';
 
+export type ScheduleMode = 'immediate' | 'scheduled';
+
+export type PlatformScheduleType =
+  | 'native'
+  | 'backend_scheduler'
+  | 'manual_reminder'
+  | 'none';
+
 export type PlatformPublishStatus =
   | 'not_selected'
   | 'draft'
   | 'waiting'
+  | 'scheduled'
+  | 'reminder_pending'
   | 'uploading'
   | 'processing'
   | 'published'
   | 'failed'
+  | 'cancelled'
   | 'integration_pending';
 
 export type JobOverallStatus =
   | 'draft'
   | 'waiting'
+  | 'scheduled'
+  | 'reminder_pending'
   | 'publishing'
   | 'published'
   | 'partial_failed'
   | 'failed'
+  | 'cancelled'
   | 'integration_pending';
 
 export type PlanTier = 'free_personal' | 'creator' | 'professional';
@@ -108,6 +122,17 @@ export interface PublishingJobRecord {
   publishedUrls: Record<PlatformId, string | null>;
   retryInformation: Record<PlatformId, PlatformRetryEntry>;
   overallStatus: JobOverallStatus;
+  scheduleMode?: ScheduleMode;
+  scheduledAt?: string | null;
+  scheduleTimezone?: string | null;
+  platformScheduleTypes?: Record<PlatformId, PlatformScheduleType>;
+  instagramScheduleFallback?: 'auto' | 'reminder';
+  instagramReminderNote?: string | null;
+  cancelledAt?: string | null;
+  executionLockId?: string | null;
+  lockedAt?: string | null;
+  retryAfterAt?: string | null;
+  retryCount?: number;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -125,6 +150,13 @@ export interface ContentLibraryRecord {
   overallStatus: JobOverallStatus;
   platformStatuses: Record<PlatformId, PlatformPublishStatus>;
   publishedUrls: Record<PlatformId, string | null>;
+  scheduleMode?: ScheduleMode;
+  scheduledAt?: string | null;
+  scheduleTimezone?: string | null;
+  platformScheduleTypes?: Record<PlatformId, PlatformScheduleType>;
+  instagramScheduleFallback?: 'auto' | 'reminder';
+  instagramReminderNote?: string | null;
+  cancelledAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -148,7 +180,13 @@ export interface PlatformValidationCheck {
 
 export interface PlatformPublishOutcome {
   platform: PlatformId;
-  status: 'published' | 'failed' | 'integration_pending' | 'not_selected';
+  status:
+    | 'published'
+    | 'scheduled'
+    | 'reminder_pending'
+    | 'failed'
+    | 'integration_pending'
+    | 'not_selected';
   postId: string | null;
   publishedUrl: string | null;
   errorCode: string | null;

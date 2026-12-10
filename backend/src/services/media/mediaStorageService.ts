@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import net from 'node:net';
 import {getEnv} from '../../config/env.js';
 
@@ -47,6 +48,13 @@ function isPrivateOrReservedIpv6(rawIp: string): boolean {
     }
   }
   return false;
+}
+
+function isBlockedResolvedIp(address: string): boolean {
+  const ipType = net.isIP(address);
+  if (ipType === 4) return isPrivateOrReservedIpv4(address);
+  if (ipType === 6) return isPrivateOrReservedIpv6(address);
+  return true;
 }
 
 export interface TemporaryMediaUrlValidationResult {
@@ -135,6 +143,389 @@ export function validateTemporaryMediaUrl(rawUrl: string | null | undefined): Te
     valid: true,
     normalizedUrl: parsed.toString(),
     reason: null,
+  };
+}
+
+export interface MediaUrlExpiryInspection {
+  hasExpiryParam: boolean;
+  expiresAtIso: string | null;
+  isAlreadyExpired: boolean;
+  expiresBeforeScheduledTime: boolean;
+  reason: string | null;
+}
+
+function parseCompactAmzDate(raw: string): number | null {
+  const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/.exec(raw.trim());
+  if (!m) return null;
+  return Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6])
+  );
+}
+
+export function inspectMediaUrlExpiry(
+  rawUrl: string,
+  scheduledAtIso?: string | null,
+  nowMs: number = Date.now()
+): MediaUrlExpiryInspection {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return {
+      hasExpiryParam: false,
+      expiresAtIso: null,
+      isAlreadyExpired: false,
+      expiresBeforeScheduledTime: false,
+      reason: null,
+    };
+  }
+
+  let expiresAtMs: number | null = null;
+  const params = parsed.searchParams;
+
+  // Case 1: AWS S3 / R2 / GCS SigV4 (X-Amz-Date + X-Amz-Expires in seconds)
+  const amzDate = params.get('X-Amz-Date') ?? params.get('x-amz-date');
+  const amzExpires = params.get('X-Amz-Expires') ?? params.get('x-amz-expires');
+  if (amzDate && amzExpires && /^\d+$/.test(amzExpires.trim())) {
+    const startMs = parseCompactAmzDate(amzDate);
+    if (startMs !== null) {
+      expiresAtMs = startMs + Number(amzExpires.trim()) * 1000;
+    }
+  }
+
+  // Case 2: CloudFront / GCS / Generic Unix-epoch `Expires` or `exp`
+  if (expiresAtMs === null) {
+    const epochParam = params.get('Expires') ?? params.get('expires') ?? params.get('exp');
+    if (epochParam && /^\d{9,13}$/.test(epochParam.trim())) {
+      const numeric = Number(epochParam.trim());
+      expiresAtMs = epochParam.trim().length <= 10 ? numeric * 1000 : numeric;
+    }
+  }
+
+  // Case 3: Azure Blob SAS (`se` ISO timestamp) or `expiresAt`
+  if (expiresAtMs === null) {
+    const isoParam = params.get('se') ?? params.get('expiresAt');
+    if (isoParam) {
+      const parsedMs = Date.parse(isoParam);
+      if (!Number.isNaN(parsedMs)) {
+        expiresAtMs = parsedMs;
+      }
+    }
+  }
+
+  if (expiresAtMs === null) {
+    return {
+      hasExpiryParam: false,
+      expiresAtIso: null,
+      isAlreadyExpired: false,
+      expiresBeforeScheduledTime: false,
+      reason: null,
+    };
+  }
+
+  const expiresAtIso = new Date(expiresAtMs).toISOString();
+  if (expiresAtMs <= nowMs) {
+    return {
+      hasExpiryParam: true,
+      expiresAtIso,
+      isAlreadyExpired: true,
+      expiresBeforeScheduledTime: true,
+      reason: `This signed HTTPS video URL expired at ${expiresAtIso}. Provide a non-expiring or longer-lived HTTPS URL.`,
+    };
+  }
+
+  if (scheduledAtIso) {
+    const scheduledMs = Date.parse(scheduledAtIso);
+    // Require 5-minute buffer past scheduled publish time so Meta Graph API can download & process the Reel
+    const FIVE_MINUTES_MS = 5 * 60 * 1000;
+    if (!Number.isNaN(scheduledMs) && expiresAtMs <= scheduledMs + FIVE_MINUTES_MS) {
+      return {
+        hasExpiryParam: true,
+        expiresAtIso,
+        isAlreadyExpired: false,
+        expiresBeforeScheduledTime: true,
+        reason: `This signed HTTPS video URL expires at ${expiresAtIso}, before Instagram finishes publishing at ${scheduledAtIso}. Use a URL that stays valid past the scheduled time or use Reminder mode.`,
+      };
+    }
+  }
+
+  return {
+    hasExpiryParam: true,
+    expiresAtIso,
+    isAlreadyExpired: false,
+    expiresBeforeScheduledTime: false,
+    reason: null,
+  };
+}
+
+export interface MediaUrlAccessibilityResult {
+  accessible: boolean;
+  normalizedUrl: string | null;
+  statusCode: number | null;
+  contentType: string | null;
+  contentLengthBytes: number | null;
+  expiresAtIso: string | null;
+  errorCode:
+    | 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED'
+    | 'INSTAGRAM_MEDIA_URL_EXPIRED'
+    | 'INSTAGRAM_MEDIA_URL_INACCESSIBLE'
+    | null;
+  reason: string | null;
+}
+
+export type DnsLookupFn = (
+  hostname: string
+) => Promise<Array<{address: string; family: number}>>;
+
+export interface MediaUrlAccessibilityOptions {
+  scheduledAtIso?: string | null;
+  nowMs?: number;
+  timeoutMs?: number;
+  fetchFn?: typeof fetch;
+  lookupFn?: DnsLookupFn;
+}
+
+const MAX_INSTAGRAM_VIDEO_BYTES = 1_073_741_824; // 1 GB max for Instagram Reels Graph API
+
+function isAcceptableVideoContentType(contentType: string | null): boolean {
+  if (!contentType) return true;
+  const normalized = contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (!normalized) return true;
+  if (normalized.startsWith('video/')) return true;
+  if (
+    normalized === 'application/octet-stream' ||
+    normalized === 'binary/octet-stream' ||
+    normalized === 'application/mp4'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export async function checkHttpsMediaUrlAccessibility(
+  rawUrl: string | null | undefined,
+  options: MediaUrlAccessibilityOptions = {}
+): Promise<MediaUrlAccessibilityResult> {
+  const syntaxCheck = validateTemporaryMediaUrl(rawUrl);
+  if (!syntaxCheck.valid || !syntaxCheck.normalizedUrl) {
+    return {
+      accessible: false,
+      normalizedUrl: null,
+      statusCode: null,
+      contentType: null,
+      contentLengthBytes: null,
+      expiresAtIso: null,
+      errorCode: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
+      reason: syntaxCheck.reason,
+    };
+  }
+
+  const expiryCheck = inspectMediaUrlExpiry(
+    syntaxCheck.normalizedUrl,
+    options.scheduledAtIso,
+    options.nowMs
+  );
+  if (expiryCheck.isAlreadyExpired || expiryCheck.expiresBeforeScheduledTime) {
+    return {
+      accessible: false,
+      normalizedUrl: syntaxCheck.normalizedUrl,
+      statusCode: null,
+      contentType: null,
+      contentLengthBytes: null,
+      expiresAtIso: expiryCheck.expiresAtIso,
+      errorCode: 'INSTAGRAM_MEDIA_URL_EXPIRED',
+      reason: expiryCheck.reason,
+    };
+  }
+
+  const lookupFn: DnsLookupFn =
+    options.lookupFn ??
+    ((hostname: string) => dns.lookup(hostname, {all: true}));
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 6000;
+
+  let currentUrl = syntaxCheck.normalizedUrl;
+
+  for (let hop = 0; hop < 3; hop++) {
+    const parsed = new URL(currentUrl);
+    const hostname = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (!net.isIP(hostname)) {
+      let resolved: Array<{address: string; family: number}>;
+      try {
+        resolved = await lookupFn(hostname);
+      } catch {
+        return {
+          accessible: false,
+          normalizedUrl: syntaxCheck.normalizedUrl,
+          statusCode: null,
+          contentType: null,
+          contentLengthBytes: null,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: `Could not resolve hostname "${hostname}" for the HTTPS video URL.`,
+        };
+      }
+      if (resolved.length === 0 || resolved.some((entry) => isBlockedResolvedIp(entry.address))) {
+        return {
+          accessible: false,
+          normalizedUrl: syntaxCheck.normalizedUrl,
+          statusCode: null,
+          contentType: null,
+          contentLengthBytes: null,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
+          reason: 'Resolved destination IP is private, loopback, or restricted.',
+        };
+      }
+    }
+
+    try {
+      let response = await fetchFn(currentUrl, {
+        method: 'HEAD',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (response.status === 405 || response.status === 501) {
+        response = await fetchFn(currentUrl, {
+          method: 'GET',
+          headers: {Range: 'bytes=0-0'},
+          redirect: 'manual',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      }
+
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location) {
+          return {
+            accessible: false,
+            normalizedUrl: syntaxCheck.normalizedUrl,
+            statusCode: response.status,
+            contentType: null,
+            contentLengthBytes: null,
+            expiresAtIso: expiryCheck.expiresAtIso,
+            errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+            reason: 'HTTPS media URL returned a redirect with no target location.',
+          };
+        }
+        const redirected = new URL(location, currentUrl).toString();
+        const redirectCheck = validateTemporaryMediaUrl(redirected);
+        if (!redirectCheck.valid || !redirectCheck.normalizedUrl) {
+          return {
+            accessible: false,
+            normalizedUrl: syntaxCheck.normalizedUrl,
+            statusCode: response.status,
+            contentType: null,
+            contentLengthBytes: null,
+            expiresAtIso: expiryCheck.expiresAtIso,
+            errorCode: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
+            reason: `Unsafe redirect target blocked: ${redirectCheck.reason}`,
+          };
+        }
+        currentUrl = redirectCheck.normalizedUrl;
+        continue;
+      }
+
+      const contentType = response.headers.get('content-type');
+      const rawLength = response.headers.get('content-length');
+      const contentLengthBytes =
+        rawLength && /^\d+$/.test(rawLength) ? Number.parseInt(rawLength, 10) : null;
+
+      if (!response.ok && response.status !== 206) {
+        return {
+          accessible: false,
+          normalizedUrl: currentUrl,
+          statusCode: response.status,
+          contentType,
+          contentLengthBytes,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: `HTTPS media URL returned HTTP ${response.status}. Ensure the video link is publicly readable without login cookies.`,
+        };
+      }
+
+      if (!isAcceptableVideoContentType(contentType)) {
+        return {
+          accessible: false,
+          normalizedUrl: currentUrl,
+          statusCode: response.status,
+          contentType,
+          contentLengthBytes,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: `HTTPS URL returned "${contentType}" instead of a direct video file (MP4/MOV). Avoid web page viewer links.`,
+        };
+      }
+
+      if (contentLengthBytes !== null && contentLengthBytes === 0) {
+        return {
+          accessible: false,
+          normalizedUrl: currentUrl,
+          statusCode: response.status,
+          contentType,
+          contentLengthBytes,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: 'HTTPS media URL returned an empty (0-byte) file.',
+        };
+      }
+
+      if (
+        contentLengthBytes !== null &&
+        contentLengthBytes > MAX_INSTAGRAM_VIDEO_BYTES
+      ) {
+        return {
+          accessible: false,
+          normalizedUrl: currentUrl,
+          statusCode: response.status,
+          contentType,
+          contentLengthBytes,
+          expiresAtIso: expiryCheck.expiresAtIso,
+          errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+          reason: 'Video file exceeds Instagram Reels 1 GB maximum file size.',
+        };
+      }
+
+      return {
+        accessible: true,
+        normalizedUrl: currentUrl,
+        statusCode: response.status,
+        contentType,
+        contentLengthBytes,
+        expiresAtIso: expiryCheck.expiresAtIso,
+        errorCode: null,
+        reason: null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Network error';
+      return {
+        accessible: false,
+        normalizedUrl: currentUrl,
+        statusCode: null,
+        contentType: null,
+        contentLengthBytes: null,
+        expiresAtIso: expiryCheck.expiresAtIso,
+        errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+        reason: `Unable to reach HTTPS media URL: ${msg}`,
+      };
+    }
+  }
+
+  return {
+    accessible: false,
+    normalizedUrl: currentUrl,
+    statusCode: null,
+    contentType: null,
+    contentLengthBytes: null,
+    expiresAtIso: expiryCheck.expiresAtIso,
+    errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+    reason: 'HTTPS media URL exceeded maximum allowed redirects.',
   };
 }
 

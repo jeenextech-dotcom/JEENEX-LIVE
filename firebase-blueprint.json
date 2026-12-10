@@ -226,7 +226,56 @@
         },
         "overallStatus": {
           "type": "string",
-          "enum": ["draft", "waiting", "publishing", "published", "partial_failed", "failed", "integration_pending"]
+          "enum": [
+            "draft",
+            "waiting",
+            "scheduled",
+            "reminder_pending",
+            "publishing",
+            "published",
+            "partial_failed",
+            "failed",
+            "cancelled",
+            "integration_pending"
+          ]
+        },
+        "scheduleMode": {
+          "type": "string",
+          "enum": ["immediate", "scheduled"]
+        },
+        "scheduledAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "scheduleTimezone": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "platformScheduleTypes": {
+          "type": "object"
+        },
+        "cancelledAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "executionLockId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "lockedAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "retryAfterAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "retryCount": {
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
@@ -299,13 +348,45 @@
         },
         "overallStatus": {
           "type": "string",
-          "enum": ["draft", "waiting", "publishing", "published", "partial_failed", "failed", "integration_pending"]
+          "enum": [
+            "draft",
+            "waiting",
+            "scheduled",
+            "reminder_pending",
+            "publishing",
+            "published",
+            "partial_failed",
+            "failed",
+            "cancelled",
+            "integration_pending"
+          ]
         },
         "platformStatuses": {
           "type": "object"
         },
         "publishedUrls": {
           "type": "object"
+        },
+        "scheduleMode": {
+          "type": "string",
+          "enum": ["immediate", "scheduled"]
+        },
+        "scheduledAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "scheduleTimezone": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "platformScheduleTypes": {
+          "type": "object"
+        },
+        "cancelledAt": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
         },
         "createdAt": {
           "type": "string",

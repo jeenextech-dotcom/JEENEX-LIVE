@@ -42,6 +42,58 @@ class InMemoryPublishingStore implements PublishingStore {
       .slice(0, limitCount);
   }
 
+  async listDueScheduledJobs(nowIso: string, limitCount = 20): Promise<PublishingJobRecord[]> {
+    const nowMs = Date.parse(nowIso);
+    return Array.from(this.jobs.values())
+      .filter((job) => {
+        if (job.cancelledAt || job.overallStatus === 'cancelled') return false;
+        if (job.overallStatus !== 'scheduled' && job.overallStatus !== 'publishing') return false;
+        if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return false;
+        if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) return false;
+        return true;
+      })
+      .sort((a, b) => (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? ''))
+      .slice(0, limitCount)
+      .map((job) => structuredClone(job));
+  }
+
+  async acquireScheduleLock(
+    jobId: string,
+    lockId: string,
+    nowIso: string,
+    lockTtlMs: number
+  ): Promise<PublishingJobRecord | null> {
+    const job = this.jobs.get(jobId);
+    if (!job) return null;
+    const nowMs = Date.parse(nowIso);
+    if (job.cancelledAt || job.overallStatus === 'cancelled') return null;
+    if (!job.instagramContent?.enabled || job.platformScheduleTypes?.instagram !== 'backend_scheduler') {
+      return null;
+    }
+    if (job.platformStatuses.instagram === 'published' || Boolean(job.platformPostIds.instagram)) {
+      return null;
+    }
+    if (job.platformStatuses.instagram !== 'scheduled' && job.platformStatuses.instagram !== 'uploading') {
+      return null;
+    }
+    if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return null;
+    if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) return null;
+    if (job.executionLockId && job.lockedAt) {
+      const age = nowMs - Date.parse(job.lockedAt);
+      if (!Number.isNaN(age) && age < lockTtlMs) return null;
+    }
+    const updated: PublishingJobRecord = {
+      ...structuredClone(job),
+      executionLockId: lockId,
+      lockedAt: nowIso,
+      platformStatuses: {...job.platformStatuses, instagram: 'uploading'},
+      overallStatus: 'publishing',
+      updatedAt: nowIso,
+    };
+    this.jobs.set(jobId, updated);
+    return structuredClone(updated);
+  }
+
   async saveJob(job: PublishingJobRecord): Promise<void> {
     this.jobs.set(job.jobId, structuredClone(job));
   }

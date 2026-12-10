@@ -91,7 +91,9 @@ service cloud.firestore {
           'jobId', 'userId', 'sourceType', 'videoFileReference', 'thumbnailReference',
           'youtubeContent', 'facebookContent', 'instagramContent',
           'platformStatuses', 'platformPostIds', 'publishedUrls',
-          'retryInformation', 'overallStatus', 'createdAt', 'updatedAt', 'completedAt'
+          'retryInformation', 'overallStatus',
+          'scheduleMode', 'scheduledAt', 'scheduleTimezone', 'platformScheduleTypes', 'cancelledAt',
+          'createdAt', 'updatedAt', 'completedAt'
         ])
         && isValidId(data.jobId)
         && data.jobId == jobId
@@ -107,7 +109,12 @@ service cloud.firestore {
         && data.platformPostIds is map
         && data.publishedUrls is map
         && data.retryInformation is map
-        // Clients may only create or update drafts directly; actual publishing states & URLs are backend Admin SDK only
+        && (!('scheduleMode' in data) || data.scheduleMode in ['immediate', 'scheduled'])
+        && isOptionalString(data, 'scheduledAt', 64)
+        && isOptionalString(data, 'scheduleTimezone', 80)
+        && (!('platformScheduleTypes' in data) || data.platformScheduleTypes == null || data.platformScheduleTypes is map)
+        && isOptionalString(data, 'cancelledAt', 64)
+        // Clients may only create or update drafts directly; actual publishing/scheduling states & URLs are backend Admin SDK only
         && data.overallStatus == 'draft'
         && data.platformStatuses.youtube in ['not_selected', 'waiting', 'draft']
         && data.platformStatuses.facebook in ['not_selected', 'waiting', 'draft']
@@ -132,6 +139,7 @@ service cloud.firestore {
           'contentId', 'userId', 'jobId', 'sourceType', 'title',
           'thumbnailName', 'durationSeconds', 'aspectRatio',
           'overallStatus', 'platformStatuses', 'publishedUrls',
+          'scheduleMode', 'scheduledAt', 'scheduleTimezone', 'platformScheduleTypes', 'cancelledAt',
           'createdAt', 'updatedAt'
         ])
         && isValidId(data.contentId)
@@ -144,6 +152,11 @@ service cloud.firestore {
         && isOptionalString(data, 'thumbnailName', 255)
         && (!('durationSeconds' in data) || data.durationSeconds == null || data.durationSeconds is number)
         && isOptionalString(data, 'aspectRatio', 32)
+        && (!('scheduleMode' in data) || data.scheduleMode in ['immediate', 'scheduled'])
+        && isOptionalString(data, 'scheduledAt', 64)
+        && isOptionalString(data, 'scheduleTimezone', 80)
+        && (!('platformScheduleTypes' in data) || data.platformScheduleTypes == null || data.platformScheduleTypes is map)
+        && isOptionalString(data, 'cancelledAt', 64)
         && data.overallStatus == 'draft'
         && data.platformStatuses is map
         && data.publishedUrls is map

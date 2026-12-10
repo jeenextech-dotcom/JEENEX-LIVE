@@ -42,7 +42,7 @@ export function createApp(extraV1Router?: Router): Express {
         callback(new CorsForbiddenError(origin));
       },
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Request-Id', 'X-Scheduler-Secret'],
       credentials: true,
       maxAge: 600,
     })

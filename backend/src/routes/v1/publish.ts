@@ -1,12 +1,17 @@
+import crypto from 'node:crypto';
 import {Router, type NextFunction, type Request, type Response} from 'express';
 import {z} from 'zod';
+import {getEnv} from '../../config/env.js';
 import {
   createFirebaseAuthMiddleware,
   requireFirebaseAuth,
   type FirebaseTokenVerifier,
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
-import {getMediaStorageCapabilities} from '../../services/media/mediaStorageService.js';
+import {
+  checkHttpsMediaUrlAccessibility,
+  getMediaStorageCapabilities,
+} from '../../services/media/mediaStorageService.js';
 import {validateMultiPlatformPublishing} from '../../services/publishing/mediaValidationService.js';
 import {
   createAndExecutePublishingJob,
@@ -17,7 +22,16 @@ import {
   defaultPublishingStore,
   type PublishingStore,
 } from '../../services/publishing/publishingJobService.js';
-import {NotFoundError} from '../../utils/errors.js';
+import {
+  cancelScheduledPublishingJob,
+  createInstagramScheduledJob,
+  DEFAULT_SCHEDULE_TIMEZONE,
+  runInstagramScheduledPublishTick,
+  updateOrRescheduleScheduledJob,
+  type InstagramPublishAdapter,
+  type MediaUrlAccessibilityChecker,
+} from '../../services/publishing/scheduledPublishingWorker.js';
+import {AppError, NotFoundError} from '../../utils/errors.js';
 import {sendSuccess} from '../../utils/response.js';
 
 const platformEnum = z.enum(['youtube', 'facebook', 'instagram']);
@@ -98,6 +112,13 @@ const validatePayloadSchema = z
   })
   .strict();
 
+const validateMediaUrlPayloadSchema = z
+  .object({
+    temporaryMediaUrl: z.string().trim().max(2000),
+    scheduledAt: z.string().trim().max(64).optional(),
+  })
+  .strict();
+
 const createJobPayloadSchema = z
   .object({
     idempotencyKey: z.string().trim().min(4).max(120).optional(),
@@ -110,6 +131,59 @@ const createJobPayloadSchema = z
     instagramContent: instagramContentSchema,
   })
   .strict();
+
+const scheduleJobPayloadSchema = z
+  .object({
+    idempotencyKey: z.string().trim().min(4).max(120).optional(),
+    sourceType: sourceTypeEnum,
+    videoFileReference: videoFileReferenceSchema,
+    thumbnailReference: thumbnailReferenceSchema.default(null),
+    youtubeContent: youtubeContentSchema,
+    facebookContent: facebookContentSchema,
+    instagramContent: instagramContentSchema,
+    scheduledAt: z.string().trim().min(10).max(64),
+    scheduleTimezone: z.string().trim().min(2).max(80).default(DEFAULT_SCHEDULE_TIMEZONE),
+    instagramScheduleFallback: z.enum(['auto', 'reminder']).default('auto'),
+  })
+  .strict();
+
+const updateSchedulePayloadSchema = z
+  .object({
+    scheduledAt: z.string().trim().min(10).max(64).optional(),
+    scheduleTimezone: z.string().trim().min(2).max(80).optional(),
+    temporaryMediaUrl: z.string().trim().max(2000).nullable().optional(),
+    instagramScheduleFallback: z.enum(['auto', 'reminder']).optional(),
+    instagramContent: z
+      .object({
+        caption: z.string().max(2500).optional(),
+        hashtags: z.array(z.string().trim().max(80)).max(50).optional(),
+        shareToFeed: z.boolean().optional(),
+        coverImageName: z.string().trim().max(300).nullable().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict()
+  .refine((val) => Object.keys(val).length > 0, {
+    message: 'Provide at least one field to update on the scheduled job.',
+  });
+
+const reschedulePayloadSchema = z
+  .object({
+    scheduledAt: z.string().trim().min(10).max(64),
+    scheduleTimezone: z.string().trim().min(2).max(80).optional(),
+    temporaryMediaUrl: z.string().trim().max(2000).nullable().optional(),
+    instagramScheduleFallback: z.enum(['auto', 'reminder']).optional(),
+  })
+  .strict();
+
+const schedulerTickPayloadSchema = z
+  .object({
+    limit: z.number().int().min(1).max(50).optional(),
+  })
+  .strict()
+  .optional()
+  .default({});
 
 const jobParamsSchema = z
   .object({
@@ -127,14 +201,62 @@ export interface PublishRouterDependencies {
   verifyToken?: FirebaseTokenVerifier;
   store?: PublishingStore;
   adapters?: PlatformPublishAdapters;
+  instagramAdapter?: InstagramPublishAdapter;
+  verifyMediaUrlAccessibility?: MediaUrlAccessibilityChecker;
+  schedulerSecret?: string;
+}
+
+function constantTimeSecretMatches(provided: string, expected: string): boolean {
+  const providedDigest = crypto.createHash('sha256').update(provided).digest();
+  const expectedDigest = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+}
+
+function createSchedulerSecretMiddleware(getConfiguredSecret: () => string | undefined) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    const expectedSecret = getConfiguredSecret()?.trim();
+    if (!expectedSecret) {
+      next(
+        new AppError(
+          'SCHEDULER_CRON_SECRET is not configured on the backend service.',
+          {
+            statusCode: 503,
+            code: 'SCHEDULER_SECRET_NOT_CONFIGURED',
+            expose: true,
+          }
+        )
+      );
+      return;
+    }
+
+    const providedSecret = req.header('x-scheduler-secret')?.trim() ?? '';
+    if (!providedSecret || !constantTimeSecretMatches(providedSecret, expectedSecret)) {
+      next(
+        new AppError('Invalid or missing X-Scheduler-Secret header.', {
+          statusCode: 401,
+          code: 'UNAUTHORIZED_SCHEDULER_TICK',
+          expose: true,
+        })
+      );
+      return;
+    }
+
+    next();
+  };
 }
 
 export function createPublishRouter(deps: PublishRouterDependencies = {}): Router {
   const router = Router();
   const store = deps.store ?? defaultPublishingStore;
+  const verifyMediaUrlAccessibility =
+    deps.verifyMediaUrlAccessibility ?? checkHttpsMediaUrlAccessibility;
+  const instagramAdapter = deps.instagramAdapter ?? deps.adapters?.instagram;
   const authMiddleware = deps.verifyToken
     ? createFirebaseAuthMiddleware(deps.verifyToken)
     : requireFirebaseAuth;
+  const schedulerAuthMiddleware = createSchedulerSecretMiddleware(
+    () => deps.schedulerSecret ?? getEnv().SCHEDULER_CRON_SECRET
+  );
 
   router.post(
     '/validate',
@@ -147,6 +269,23 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
         ...validation,
         mediaStorage: getMediaStorageCapabilities(),
       });
+    }
+  );
+
+  router.post(
+    '/validate-media-url',
+    authMiddleware,
+    validateRequest({body: validateMediaUrlPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = req.body as z.infer<typeof validateMediaUrlPayloadSchema>;
+        const result = await verifyMediaUrlAccessibility(body.temporaryMediaUrl, {
+          scheduledAtIso: body.scheduledAt,
+        });
+        sendSuccess(req, res, result);
+      } catch (error) {
+        next(error);
+      }
     }
   );
 
@@ -182,6 +321,39 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
+  router.post(
+    '/jobs/schedule',
+    authMiddleware,
+    validateRequest({body: scheduleJobPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = req.body as z.infer<typeof scheduleJobPayloadSchema>;
+        const job = await createInstagramScheduledJob(
+          {
+            userId: req.authUser!.uid,
+            idempotencyKey: body.idempotencyKey,
+            sourceType: body.sourceType,
+            videoFileReference: body.videoFileReference,
+            thumbnailReference: body.thumbnailReference ?? null,
+            youtubeContent: body.youtubeContent,
+            facebookContent: body.facebookContent,
+            instagramContent: body.instagramContent,
+            scheduledAt: body.scheduledAt,
+            scheduleTimezone: body.scheduleTimezone,
+            instagramScheduleFallback: body.instagramScheduleFallback,
+          },
+          {
+            store,
+            verifyMediaUrlAccessibility,
+          }
+        );
+        sendSuccess(req, res, {job}, 201);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
   router.get('/jobs', authMiddleware, async (req: Request, res: Response, next: NextFunction) => {
     try {
       const jobs = await store.listJobsByUser(req.authUser!.uid, 50);
@@ -209,6 +381,71 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
+  router.patch(
+    '/jobs/:jobId',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: updateSchedulePayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof updateSchedulePayloadSchema>;
+        const job = await updateOrRescheduleScheduledJob(
+          jobId,
+          req.authUser!.uid,
+          body,
+          {
+            store,
+            verifyMediaUrlAccessibility,
+          }
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/reschedule',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: reschedulePayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof reschedulePayloadSchema>;
+        const job = await updateOrRescheduleScheduledJob(
+          jobId,
+          req.authUser!.uid,
+          body,
+          {
+            store,
+            verifyMediaUrlAccessibility,
+          }
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/cancel',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const job = await cancelScheduledPublishingJob(jobId, req.authUser!.uid, {
+          store,
+        });
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
   router.post(
     '/jobs/:jobId/retry',
     authMiddleware,
@@ -227,6 +464,26 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           }
         );
         sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/scheduler/tick',
+    schedulerAuthMiddleware,
+    validateRequest({body: schedulerTickPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = req.body as z.infer<typeof schedulerTickPayloadSchema>;
+        const summary = await runInstagramScheduledPublishTick({
+          store,
+          instagramAdapter,
+          verifyMediaUrlAccessibility,
+          limit: body?.limit,
+        });
+        sendSuccess(req, res, summary);
       } catch (error) {
         next(error);
       }
