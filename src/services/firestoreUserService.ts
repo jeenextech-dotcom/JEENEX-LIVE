@@ -7,6 +7,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import {
+  getFirebaseAuth,
   getFirebaseDb,
   handleFirestoreError,
   OperationType,
@@ -24,17 +25,37 @@ export interface SyncUserProfileResult {
   profile: FirestoreUserRecord;
 }
 
-export async function syncUserProfileOnLogin(
+const inFlightSyncByUid = new Map<string, Promise<SyncUserProfileResult>>();
+
+function sanitizeDisplayName(raw: string | null | undefined, email: string): string {
+  const trimmed = raw?.trim();
+  if (trimmed && trimmed.length >= 1) {
+    return trimmed.slice(0, 100);
+  }
+  const emailPrefix = email.split('@')[0]?.trim();
+  if (emailPrefix && emailPrefix.length >= 1) {
+    return emailPrefix.slice(0, 100);
+  }
+  return 'JEENEX Creator';
+}
+
+function sanitizeEmail(raw: string | null | undefined): string {
+  return (raw ?? '').trim().slice(0, 254);
+}
+
+function sanitizePhotoUrl(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  return trimmed ? trimmed.slice(0, 1000) : null;
+}
+
+async function performUserProfileSync(
   firebaseUser: FirebaseUser
 ): Promise<SyncUserProfileResult> {
   const db = getFirebaseDb();
   const uid = firebaseUser.uid;
-  const fallbackName =
-    firebaseUser.displayName?.trim() ||
-    firebaseUser.email?.split('@')[0] ||
-    'JEENEX Creator';
-  const email = firebaseUser.email?.trim() ?? '';
-  const photoURL = firebaseUser.photoURL?.trim() || null;
+  const email = sanitizeEmail(firebaseUser.email);
+  const fallbackName = sanitizeDisplayName(firebaseUser.displayName, email);
+  const photoURL = sanitizePhotoUrl(firebaseUser.photoURL);
 
   if (!db) {
     return {
@@ -62,9 +83,9 @@ export async function syncUserProfileOnLogin(
     try {
       await setDoc(userRef, {
         uid,
-        displayName: fallbackName.slice(0, 100),
-        email: email.slice(0, 254),
-        photoURL: photoURL ? photoURL.slice(0, 1000) : null,
+        displayName: fallbackName,
+        email,
+        photoURL,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -84,14 +105,19 @@ export async function syncUserProfileOnLogin(
   }
 
   const existingData = existingSnap.data() as Partial<FirestoreUserRecord>;
-  const resolvedDisplayName =
-    existingData.displayName?.trim() || fallbackName;
+  const resolvedEmail = sanitizeEmail(email || existingData.email);
+  const resolvedDisplayName = sanitizeDisplayName(
+    existingData.displayName || fallbackName,
+    resolvedEmail
+  );
+  const resolvedPhotoUrl =
+    photoURL ?? sanitizePhotoUrl(existingData.photoURL ?? null);
 
   try {
     await updateDoc(userRef, {
-      displayName: resolvedDisplayName.slice(0, 100),
-      email: (email || existingData.email || '').slice(0, 254),
-      photoURL: photoURL ? photoURL.slice(0, 1000) : existingData.photoURL ?? null,
+      displayName: resolvedDisplayName,
+      email: resolvedEmail,
+      photoURL: resolvedPhotoUrl,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -103,10 +129,29 @@ export async function syncUserProfileOnLogin(
     profile: {
       uid,
       displayName: resolvedDisplayName,
-      email: email || existingData.email || '',
-      photoURL: photoURL ?? existingData.photoURL ?? null,
+      email: resolvedEmail,
+      photoURL: resolvedPhotoUrl,
     },
   };
+}
+
+export async function syncUserProfileOnLogin(
+  firebaseUser: FirebaseUser
+): Promise<SyncUserProfileResult> {
+  const uid = firebaseUser.uid;
+  const existingPromise = inFlightSyncByUid.get(uid);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const syncPromise = performUserProfileSync(firebaseUser).finally(() => {
+    if (inFlightSyncByUid.get(uid) === syncPromise) {
+      inFlightSyncByUid.delete(uid);
+    }
+  });
+
+  inFlightSyncByUid.set(uid, syncPromise);
+  return syncPromise;
 }
 
 export async function updateFirestoreUserProfile(
@@ -122,12 +167,52 @@ export async function updateFirestoreUserProfile(
 
   const userDocPath = `users/${uid}`;
   const userRef = doc(db, 'users', uid);
+  const authEmail = sanitizeEmail(getFirebaseAuth()?.currentUser?.email);
+  const rawInputEmail = sanitizeEmail(updates.email);
+  const sanitizedDisplayName = sanitizeDisplayName(
+    updates.displayName,
+    rawInputEmail || authEmail
+  );
+  const sanitizedPhotoUrl = sanitizePhotoUrl(updates.photoURL ?? null);
+
+  let existingSnap;
+  try {
+    existingSnap = await getDoc(userRef);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, userDocPath);
+  }
+
+  if (!existingSnap.exists()) {
+    const emailForCreate = rawInputEmail.length >= 3 ? rawInputEmail : authEmail;
+    try {
+      await setDoc(userRef, {
+        uid,
+        displayName: sanitizedDisplayName,
+        email: emailForCreate,
+        photoURL: sanitizedPhotoUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, userDocPath);
+    }
+    return;
+  }
+
+  const existingData = existingSnap.data() as Partial<FirestoreUserRecord>;
+  const existingEmail = sanitizeEmail(existingData.email);
+  const resolvedEmail =
+    rawInputEmail.length >= 3
+      ? rawInputEmail
+      : existingEmail.length >= 3
+        ? existingEmail
+        : authEmail;
 
   try {
     await updateDoc(userRef, {
-      displayName: updates.displayName.trim().slice(0, 100),
-      email: updates.email.trim().slice(0, 254),
-      photoURL: updates.photoURL ? updates.photoURL.slice(0, 1000) : null,
+      displayName: sanitizedDisplayName,
+      email: resolvedEmail,
+      photoURL: sanitizedPhotoUrl,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {

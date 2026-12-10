@@ -1,11 +1,14 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
   query,
+  serverTimestamp,
   setDoc,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import type {PlatformAccount, PlatformId} from '../types/app';
@@ -21,9 +24,40 @@ import type {
   VideoFileReference,
   YouTubeContentPayload,
 } from '../types/publishing';
-import {getFirebaseDb, isFirebaseConfigured} from './firebaseClient';
+import {
+  getFirebaseAuth,
+  getFirebaseDb,
+  isFirebaseConfigured,
+} from './firebaseClient';
 import {getCurrentFirebaseIdToken} from './googleAuthService';
 import {validatePublishingClient} from './mediaValidationService';
+
+function toIsoTimestamp(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (
+    typeof value === 'object' &&
+    value !== null &&
+    'toDate' in value &&
+    typeof (value as {toDate?: unknown}).toDate === 'function'
+  ) {
+    return ((value as {toDate: () => Date}).toDate()).toISOString();
+  }
+  if (value instanceof Date) {
+    return value.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function normalizeFirestoreJob(raw: Record<string, unknown>): PublishingJobRecord {
+  return {
+    ...(raw as unknown as PublishingJobRecord),
+    createdAt: toIsoTimestamp(raw.createdAt),
+    updatedAt: toIsoTimestamp(raw.updatedAt),
+    completedAt: raw.completedAt ? toIsoTimestamp(raw.completedAt) : null,
+  };
+}
 
 export function getBackendApiBaseUrl(): string | null {
   const raw = (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim();
@@ -99,13 +133,77 @@ function computeOverallStatus(
 async function saveDraftToFirestoreClient(job: PublishingJobRecord): Promise<void> {
   if (!isFirebaseConfigured() || job.overallStatus !== 'draft') return;
   const db = getFirebaseDb();
-  if (!db) return;
+  const authUid = getFirebaseAuth()?.currentUser?.uid;
+  if (!db || !authUid || authUid !== job.userId) return;
+
   try {
-    await setDoc(doc(db, 'publishing_jobs', job.jobId), job, {merge: true});
+    const jobRef = doc(db, 'publishing_jobs', job.jobId);
+    const jobSnap = await getDoc(jobRef);
+
+    const jobBasePayload = {
+      jobId: job.jobId,
+      userId: authUid,
+      sourceType: job.sourceType,
+      videoFileReference: job.videoFileReference,
+      thumbnailReference: job.thumbnailReference,
+      youtubeContent: job.youtubeContent,
+      facebookContent: job.facebookContent,
+      instagramContent: job.instagramContent,
+      platformStatuses: job.platformStatuses,
+      platformPostIds: job.platformPostIds,
+      publishedUrls: job.publishedUrls,
+      retryInformation: job.retryInformation,
+      overallStatus: 'draft' as const,
+      completedAt: null,
+    };
+
+    if (!jobSnap.exists()) {
+      await setDoc(jobRef, {
+        ...jobBasePayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(jobRef, {
+        ...jobBasePayload,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
     const contentRecord = buildContentLibraryFromJob(job);
-    await setDoc(doc(db, 'content_library', contentRecord.contentId), contentRecord, {
-      merge: true,
-    });
+    const contentRef = doc(db, 'content_library', contentRecord.contentId);
+    const contentSnap = await getDoc(contentRef);
+
+    const contentBasePayload = {
+      contentId: contentRecord.contentId,
+      userId: authUid,
+      jobId: contentRecord.jobId,
+      sourceType: contentRecord.sourceType,
+      title: contentRecord.title.slice(0, 200),
+      thumbnailName: contentRecord.thumbnailName
+        ? contentRecord.thumbnailName.slice(0, 255)
+        : null,
+      durationSeconds: contentRecord.durationSeconds,
+      aspectRatio: contentRecord.aspectRatio
+        ? contentRecord.aspectRatio.slice(0, 32)
+        : null,
+      overallStatus: 'draft' as const,
+      platformStatuses: contentRecord.platformStatuses,
+      publishedUrls: contentRecord.publishedUrls,
+    };
+
+    if (!contentSnap.exists()) {
+      await setDoc(contentRef, {
+        ...contentBasePayload,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(contentRef, {
+        ...contentBasePayload,
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch {
     // Keep local storage draft intact even if Firestore client rule/auth check fails offline
   }
@@ -139,16 +237,19 @@ export async function fetchUserPublishingJobsFromCloud(
 
   if (isFirebaseConfigured() && idToken) {
     const db = getFirebaseDb();
-    if (db) {
+    const authUid = getFirebaseAuth()?.currentUser?.uid ?? userId;
+    if (db && authUid) {
       try {
         const q = query(
           collection(db, 'publishing_jobs'),
-          where('userId', '==', userId),
+          where('userId', '==', authUid),
           orderBy('createdAt', 'desc'),
           limit(40)
         );
         const snap = await getDocs(q);
-        return snap.docs.map((d) => d.data() as PublishingJobRecord);
+        return snap.docs.map((d) =>
+          normalizeFirestoreJob(d.data() as Record<string, unknown>)
+        );
       } catch {
         return null;
       }

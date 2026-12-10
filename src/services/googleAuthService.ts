@@ -81,13 +81,25 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
     };
   }
 
+  const rawMessage = error instanceof Error ? error.message : '';
+  if (
+    code === 'permission-denied' ||
+    rawMessage.toLowerCase().includes('missing or insufficient permissions')
+  ) {
+    return {
+      status: 'error',
+      code: 'firestore/permission-denied',
+      message:
+        'Google Sign-In succeeded, but Firestore blocked profile sync (Missing or insufficient permissions). Deploy firestore.rules to Firebase project "jeenex-live" and verify your account email is verified.',
+    };
+  }
+
   return {
     status: 'error',
     code: code || 'auth/unknown',
     message:
-      error instanceof Error && error.message
-        ? error.message
-        : 'Unable to complete Google Sign-In right now. Please try again.',
+      rawMessage ||
+      'Unable to complete Google Sign-In right now. Please try again.',
   };
 }
 

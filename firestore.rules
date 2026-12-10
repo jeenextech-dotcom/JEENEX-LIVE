@@ -142,6 +142,7 @@ service cloud.firestore {
         && data.sourceType in ['live_recording', 'video', 'short']
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && isOptionalString(data, 'thumbnailName', 255)
+        && (!('durationSeconds' in data) || data.durationSeconds == null || data.durationSeconds is number)
         && isOptionalString(data, 'aspectRatio', 32)
         && data.overallStatus == 'draft'
         && data.platformStatuses is map
@@ -164,6 +165,7 @@ service cloud.firestore {
         && isVerifiedUser()
         && isOwner(userId)
         && isValidUserPayload(incoming())
+        && !('planTier' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
