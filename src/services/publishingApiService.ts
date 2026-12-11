@@ -522,3 +522,184 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
     updatedAt: now,
   };
 }
+
+export interface BackendPlatformConnectionSummary {
+  platform: PlatformId;
+  accountId: string | null;
+  accountName: string | null;
+  connectionStatus:
+    | 'connected'
+    | 'disconnected'
+    | 'expired'
+    | 'revoked'
+    | 'error'
+    | 'integration_pending';
+  apiConfigured: boolean;
+  requiredScopes: string[];
+  note: string;
+}
+
+interface BackendApiErrorPayload {
+  success?: boolean;
+  error?: {
+    code?: string;
+    message?: string;
+  };
+}
+
+async function parseBackendErrorMessage(
+  response: Response,
+  fallback: string
+): Promise<string> {
+  try {
+    const json = (await response.json()) as BackendApiErrorPayload;
+    if (json?.error?.message) {
+      return json.error.message;
+    }
+  } catch {
+    // Ignore non-JSON error responses
+  }
+  return `${fallback} (HTTP ${response.status})`;
+}
+
+export async function fetchPlatformConnectionsFromBackend(): Promise<
+  BackendPlatformConnectionSummary[] | null
+> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${baseUrl}/api/v1/platforms/connections`, {
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const json = (await response.json()) as {
+      success: boolean;
+      data?: {connections?: BackendPlatformConnectionSummary[]};
+    };
+    return json.success && Array.isArray(json.data?.connections)
+      ? json.data.connections
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function startInstagramOAuthFromBackend(): Promise<{
+  authorizeUrl: string;
+  redirectUri: string;
+  expiresAt: string;
+  scopes: string[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured for Instagram OAuth.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error(
+      'Sign in with your Google account first to connect your Instagram Professional account.'
+    );
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/instagram/oauth/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      origin: window.location.origin,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to start Instagram authorization'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      authorizeUrl?: string;
+      redirectUri?: string;
+      expiresAt?: string;
+      scopes?: string[];
+    };
+  };
+
+  if (!json.success || !json.data?.authorizeUrl) {
+    throw new Error('Backend did not return a valid Instagram authorization URL.');
+  }
+
+  return {
+    authorizeUrl: json.data.authorizeUrl,
+    redirectUri: json.data.redirectUri ?? '',
+    expiresAt: json.data.expiresAt ?? '',
+    scopes: Array.isArray(json.data.scopes) ? json.data.scopes : [],
+  };
+}
+
+export async function disconnectInstagramFromBackend(): Promise<{
+  disconnected: boolean;
+  connection: BackendPlatformConnectionSummary;
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with Google first to disconnect Instagram.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/instagram/disconnect`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to disconnect Instagram account'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      disconnected?: boolean;
+      connection?: BackendPlatformConnectionSummary;
+    };
+  };
+
+  if (!json.success || !json.data?.connection) {
+    throw new Error('Unexpected response while disconnecting Instagram.');
+  }
+
+  return {
+    disconnected: Boolean(json.data.disconnected),
+    connection: json.data.connection,
+  };
+}

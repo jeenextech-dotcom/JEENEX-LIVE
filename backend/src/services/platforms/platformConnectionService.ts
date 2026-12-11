@@ -1,15 +1,17 @@
 import {getFirebaseAdminDb} from '../../config/firebaseAdmin.js';
 import type {PlatformConnectionSummary, PlatformId} from '../../types/publishing.js';
 import {FACEBOOK_REQUIRED_SCOPES, isMetaApiConfigured} from './facebookPublishingService.js';
+import {isInstagramOAuthConfigured} from './instagramOAuthService.js';
 import {INSTAGRAM_REQUIRED_SCOPES} from './instagramPublishingService.js';
 import {isYouTubeApiConfigured, YOUTUBE_REQUIRED_SCOPES} from './youtubePublishingService.js';
 
 interface RawConnectionDoc {
   platform?: PlatformId;
-  accountId?: string;
-  accountName?: string;
+  accountId?: string | null;
+  accountName?: string | null;
   connectionStatus?: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error';
   encryptedAccessToken?: string | null;
+  tokenExpiry?: string | null;
 }
 
 export async function listUserPlatformConnections(
@@ -19,6 +21,15 @@ export async function listUserPlatformConnections(
 
   try {
     const db = getFirebaseAdminDb();
+    const deterministicIgSnap = await db
+      .collection('platform_connections')
+      .doc(`${userId}_instagram`)
+      .get();
+    if (deterministicIgSnap.exists) {
+      const igData = deterministicIgSnap.data() as RawConnectionDoc;
+      docsByPlatform.set('instagram', {...igData, platform: 'instagram'});
+    }
+
     const snap = await db
       .collection('platform_connections')
       .where('userId', '==', userId)
@@ -39,6 +50,7 @@ export async function listUserPlatformConnections(
 
   const ytConfigured = isYouTubeApiConfigured();
   const metaConfigured = isMetaApiConfigured();
+  const igConfigured = isInstagramOAuthConfigured();
 
   const youtubeSummary: PlatformConnectionSummary = {
     platform: 'youtube',
@@ -78,23 +90,37 @@ export async function listUserPlatformConnections(
       : 'Configure META_APP_ID and META_APP_SECRET on the backend to enable Facebook Page publishing.',
   };
 
+  const igTokenExpiryMs = instagramDoc?.tokenExpiry
+    ? Date.parse(instagramDoc.tokenExpiry)
+    : Number.NaN;
+  const igTokenExpired =
+    !Number.isNaN(igTokenExpiryMs) && igTokenExpiryMs <= Date.now();
+  const igHasToken = Boolean(
+    instagramDoc?.connectionStatus === 'connected' &&
+      instagramDoc.encryptedAccessToken &&
+      !igTokenExpired
+  );
+
   const instagramSummary: PlatformConnectionSummary = {
     platform: 'instagram',
-    accountId: instagramDoc?.accountId ?? null,
-    accountName: instagramDoc?.accountName ?? null,
-    connectionStatus:
-      instagramDoc?.connectionStatus === 'connected' && instagramDoc.encryptedAccessToken
-        ? 'connected'
-        : metaConfigured
+    accountId: igHasToken ? (instagramDoc?.accountId ?? null) : null,
+    accountName: igHasToken ? (instagramDoc?.accountName ?? null) : null,
+    connectionStatus: igHasToken
+      ? 'connected'
+      : igTokenExpired
+        ? 'expired'
+        : igConfigured
           ? 'disconnected'
           : 'integration_pending',
-    apiConfigured: metaConfigured,
+    apiConfigured: igConfigured,
     requiredScopes: INSTAGRAM_REQUIRED_SCOPES,
-    note: metaConfigured
-      ? instagramDoc?.connectionStatus === 'connected'
-        ? 'Instagram Professional account connected.'
-        : 'Meta Graph API is configured; authorize a linked Instagram Business/Creator account.'
-      : 'Configure META_APP_ID and META_APP_SECRET on the backend to enable Instagram Reels publishing.',
+    note: igHasToken
+      ? `Connected via Instagram Business Login (${instagramDoc?.accountName ?? 'Professional'}).`
+      : igTokenExpired
+        ? 'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.'
+        : igConfigured
+          ? 'Instagram Business Login is configured; authorize your Instagram Professional account.'
+          : 'Configure META_APP_ID and META_APP_SECRET (or INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET) on the backend to enable Instagram OAuth.',
   };
 
   return [youtubeSummary, facebookSummary, instagramSummary];

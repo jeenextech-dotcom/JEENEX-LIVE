@@ -11,15 +11,15 @@ import {
 } from '../media/mediaStorageService.js';
 import {isMetaApiConfigured} from './facebookPublishingService.js';
 import {
+  INSTAGRAM_LOGIN_SCOPES,
+  isInstagramOAuthConfigured,
+} from './instagramOAuthService.js';
+import {
   loadUserPlatformConnection,
   type PlatformConnectionDoc,
 } from './youtubePublishingService.js';
 
-export const INSTAGRAM_REQUIRED_SCOPES = [
-  'instagram_business_basic',
-  'instagram_business_content_publish',
-  'pages_show_list',
-];
+export const INSTAGRAM_REQUIRED_SCOPES = [...INSTAGRAM_LOGIN_SCOPES];
 
 const INSTAGRAM_PUBLISH_PERMISSION_NAMES = new Set([
   'instagram_content_publish',
@@ -152,7 +152,7 @@ export async function publishToInstagram(
     };
   }
 
-  if (!isMetaApiConfigured()) {
+  if (!isInstagramOAuthConfigured() && !isMetaApiConfigured()) {
     return {
       platform: 'instagram',
       status: 'integration_pending',
@@ -160,7 +160,7 @@ export async function publishToInstagram(
       publishedUrl: null,
       errorCode: 'META_API_NOT_CONFIGURED',
       errorMessage:
-        'Meta Graph API credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
+        'Meta / Instagram API credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
     };
   }
 

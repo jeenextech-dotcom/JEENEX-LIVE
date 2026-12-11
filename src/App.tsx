@@ -39,7 +39,11 @@ import {
 } from './services/prototypeStorage';
 import {
   buildContentLibraryFromJob,
+  disconnectInstagramFromBackend,
+  fetchPlatformConnectionsFromBackend,
   fetchUserPublishingJobsFromCloud,
+  getBackendApiBaseUrl,
+  startInstagramOAuthFromBackend,
 } from './services/publishingApiService';
 import {
   AppScreen,
@@ -107,9 +111,56 @@ export default function App() {
 
   const currentScreen = screenStack[screenStack.length - 1] ?? 'splash';
 
+  const [pendingOAuthReturn, setPendingOAuthReturn] = useState<{
+    status: 'connected' | 'error';
+    handle?: string;
+    message?: string;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    const oauthStatus = params.get('instagram_oauth');
+    if (oauthStatus !== 'connected' && oauthStatus !== 'error') {
+      return null;
+    }
+    return {
+      status: oauthStatus,
+      handle: params.get('ig_handle') || undefined,
+      message: params.get('oauth_error') || undefined,
+    };
+  });
+
   useEffect(() => {
     savePrototypeState(persisted);
   }, [persisted]);
+
+  useEffect(() => {
+    if (!pendingOAuthReturn) return;
+    if (typeof window !== 'undefined' && window.location.search) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+    if (pendingOAuthReturn.status === 'connected') {
+      const handleLabel = pendingOAuthReturn.handle || '@instagram';
+      setPersisted((prev) => ({
+        ...prev,
+        platforms: {
+          ...prev.platforms,
+          instagram: {
+            ...prev.platforms.instagram,
+            status: 'connected',
+            accountHandle: handleLabel,
+            note: `Connected via Instagram Business Login (${handleLabel}).`,
+          },
+        },
+      }));
+      setToastMessage(`Instagram connected (${handleLabel})`);
+    } else {
+      setToastMessage(
+        pendingOAuthReturn.message ||
+          'Instagram authorization did not complete.'
+      );
+    }
+    setPendingOAuthReturn(null);
+  }, [pendingOAuthReturn]);
 
   useEffect(() => {
     if (!isFirebaseConfigured()) return;
@@ -133,14 +184,40 @@ export default function App() {
             INITIAL_PROTOTYPE_STATE,
             scopedUid
           );
-          const cloudJobs = await fetchUserPublishingJobsFromCloud(scopedUid);
+          const [cloudJobs, backendConnections] = await Promise.all([
+            fetchUserPublishingJobsFromCloud(scopedUid),
+            fetchPlatformConnectionsFromBackend(),
+          ]);
           const mergedJobs = cloudJobs
             ? mergeJobs(existingOrDefault.publishingJobs, cloudJobs)
             : existingOrDefault.publishingJobs;
 
+          const igBackendConn = backendConnections?.find(
+            (c) => c.platform === 'instagram'
+          );
+          const nextInstagramAccount: PlatformAccount = igBackendConn
+            ? {
+                ...existingOrDefault.platforms.instagram,
+                status:
+                  igBackendConn.connectionStatus === 'connected'
+                    ? 'connected'
+                    : 'disconnected',
+                accountHandle:
+                  igBackendConn.connectionStatus === 'connected' &&
+                  igBackendConn.accountName
+                    ? igBackendConn.accountName
+                    : 'Not Connected',
+                note: igBackendConn.note,
+              }
+            : existingOrDefault.platforms.instagram;
+
           setPersisted({
             ...existingOrDefault,
             isAuthenticated: true,
+            platforms: {
+              ...existingOrDefault.platforms,
+              instagram: nextInstagramAccount,
+            },
             publishingJobs: mergedJobs,
             contentLibrary: mergedJobs.map(buildContentLibraryFromJob),
             user: {
@@ -263,7 +340,57 @@ export default function App() {
     showToast(`${persisted.platforms[platformId].name} linked (${accountHandle})`);
   };
 
+  const handleStartInstagramOAuth = useCallback(async (): Promise<string | null> => {
+    try {
+      const {authorizeUrl} = await startInstagramOAuthFromBackend();
+      window.location.assign(authorizeUrl);
+      return null;
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : 'Unable to start Instagram authorization.';
+    }
+  }, []);
+
   const handleDisconnectPlatform = (platformId: PlatformId) => {
+    if (
+      platformId === 'instagram' &&
+      getBackendApiBaseUrl() &&
+      persisted.user.authProvider === 'google'
+    ) {
+      void disconnectInstagramFromBackend()
+        .then((outcome) => {
+          setPersisted((prev) => ({
+            ...prev,
+            platforms: {
+              ...prev.platforms,
+              instagram: {
+                ...prev.platforms.instagram,
+                status: 'disconnected',
+                accountHandle: 'Not Connected',
+                note: outcome.connection.note,
+              },
+            },
+          }));
+          setStudioConfig((prev) => ({
+            ...prev,
+            selectedPlatforms: {
+              ...prev.selectedPlatforms,
+              instagram: false,
+            },
+          }));
+          showToast('Instagram disconnected and OAuth token cleared');
+        })
+        .catch((error) => {
+          showToast(
+            error instanceof Error
+              ? error.message
+              : 'Failed to disconnect Instagram account'
+          );
+        });
+      return;
+    }
+
     setPersisted((prev) => ({
       ...prev,
       platforms: {
@@ -636,6 +763,7 @@ export default function App() {
         platform={connectModalPlatform}
         onClose={() => setConnectModalPlatform(null)}
         onConfirmConnect={handleConfirmConnect}
+        onStartInstagramOAuth={handleStartInstagramOAuth}
       />
 
       <OfflineIndicator />

@@ -7,9 +7,8 @@ import type {
 import {validatePublishingClient} from './mediaValidationService';
 
 export const INSTAGRAM_SERVICE_SCOPES = [
-  'instagram_basic',
-  'instagram_content_publish',
-  'pages_show_list',
+  'instagram_business_basic',
+  'instagram_business_content_publish',
 ] as const;
 
 export function getInstagramPreflightStatus(params: {

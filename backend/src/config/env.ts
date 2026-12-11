@@ -147,6 +147,62 @@ const rawEnvSchema = z.object({
     .string()
     .optional()
     .transform((val) => val?.trim() || undefined),
+  INSTAGRAM_APP_ID: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  INSTAGRAM_APP_SECRET: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  BACKEND_URL: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim().replace(/\/+$/, '') || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'BACKEND_URL must be a valid http:// or https:// URL.'}
+    ),
+  RENDER_EXTERNAL_URL: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim().replace(/\/+$/, '') || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'RENDER_EXTERNAL_URL must be a valid http:// or https:// URL.'}
+    ),
+  INSTAGRAM_OAUTH_REDIRECT_URI: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'INSTAGRAM_OAUTH_REDIRECT_URI must be a valid http:// or https:// URL.'}
+    ),
   MEDIA_STORAGE_PROVIDER: z
     .enum(['none', 'external_url', 's3_compatible'])
     .default('external_url'),
@@ -178,6 +234,11 @@ export interface AppEnv {
   YOUTUBE_CLIENT_SECRET?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  INSTAGRAM_APP_ID?: string;
+  INSTAGRAM_APP_SECRET?: string;
+  BACKEND_URL?: string;
+  RENDER_EXTERNAL_URL?: string;
+  INSTAGRAM_OAUTH_REDIRECT_URI?: string;
   MEDIA_STORAGE_PROVIDER: 'none' | 'external_url' | 's3_compatible';
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
@@ -214,6 +275,11 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     YOUTUBE_CLIENT_SECRET: parsed.YOUTUBE_CLIENT_SECRET,
     META_APP_ID: parsed.META_APP_ID,
     META_APP_SECRET: parsed.META_APP_SECRET,
+    INSTAGRAM_APP_ID: parsed.INSTAGRAM_APP_ID,
+    INSTAGRAM_APP_SECRET: parsed.INSTAGRAM_APP_SECRET,
+    BACKEND_URL: parsed.BACKEND_URL,
+    RENDER_EXTERNAL_URL: parsed.RENDER_EXTERNAL_URL,
+    INSTAGRAM_OAUTH_REDIRECT_URI: parsed.INSTAGRAM_OAUTH_REDIRECT_URI,
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
