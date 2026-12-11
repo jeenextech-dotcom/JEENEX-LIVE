@@ -81,7 +81,7 @@ export function PlatformConnectModal({
               </h2>
               <p className="text-xs text-slate-500">
                 {isInstagramOAuth
-                  ? 'Official Meta Instagram Business Login (OAuth 2.0)'
+                  ? 'Official Meta Instagram API with Unified Login'
                   : 'Simulated prototype connection flow'}
               </p>
             </div>
@@ -105,8 +105,8 @@ export function PlatformConnectModal({
                 Instagram Professional Account Required
               </div>
               <p className="mt-1">
-                You will be redirected to Meta to authorize your Instagram{' '}
-                <strong className="font-semibold">Business</strong> or{' '}
+                You will be redirected to Meta Unified Login to authorize and select your
+                Instagram <strong className="font-semibold">Business</strong> or{' '}
                 <strong className="font-semibold">Creator</strong> account. Personal
                 Instagram accounts cannot publish Reels via the API.
               </p>
@@ -114,7 +114,7 @@ export function PlatformConnectModal({
 
             <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 text-xs text-slate-600">
               <p className="font-semibold text-slate-800">
-                Requested Instagram Permissions:
+                Configured Meta Unified Login Permissions:
               </p>
               <div className="flex items-center gap-2">
                 <CheckCircle2
@@ -123,9 +123,9 @@ export function PlatformConnectModal({
                 />
                 <span>
                   <code className="font-mono text-[11px] text-slate-800">
-                    instagram_business_basic
+                    instagram_basic
                   </code>{' '}
-                  — Read your Instagram profile &amp; handle
+                  — Discover your selected Instagram Business account
                 </span>
               </div>
               <div className="flex items-center gap-2">
@@ -135,7 +135,7 @@ export function PlatformConnectModal({
                 />
                 <span>
                   <code className="font-mono text-[11px] text-slate-800">
-                    instagram_business_content_publish
+                    instagram_content_publish
                   </code>{' '}
                   — Publish scheduled Reels
                 </span>

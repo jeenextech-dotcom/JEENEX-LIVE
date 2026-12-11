@@ -65,11 +65,12 @@ Generate a Service Account private key in **Firebase Console → Project Setting
 | `FIREBASE_PRIVATE_KEY` | `private_key` from the downloaded service account JSON (keep `\n` newlines intact) |
 | `TOKEN_ENCRYPTION_KEY` | 64-char hex or 32-byte base64 key for AES-256-GCM token encryption |
 | `YOUTUBE_CLIENT_ID` / `YOUTUBE_CLIENT_SECRET` | *(Phase 2 Official OAuth)* Google Cloud Console YouTube Data API v3 credentials |
-| `META_APP_ID` / `META_APP_SECRET` | Meta Developer App ID & Secret (also `INSTAGRAM_APP_ID` / `INSTAGRAM_APP_SECRET` if Business Login uses separate Instagram App credentials) |
+| `META_APP_ID` / `META_APP_SECRET` | Meta Developer App ID & App Secret for Instagram API with Unified Login & Facebook |
+| `META_LOGIN_CONFIG_ID` | Configuration ID created in Meta Developer Dashboard under **Instagram API with Unified Login / Facebook Login for Business** |
 | `INSTAGRAM_OAUTH_REDIRECT_URI` | *(Optional override)* Exact callback URL: `https://<your-render-backend-domain>/api/v1/platforms/instagram/oauth/callback` |
 | `MEDIA_STORAGE_PROVIDER` | `external_url` (default), `s3_compatible`, or `none` |
 
-> **Meta Developer Dashboard → Instagram Business Login Redirect URI**: Register `https://<your-render-backend-domain>/api/v1/platforms/instagram/oauth/callback` (exact match, no secrets).
+> **Meta Developer Dashboard → Facebook Login for Business / Unified Login Valid OAuth Redirect URIs**: Register `https://<your-render-backend-domain>/api/v1/platforms/instagram/oauth/callback` (exact match, no secrets).
 
 *(Never commit the downloaded service account JSON file or `.env` files to GitHub.)*
 

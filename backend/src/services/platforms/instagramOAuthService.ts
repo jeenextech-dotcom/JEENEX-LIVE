@@ -7,8 +7,8 @@ import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 
 export const INSTAGRAM_LOGIN_SCOPES = [
-  'instagram_business_basic',
-  'instagram_business_content_publish',
+  'instagram_basic',
+  'instagram_content_publish',
 ] as const;
 
 export const INSTAGRAM_OAUTH_CALLBACK_PATH =
@@ -17,12 +17,8 @@ export const INSTAGRAM_OAUTH_CALLBACK_PATH =
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_IN_MEMORY_OAUTH_STATES = 1000;
 const META_GRAPH_VERSION = 'v25.0';
-
-const ALLOWED_PROFESSIONAL_ACCOUNT_TYPES = new Set([
-  'BUSINESS',
-  'MEDIA_CREATOR',
-  'CREATOR',
-]);
+const META_DIALOG_OAUTH_URL = `https://www.facebook.com/${META_GRAPH_VERSION}/dialog/oauth`;
+const META_GRAPH_BASE_URL = `https://graph.facebook.com/${META_GRAPH_VERSION}`;
 
 let ephemeralStateHmacSecret: Buffer | null = null;
 
@@ -80,14 +76,16 @@ export function verifySignedStateFormat(rawState: string): {
 export function getInstagramOAuthCredentials(): {
   appId: string;
   appSecret: string;
+  configId: string;
 } | null {
   const env = getEnv();
-  const appId = (env.INSTAGRAM_APP_ID ?? env.META_APP_ID)?.trim();
-  const appSecret = (env.INSTAGRAM_APP_SECRET ?? env.META_APP_SECRET)?.trim();
-  if (!appId || !appSecret) {
+  const appId = env.META_APP_ID?.trim();
+  const appSecret = env.META_APP_SECRET?.trim();
+  const configId = env.META_LOGIN_CONFIG_ID?.trim();
+  if (!appId || !appSecret || !configId) {
     return null;
   }
-  return {appId, appSecret};
+  return {appId, appSecret, configId};
 }
 
 export function isInstagramOAuthConfigured(): boolean {
@@ -266,10 +264,10 @@ export interface InstagramConnectionRecord {
   connectionStatus: 'connected';
   encryptedAccessToken: string;
   tokenType: 'bearer';
-  tokenExpiry: string;
+  tokenExpiry: string | null;
   grantedScopes: string[];
-  apiHost: 'instagram';
-  oauthProvider: 'instagram_business_login';
+  apiHost: 'facebook' | 'instagram';
+  oauthProvider: 'instagram_unified_login' | 'instagram_business_login';
   connectedAt: string;
   createdAt: string;
   updatedAt: string;
@@ -279,6 +277,44 @@ export interface InstagramConnectionStore {
   upsertInstagramConnection(record: InstagramConnectionRecord): Promise<void>;
   disconnectInstagramConnection(userId: string, nowIso: string): Promise<boolean>;
   getInstagramConnectionSummary(userId: string): Promise<PlatformConnectionSummary>;
+}
+
+function buildConnectionSummaryFromRecord(
+  data: Record<string, unknown> | undefined
+): PlatformConnectionSummary {
+  const configured = isInstagramOAuthConfigured();
+  const rawExpiry = typeof data?.tokenExpiry === 'string' ? data.tokenExpiry : null;
+  const expiryMs = rawExpiry ? Date.parse(rawExpiry) : Number.NaN;
+  const isExpired = !Number.isNaN(expiryMs) && expiryMs <= Date.now();
+  const isConnected = Boolean(
+    data &&
+      data.connectionStatus === 'connected' &&
+      data.encryptedAccessToken &&
+      !isExpired
+  );
+
+  return {
+    platform: 'instagram',
+    accountId: isConnected && typeof data?.accountId === 'string' ? data.accountId : null,
+    accountName:
+      isConnected && typeof data?.accountName === 'string' ? data.accountName : null,
+    connectionStatus: isConnected
+      ? 'connected'
+      : isExpired
+        ? 'expired'
+        : configured
+          ? 'disconnected'
+          : 'integration_pending',
+    apiConfigured: configured,
+    requiredScopes: [...INSTAGRAM_LOGIN_SCOPES],
+    note: isConnected
+      ? `Connected via Instagram Unified Login (${typeof data?.accountName === 'string' ? data.accountName : 'Professional'}).`
+      : isExpired
+        ? 'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.'
+        : configured
+          ? 'Instagram API with Unified Login is configured; authorize your Instagram Professional account.'
+          : 'Configure META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID on the backend to enable Instagram Unified Login.',
+  };
 }
 
 export class InMemoryInstagramConnectionStore implements InstagramConnectionStore {
@@ -302,6 +338,8 @@ export class InMemoryInstagramConnectionStore implements InstagramConnectionStor
         accountId: record.accountId,
         accountName: record.accountName,
         accountType: record.accountType,
+        apiHost: record.apiHost,
+        oauthProvider: record.oauthProvider,
         grantedScopes: record.grantedScopes,
       },
     });
@@ -323,7 +361,7 @@ export class InMemoryInstagramConnectionStore implements InstagramConnectionStor
       encryptedAccessToken: null,
       tokenExpiry: null,
       grantedScopes: [],
-      apiHost: 'instagram',
+      apiHost: 'facebook',
       disconnectedAt: nowIso,
       createdAt:
         existing && typeof existing.createdAt === 'string'
@@ -343,27 +381,7 @@ export class InMemoryInstagramConnectionStore implements InstagramConnectionStor
     userId: string
   ): Promise<PlatformConnectionSummary> {
     const doc = this.connections.get(`${userId}_instagram`);
-    const configured = isInstagramOAuthConfigured();
-    const isConnected = Boolean(
-      doc && doc.connectionStatus === 'connected' && doc.encryptedAccessToken
-    );
-    return {
-      platform: 'instagram',
-      accountId: typeof doc?.accountId === 'string' ? doc.accountId : null,
-      accountName: typeof doc?.accountName === 'string' ? doc.accountName : null,
-      connectionStatus: isConnected
-        ? 'connected'
-        : configured
-          ? 'disconnected'
-          : 'integration_pending',
-      apiConfigured: configured,
-      requiredScopes: [...INSTAGRAM_LOGIN_SCOPES],
-      note: isConnected
-        ? `Connected via Instagram Business Login (${typeof doc?.accountName === 'string' ? doc.accountName : 'Professional'}).`
-        : configured
-          ? 'Instagram Business Login is configured; connect your Instagram Professional account.'
-          : 'Configure META_APP_ID and META_APP_SECRET (or INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET) on the backend to enable Instagram OAuth.',
-    };
+    return buildConnectionSummaryFromRecord(doc);
   }
 }
 
@@ -397,6 +415,8 @@ export class FirestoreInstagramConnectionStore implements InstagramConnectionSto
         accountId: record.accountId,
         accountName: record.accountName,
         accountType: record.accountType,
+        apiHost: record.apiHost,
+        oauthProvider: record.oauthProvider,
         grantedScopes: record.grantedScopes,
       },
     });
@@ -428,7 +448,7 @@ export class FirestoreInstagramConnectionStore implements InstagramConnectionSto
         encryptedAccessToken: null,
         tokenExpiry: null,
         grantedScopes: [],
-        apiHost: 'instagram',
+        apiHost: 'facebook',
         disconnectedAt: nowIso,
         createdAt:
           existingData && typeof existingData.createdAt === 'string'
@@ -439,7 +459,6 @@ export class FirestoreInstagramConnectionStore implements InstagramConnectionSto
       {merge: true}
     );
 
-    // Clean up any legacy non-deterministic Instagram connection documents owned by this user
     const legacySnap = await db
       .collection('platform_connections')
       .where('userId', '==', userId)
@@ -485,28 +504,7 @@ export class FirestoreInstagramConnectionStore implements InstagramConnectionSto
     const data = doc.exists
       ? (doc.data() as Record<string, unknown> | undefined)
       : undefined;
-    const configured = isInstagramOAuthConfigured();
-    const isConnected = Boolean(
-      data && data.connectionStatus === 'connected' && data.encryptedAccessToken
-    );
-
-    return {
-      platform: 'instagram',
-      accountId: typeof data?.accountId === 'string' ? data.accountId : null,
-      accountName: typeof data?.accountName === 'string' ? data.accountName : null,
-      connectionStatus: isConnected
-        ? 'connected'
-        : configured
-          ? 'disconnected'
-          : 'integration_pending',
-      apiConfigured: configured,
-      requiredScopes: [...INSTAGRAM_LOGIN_SCOPES],
-      note: isConnected
-        ? `Connected via Instagram Business Login (${typeof data?.accountName === 'string' ? data.accountName : 'Professional'}).`
-        : configured
-          ? 'Instagram Business Login is configured; connect your Instagram Professional account.'
-          : 'Configure META_APP_ID and META_APP_SECRET on the backend to enable Instagram OAuth.',
-    };
+    return buildConnectionSummaryFromRecord(data);
   }
 }
 
@@ -549,13 +547,25 @@ export async function startInstagramOAuthFlow(
   input: StartInstagramOAuthInput,
   options: StartInstagramOAuthOptions = {}
 ): Promise<StartInstagramOAuthResult> {
-  const creds = getInstagramOAuthCredentials();
-  if (!creds) {
+  const env = getEnv();
+  if (!env.META_APP_ID?.trim() || !env.META_APP_SECRET?.trim()) {
     throw new AppError(
-      'Instagram / Meta OAuth credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
+      'Meta OAuth credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
       {
         statusCode: 503,
         code: 'INSTAGRAM_OAUTH_NOT_CONFIGURED',
+        expose: true,
+      }
+    );
+  }
+
+  const configId = env.META_LOGIN_CONFIG_ID?.trim();
+  if (!configId) {
+    throw new AppError(
+      'META_LOGIN_CONFIG_ID is not configured on the backend for Instagram API with Unified Login.',
+      {
+        statusCode: 503,
+        code: 'META_LOGIN_CONFIG_ID_MISSING',
         expose: true,
       }
     );
@@ -594,11 +604,13 @@ export async function startInstagramOAuthFlow(
     createdAt: new Date(nowMs).toISOString(),
   });
 
-  const authorizeUrl = new URL('https://www.instagram.com/oauth/authorize');
-  authorizeUrl.searchParams.set('client_id', creds.appId);
+  // Instagram API with Unified Login uses Facebook Login for Business with config_id.
+  // Permissions come exclusively from the saved Meta configuration; do not pass standalone IG scopes here.
+  const authorizeUrl = new URL(META_DIALOG_OAUTH_URL);
+  authorizeUrl.searchParams.set('client_id', env.META_APP_ID.trim());
+  authorizeUrl.searchParams.set('config_id', configId);
   authorizeUrl.searchParams.set('redirect_uri', redirectUri);
   authorizeUrl.searchParams.set('response_type', 'code');
-  authorizeUrl.searchParams.set('scope', INSTAGRAM_LOGIN_SCOPES.join(','));
   authorizeUrl.searchParams.set('state', state);
 
   return {
@@ -639,7 +651,8 @@ export type HandleInstagramCallbackResult =
         accountDisplayName: string | null;
         accountType: string | null;
         grantedScopes: string[];
-        tokenExpiry: string;
+        tokenExpiry: string | null;
+        apiHost: 'facebook';
       };
     }
   | {
@@ -650,31 +663,212 @@ export type HandleInstagramCallbackResult =
       frontendOrigin: string;
     };
 
-function normalizePermissions(rawPermissions: unknown): string[] {
-  let list: string[] = [];
-  if (Array.isArray(rawPermissions)) {
-    list = rawPermissions
-      .filter((item): item is string => typeof item === 'string')
-      .map((item) => item.trim())
-      .filter(Boolean);
-  } else if (typeof rawPermissions === 'string') {
-    list = rawPermissions
-      .split(/[,\s]+/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-  }
-  if (list.length === 0) {
-    return [...INSTAGRAM_LOGIN_SCOPES];
-  }
-  return Array.from(new Set(list));
-}
-
 function sanitizeMetaErrorReason(raw: string | undefined): string {
   const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
   if (!cleaned) {
     return 'Instagram authorization was cancelled or rejected.';
   }
   return cleaned.slice(0, 180);
+}
+
+interface DiscoveredInstagramAccount {
+  id: string;
+  username: string | null;
+  name: string | null;
+  profilePictureUrl: string | null;
+  source: 'assigned_instagram_accounts' | 'page_instagram_business_account';
+}
+
+interface MetaGraphErrorJson {
+  error?: {
+    message?: string;
+    type?: string;
+    code?: number;
+    error_subcode?: number;
+  };
+}
+
+async function fetchGrantedPermissions(
+  fetchFn: typeof fetch,
+  accessToken: string,
+  timeoutMs: number
+): Promise<string[]> {
+  try {
+    const res = await fetchFn(`${META_GRAPH_BASE_URL}/me/permissions`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const json = (await res.json().catch(() => null)) as {
+      data?: Array<{permission?: string; status?: string}>;
+    } | null;
+    if (!Array.isArray(json?.data)) {
+      return [];
+    }
+    return Array.from(
+      new Set(
+        json.data
+          .filter((item) => item?.status === 'granted' && typeof item.permission === 'string')
+          .map((item) => item.permission!.trim())
+          .filter(Boolean)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function discoverAssignedInstagramAccount(
+  fetchFn: typeof fetch,
+  accessToken: string,
+  grantedScopes: string[],
+  timeoutMs: number
+): Promise<
+  | {ok: true; account: DiscoveredInstagramAccount}
+  | {
+      ok: false;
+      httpStatus: 400 | 502;
+      errorCode: string;
+      userMessage: string;
+    }
+> {
+  // 1. Primary Unified Login endpoint for Business Integration System User tokens
+  const assignedUrl = new URL(`${META_GRAPH_BASE_URL}/me/assigned_instagram_accounts`);
+  assignedUrl.searchParams.set('fields', 'id,username,name,profile_picture_url');
+
+  const assignedRes = await fetchFn(assignedUrl.toString(), {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  const assignedJson = (await assignedRes.json().catch(() => null)) as
+    | ({
+        data?: Array<{
+          id?: string;
+          username?: string;
+          name?: string;
+          profile_picture_url?: string;
+        }>;
+      } & MetaGraphErrorJson)
+    | null;
+
+  if (assignedRes.ok && Array.isArray(assignedJson?.data)) {
+    const validAccount = assignedJson.data.find(
+      (entry) => typeof entry?.id === 'string' && entry.id.trim().length > 0
+    );
+    if (validAccount?.id) {
+      return {
+        ok: true,
+        account: {
+          id: validAccount.id.trim(),
+          username: validAccount.username?.trim() || null,
+          name: validAccount.name?.trim() || null,
+          profilePictureUrl: validAccount.profile_picture_url?.trim() || null,
+          source: 'assigned_instagram_accounts',
+        },
+      };
+    }
+  }
+
+  // 2. Fallback ONLY when pages_show_list permission was granted in the Meta configuration
+  if (grantedScopes.includes('pages_show_list')) {
+    const pagesUrl = new URL(`${META_GRAPH_BASE_URL}/me/accounts`);
+    pagesUrl.searchParams.set(
+      'fields',
+      'id,name,instagram_business_account{id,username,name,profile_picture_url}'
+    );
+
+    const pagesRes = await fetchFn(pagesUrl.toString(), {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const pagesJson = (await pagesRes.json().catch(() => null)) as
+      | ({
+          data?: Array<{
+            id?: string;
+            name?: string;
+            instagram_business_account?: {
+              id?: string;
+              username?: string;
+              name?: string;
+              profile_picture_url?: string;
+            };
+          }>;
+        } & MetaGraphErrorJson)
+      | null;
+
+    if (pagesRes.ok && Array.isArray(pagesJson?.data)) {
+      const pageWithIg = pagesJson.data.find(
+        (page) =>
+          typeof page?.instagram_business_account?.id === 'string' &&
+          page.instagram_business_account.id.trim().length > 0
+      );
+      if (pageWithIg?.instagram_business_account?.id) {
+        const ig = pageWithIg.instagram_business_account;
+        return {
+          ok: true,
+          account: {
+            id: ig.id!.trim(),
+            username: ig.username?.trim() || null,
+            name: ig.name?.trim() || null,
+            profilePictureUrl: ig.profile_picture_url?.trim() || null,
+            source: 'page_instagram_business_account',
+          },
+        };
+      }
+    }
+
+    if (!assignedRes.ok && !pagesRes.ok) {
+      return {
+        ok: false,
+        httpStatus: 502,
+        errorCode: 'INSTAGRAM_ACCOUNT_DISCOVERY_FAILED',
+        userMessage:
+          sanitizeMetaErrorReason(
+            assignedJson?.error?.message ?? pagesJson?.error?.message
+          ) || 'Failed to discover authorized Instagram Business account.',
+      };
+    }
+
+    return {
+      ok: false,
+      httpStatus: 400,
+      errorCode: 'INSTAGRAM_NO_ACCOUNT_ASSIGNED',
+      userMessage:
+        'No Instagram Professional (Business/Creator) account was shared during Meta authorization. Select your Instagram account and grant access in the Meta dialog, then try again.',
+    };
+  }
+
+  if (!assignedRes.ok) {
+    return {
+      ok: false,
+      httpStatus: 502,
+      errorCode: 'INSTAGRAM_ACCOUNT_DISCOVERY_FAILED',
+      userMessage:
+        sanitizeMetaErrorReason(assignedJson?.error?.message) ||
+        'Failed to retrieve assigned Instagram accounts from Meta Graph API.',
+    };
+  }
+
+  return {
+    ok: false,
+    httpStatus: 400,
+    errorCode: 'INSTAGRAM_NO_ACCOUNT_ASSIGNED',
+    userMessage:
+      'No Instagram Professional (Business/Creator) account was shared during Meta authorization. Select your Instagram account and grant asset access in the Meta dialog, then try again.',
+  };
 }
 
 export async function handleInstagramOAuthCallback(
@@ -698,7 +892,7 @@ export async function handleInstagramOAuthCallback(
     if (rawState && verifySignedStateFormat(rawState).valid) {
       const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
       if (consumed.status === 'valid') {
-        returnOrigin = consumed.record.frontendOrigin;
+        returnOrigin = resolveSafeFrontendReturnOrigin(consumed.record.frontendOrigin);
       }
     }
     const rawErrCode = input.error.trim().toLowerCase();
@@ -727,7 +921,8 @@ export async function handleInstagramOAuthCallback(
       ok: false,
       httpStatus: 400,
       errorCode: 'OAUTH_STATE_MISSING',
-      userMessage: 'Missing OAuth state parameter. Restart Instagram connection from JEENEX LIVE.',
+      userMessage:
+        'Missing OAuth state parameter. Restart Instagram connection from JEENEX LIVE.',
       frontendOrigin: defaultFrontendOrigin,
     };
   }
@@ -738,7 +933,8 @@ export async function handleInstagramOAuthCallback(
       ok: false,
       httpStatus: 401,
       errorCode: 'INVALID_OAUTH_STATE',
-      userMessage: 'Invalid or tampered Instagram OAuth state. Please try connecting again.',
+      userMessage:
+        'Invalid or tampered Instagram OAuth state. Please try connecting again.',
       frontendOrigin: defaultFrontendOrigin,
     };
   }
@@ -758,7 +954,8 @@ export async function handleInstagramOAuthCallback(
       ok: false,
       httpStatus: 401,
       errorCode: 'INVALID_OAUTH_STATE',
-      userMessage: 'Instagram OAuth session was not found or has already been used. Please try again.',
+      userMessage:
+        'Instagram OAuth session was not found or has already been used. Please try again.',
       frontendOrigin: defaultFrontendOrigin,
     };
   }
@@ -812,7 +1009,8 @@ export async function handleInstagramOAuthCallback(
       ok: false,
       httpStatus: 503,
       errorCode: 'INSTAGRAM_OAUTH_NOT_CONFIGURED',
-      userMessage: 'Meta / Instagram OAuth credentials are not configured on the backend.',
+      userMessage:
+        'Meta OAuth credentials (META_APP_ID, META_APP_SECRET, META_LOGIN_CONFIG_ID) are not configured on the backend.',
       frontendOrigin: returnOrigin,
     };
   }
@@ -827,203 +1025,151 @@ export async function handleInstagramOAuthCallback(
     };
   }
 
-  // 4. Exchange authorization code for short-lived Instagram User Access Token
+  // 4. Exchange authorization code for Business Integration System User Access Token
   try {
-    const tokenBody = new URLSearchParams({
-      client_id: creds.appId,
-      client_secret: creds.appSecret,
-      grant_type: 'authorization_code',
-      redirect_uri: stateRecord.redirectUri,
-      code: cleanedCode,
-    });
+    const tokenUrl = new URL(`${META_GRAPH_BASE_URL}/oauth/access_token`);
+    tokenUrl.searchParams.set('client_id', creds.appId);
+    tokenUrl.searchParams.set('client_secret', creds.appSecret);
+    tokenUrl.searchParams.set('redirect_uri', stateRecord.redirectUri);
+    tokenUrl.searchParams.set('code', cleanedCode);
 
-    const shortRes = await fetchFn('https://api.instagram.com/oauth/access_token', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-      body: tokenBody.toString(),
+    const tokenRes = await fetchFn(tokenUrl.toString(), {
+      method: 'GET',
       signal: AbortSignal.timeout(timeoutMs),
     });
 
-    const shortJson = (await shortRes.json().catch(() => null)) as
-      | {
+    const tokenJson = (await tokenRes.json().catch(() => null)) as
+      | ({
           access_token?: string;
-          user_id?: string | number;
-          permissions?: string[] | string;
-          data?: Array<{
-            access_token?: string;
-            user_id?: string | number;
-            permissions?: string[] | string;
-          }>;
-          error_type?: string;
-          code?: number;
-          error_message?: string;
-        }
+          token_type?: string;
+          expires_in?: number;
+        } & MetaGraphErrorJson)
       | null;
 
-    const tokenEntry = shortJson?.data?.[0] ?? shortJson;
-    const shortAccessToken = tokenEntry?.access_token?.trim();
-    const tokenUserId =
-      tokenEntry?.user_id !== undefined && tokenEntry.user_id !== null
-        ? String(tokenEntry.user_id).trim()
-        : '';
-
-    if (!shortRes.ok || !shortAccessToken) {
-      logger.warn('Instagram OAuth short-lived token exchange failed', {
+    const accessToken = tokenJson?.access_token?.trim();
+    if (!tokenRes.ok || !accessToken) {
+      logger.warn('Meta Unified Login token exchange failed', {
         userId: stateRecord.userId,
-        httpStatus: shortRes.status,
-        errorType: shortJson?.error_type ?? null,
-        errorCode: shortJson?.code ?? null,
+        httpStatus: tokenRes.status,
+        metaErrorType: tokenJson?.error?.type ?? null,
+        metaErrorCode: tokenJson?.error?.code ?? null,
       });
       return {
         ok: false,
         httpStatus: 502,
         errorCode: 'INSTAGRAM_TOKEN_EXCHANGE_FAILED',
         userMessage:
-          sanitizeMetaErrorReason(shortJson?.error_message) ||
-          'Failed to exchange Instagram authorization code for an access token.',
+          sanitizeMetaErrorReason(tokenJson?.error?.message) ||
+          'Failed to exchange authorization code for Meta access token.',
         frontendOrigin: returnOrigin,
       };
     }
 
-    // 5. Exchange short-lived token for 60-day long-lived Instagram token
-    const longLivedUrl = new URL('https://graph.instagram.com/access_token');
-    longLivedUrl.searchParams.set('grant_type', 'ig_exchange_token');
-    longLivedUrl.searchParams.set('client_secret', creds.appSecret);
-    longLivedUrl.searchParams.set('access_token', shortAccessToken);
+    const tokenExpiryIso =
+      typeof tokenJson?.expires_in === 'number' &&
+      Number.isFinite(tokenJson.expires_in) &&
+      tokenJson.expires_in > 0
+        ? new Date(nowMs + tokenJson.expires_in * 1000).toISOString()
+        : null;
 
-    const longRes = await fetchFn(longLivedUrl.toString(), {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    const longJson = (await longRes.json().catch(() => null)) as
-      | {
-          access_token?: string;
-          expires_in?: number;
-          error?: {message?: string; code?: number; type?: string};
-        }
-      | null;
-
-    if (!longRes.ok || !longJson?.access_token?.trim()) {
-      logger.warn('Instagram OAuth long-lived token exchange failed', {
-        userId: stateRecord.userId,
-        httpStatus: longRes.status,
-        metaErrorCode: longJson?.error?.code ?? null,
-      });
-      return {
-        ok: false,
-        httpStatus: 502,
-        errorCode: 'INSTAGRAM_LONG_LIVED_TOKEN_FAILED',
-        userMessage:
-          sanitizeMetaErrorReason(longJson?.error?.message) ||
-          'Failed to obtain a long-lived Instagram access token.',
-        frontendOrigin: returnOrigin,
-      };
-    }
-
-    const longAccessToken = longJson.access_token.trim();
-    const expiresInSeconds =
-      typeof longJson.expires_in === 'number' && longJson.expires_in > 0
-        ? longJson.expires_in
-        : 60 * 24 * 60 * 60;
-    const tokenExpiryIso = new Date(nowMs + expiresInSeconds * 1000).toISOString();
-
-    // 6. Retrieve authorized Instagram Professional account profile
-    const meUrl = new URL(`https://graph.instagram.com/${META_GRAPH_VERSION}/me`);
-    meUrl.searchParams.set(
-      'fields',
-      'user_id,username,name,account_type,profile_picture_url'
+    // 5. Discover granted permissions & assigned Instagram Business Account
+    const grantedScopes = await fetchGrantedPermissions(fetchFn, accessToken, timeoutMs);
+    const discovery = await discoverAssignedInstagramAccount(
+      fetchFn,
+      accessToken,
+      grantedScopes,
+      timeoutMs
     );
-    meUrl.searchParams.set('access_token', longAccessToken);
 
-    const meRes = await fetchFn(meUrl.toString(), {
-      method: 'GET',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    const meJson = (await meRes.json().catch(() => null)) as
-      | {
-          id?: string;
-          user_id?: string;
-          username?: string;
-          name?: string;
-          account_type?: string;
-          profile_picture_url?: string;
-          error?: {message?: string; code?: number};
-        }
-      | null;
-
-    if (!meRes.ok || (!meJson?.user_id && !meJson?.id && !tokenUserId)) {
-      logger.warn('Instagram OAuth profile fetch failed', {
+    if (!discovery.ok) {
+      logger.warn('Instagram Unified Login account discovery did not return an account', {
         userId: stateRecord.userId,
-        httpStatus: meRes.status,
-        metaErrorCode: meJson?.error?.code ?? null,
+        errorCode: discovery.errorCode,
+        grantedScopesCount: grantedScopes.length,
       });
       return {
         ok: false,
-        httpStatus: 502,
-        errorCode: 'INSTAGRAM_PROFILE_FETCH_FAILED',
-        userMessage:
-          sanitizeMetaErrorReason(meJson?.error?.message) ||
-          'Unable to retrieve your Instagram Professional account profile.',
+        httpStatus: discovery.httpStatus,
+        errorCode: discovery.errorCode,
+        userMessage: discovery.userMessage,
         frontendOrigin: returnOrigin,
       };
     }
 
-    const normalizedAccountType = meJson?.account_type?.trim().toUpperCase() ?? null;
-    if (
-      normalizedAccountType &&
-      !ALLOWED_PROFESSIONAL_ACCOUNT_TYPES.has(normalizedAccountType)
-    ) {
-      return {
-        ok: false,
-        httpStatus: 400,
-        errorCode: 'INSTAGRAM_PROFESSIONAL_ACCOUNT_REQUIRED',
-        userMessage:
-          'Only Instagram Business or Creator (Professional) accounts support Reels publishing. Switch your account to Professional and try again.',
-        frontendOrigin: returnOrigin,
-      };
+    let discovered = discovery.account;
+
+    // Best-effort profile enrichment if username was omitted
+    if (!discovered.username) {
+      try {
+        const profileUrl = new URL(
+          `${META_GRAPH_BASE_URL}/${encodeURIComponent(discovered.id)}`
+        );
+        profileUrl.searchParams.set('fields', 'id,username,name,profile_picture_url');
+        const profileRes = await fetchFn(profileUrl.toString(), {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (profileRes.ok) {
+          const profileJson = (await profileRes.json().catch(() => null)) as {
+            username?: string;
+            name?: string;
+            profile_picture_url?: string;
+          } | null;
+          if (profileJson) {
+            discovered = {
+              ...discovered,
+              username: profileJson.username?.trim() || discovered.username,
+              name: profileJson.name?.trim() || discovered.name,
+              profilePictureUrl:
+                profileJson.profile_picture_url?.trim() || discovered.profilePictureUrl,
+            };
+          }
+        }
+      } catch {
+        // Non-fatal: discovered account ID is already available
+      }
     }
 
-    const resolvedAccountId =
-      meJson?.user_id?.trim() || meJson?.id?.trim() || tokenUserId;
-    const rawUsername = meJson?.username?.trim().replace(/^@+/, '');
-    const displayName = meJson?.name?.trim() || null;
+    const rawUsername = discovered.username?.replace(/^@+/, '');
+    const displayName = discovered.name || null;
     const formattedAccountName = rawUsername
       ? `@${rawUsername}`
-      : displayName || resolvedAccountId;
-    const grantedScopes = normalizePermissions(tokenEntry?.permissions);
+      : displayName || discovered.id;
 
-    // 7. Encrypt token with AES-256-GCM bound via AAD to userId:instagram
-    const encryptedAccessToken = encryptToken(longAccessToken, {
+    // 6. Encrypt access token with AES-256-GCM bound via AAD to userId:instagram
+    const encryptedAccessToken = encryptToken(accessToken, {
       aad: `${stateRecord.userId}:instagram`,
     });
 
     await connectionStore.upsertInstagramConnection({
       userId: stateRecord.userId,
       platform: 'instagram',
-      accountId: resolvedAccountId,
+      accountId: discovered.id,
       accountName: formattedAccountName,
       accountDisplayName: displayName,
-      accountType: normalizedAccountType,
-      profilePictureUrl: meJson?.profile_picture_url?.trim() || null,
+      accountType: 'BUSINESS',
+      profilePictureUrl: discovered.profilePictureUrl,
       connectionStatus: 'connected',
       encryptedAccessToken,
       tokenType: 'bearer',
       tokenExpiry: tokenExpiryIso,
       grantedScopes,
-      apiHost: 'instagram',
-      oauthProvider: 'instagram_business_login',
+      apiHost: 'facebook',
+      oauthProvider: 'instagram_unified_login',
       connectedAt: nowIso,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
 
-    logger.info('Instagram Business Login OAuth connected', {
+    logger.info('Instagram Unified Login OAuth connected', {
       userId: stateRecord.userId,
-      accountId: resolvedAccountId,
+      accountId: discovered.id,
       accountName: formattedAccountName,
-      accountType: normalizedAccountType,
+      discoverySource: discovered.source,
+      grantedScopesCount: grantedScopes.length,
     });
 
     return {
@@ -1032,12 +1178,13 @@ export async function handleInstagramOAuthCallback(
       frontendOrigin: returnOrigin,
       connection: {
         platform: 'instagram',
-        accountId: resolvedAccountId,
+        accountId: discovered.id,
         accountName: formattedAccountName,
         accountDisplayName: displayName,
-        accountType: normalizedAccountType,
+        accountType: 'BUSINESS',
         grantedScopes,
         tokenExpiry: tokenExpiryIso,
+        apiHost: 'facebook',
       },
     };
   } catch (error) {
@@ -1049,7 +1196,8 @@ export async function handleInstagramOAuthCallback(
       ok: false,
       httpStatus: 502,
       errorCode: 'INSTAGRAM_OAUTH_NETWORK_ERROR',
-      userMessage: 'Network error while completing Instagram authorization. Please try again.',
+      userMessage:
+        'Network error while completing Instagram authorization. Please try again.',
       frontendOrigin: returnOrigin,
     };
   }

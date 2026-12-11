@@ -148,7 +148,7 @@ export default function App() {
             ...prev.platforms.instagram,
             status: 'connected',
             accountHandle: handleLabel,
-            note: `Connected via Instagram Business Login (${handleLabel}).`,
+            note: `Connected via Instagram Unified Login (${handleLabel}).`,
           },
         },
       }));

@@ -18,10 +18,11 @@ import {
 } from '../src/services/platforms/instagramOAuthService.js';
 import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
 
-describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disconnect)', () => {
+describe('Instagram API with Unified Login OAuth Flow (Facebook Login for Business)', () => {
   const TEST_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
-  const TEST_APP_ID = '1122334455667788';
-  const TEST_APP_SECRET = 'super_secret_meta_app_secret_do_not_leak';
+  const TEST_META_APP_ID = '1122334455667788';
+  const TEST_META_APP_SECRET = 'super_secret_meta_app_secret_do_not_leak';
+  const TEST_CONFIG_ID = '9988776655443322';
   const EXPECTED_REDIRECT_URI = `https://jeenex-live-backend.onrender.com${INSTAGRAM_OAUTH_CALLBACK_PATH}`;
 
   let baseUrl = '';
@@ -30,54 +31,35 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
   let connectionStore: InMemoryInstagramConnectionStore;
 
   let nextFetchScenario:
-    | 'success_business'
-    | 'success_creator'
-    | 'short_token_error'
-    | 'long_token_error'
-    | 'personal_account' = 'success_business';
-  let capturedShortTokenRedirectUri = '';
+    | 'success_assigned'
+    | 'success_page_fallback'
+    | 'token_error'
+    | 'empty_assigned_accounts'
+    | 'discovery_error' = 'success_assigned';
+  let capturedTokenExchangeUrl = '';
   let capturedGraphCalls: string[] = [];
 
   const mockFetch: typeof fetch = async (input, init) => {
     const urlStr = typeof input === 'string' ? input : input.toString();
     capturedGraphCalls.push(urlStr);
 
-    if (urlStr === 'https://api.instagram.com/oauth/access_token') {
-      const bodyParams = new URLSearchParams(String(init?.body ?? ''));
-      capturedShortTokenRedirectUri = bodyParams.get('redirect_uri') ?? '';
-      assert.equal(bodyParams.get('client_id'), TEST_APP_ID);
-      assert.equal(bodyParams.get('client_secret'), TEST_APP_SECRET);
-      assert.equal(bodyParams.get('grant_type'), 'authorization_code');
+    // Must never call legacy standalone Instagram OAuth endpoints or /me directly as IG account
+    assert.ok(!urlStr.includes('api.instagram.com/oauth/access_token'));
+    assert.ok(!urlStr.includes('graph.instagram.com'));
 
-      if (nextFetchScenario === 'short_token_error') {
-        return new Response(
-          JSON.stringify({
-            error_type: 'OAuthException',
-            code: 400,
-            error_message: 'Invalid verification code format.',
-          }),
-          {status: 400, headers: {'Content-Type': 'application/json'}}
-        );
-      }
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/oauth/access_token')) {
+      capturedTokenExchangeUrl = urlStr;
+      const parsed = new URL(urlStr);
+      assert.equal(parsed.searchParams.get('client_id'), TEST_META_APP_ID);
+      assert.equal(parsed.searchParams.get('client_secret'), TEST_META_APP_SECRET);
 
-      return new Response(
-        JSON.stringify({
-          access_token: 'IG_SHORT_TOKEN_XYZ',
-          user_id: '1784140000001',
-          permissions: ['instagram_business_basic', 'instagram_business_content_publish'],
-        }),
-        {status: 200, headers: {'Content-Type': 'application/json'}}
-      );
-    }
-
-    if (urlStr.startsWith('https://graph.instagram.com/access_token')) {
-      if (nextFetchScenario === 'long_token_error') {
+      if (nextFetchScenario === 'token_error') {
         return new Response(
           JSON.stringify({
             error: {
-              message: 'Cannot exchange expired short-lived token.',
-              type: 'IGApiException',
-              code: 190,
+              message: 'Error validating verification code.',
+              type: 'OAuthException',
+              code: 100,
             },
           }),
           {status: 400, headers: {'Content-Type': 'application/json'}}
@@ -86,7 +68,7 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
 
       return new Response(
         JSON.stringify({
-          access_token: 'IG_LONG_LIVED_TOKEN_60D_SECRET_VALUE',
+          access_token: 'EAA_UNIFIED_SUAT_TOKEN_SECRET_VALUE',
           token_type: 'bearer',
           expires_in: 5184000,
         }),
@@ -94,33 +76,99 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
       );
     }
 
-    if (urlStr.startsWith('https://graph.instagram.com/v25.0/me')) {
-      if (nextFetchScenario === 'personal_account') {
+    if (urlStr === 'https://graph.facebook.com/v25.0/me/permissions') {
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        'Bearer EAA_UNIFIED_SUAT_TOKEN_SECRET_VALUE'
+      );
+      const perms =
+        nextFetchScenario === 'success_page_fallback'
+          ? [
+              {permission: 'instagram_basic', status: 'granted'},
+              {permission: 'instagram_content_publish', status: 'granted'},
+              {permission: 'pages_show_list', status: 'granted'},
+            ]
+          : [
+              {permission: 'instagram_basic', status: 'granted'},
+              {permission: 'instagram_content_publish', status: 'granted'},
+            ];
+      return new Response(JSON.stringify({data: perms}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/assigned_instagram_accounts')) {
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        'Bearer EAA_UNIFIED_SUAT_TOKEN_SECRET_VALUE'
+      );
+      if (nextFetchScenario === 'discovery_error') {
         return new Response(
           JSON.stringify({
-            user_id: '1784140000999',
-            username: 'personal_user',
-            name: 'Personal User',
-            account_type: 'PERSONAL',
+            error: {
+              message: 'Insufficient permissions for assigned_instagram_accounts.',
+              type: 'OAuthException',
+              code: 200,
+            },
           }),
-          {status: 200, headers: {'Content-Type': 'application/json'}}
+          {status: 403, headers: {'Content-Type': 'application/json'}}
         );
       }
 
-      const isCreator = nextFetchScenario === 'success_creator';
+      if (
+        nextFetchScenario === 'empty_assigned_accounts' ||
+        nextFetchScenario === 'success_page_fallback'
+      ) {
+        return new Response(JSON.stringify({data: []}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
       return new Response(
         JSON.stringify({
-          user_id: isCreator ? '1784140000002' : '1784140000001',
-          username: isCreator ? 'jeenex_creator_pro' : 'jeenex_business',
-          name: isCreator ? 'Jeenex Creator' : 'Jeenex Business Studio',
-          account_type: isCreator ? 'MEDIA_CREATOR' : 'BUSINESS',
-          profile_picture_url: 'https://cdn.example.com/ig-avatar.jpg',
+          data: [
+            {
+              id: '1784140000001',
+              username: 'jeenex_business',
+              name: 'Jeenex Business Studio',
+              profile_picture_url: 'https://cdn.example.com/ig-avatar.jpg',
+            },
+          ],
         }),
         {status: 200, headers: {'Content-Type': 'application/json'}}
       );
     }
 
-    return new Response(JSON.stringify({error: {message: 'Unexpected mock URL'}}), {
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/accounts')) {
+      assert.equal(
+        new Headers(init?.headers).get('authorization'),
+        'Bearer EAA_UNIFIED_SUAT_TOKEN_SECRET_VALUE'
+      );
+      if (nextFetchScenario === 'success_page_fallback') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '100200300',
+                name: 'JEENEX Official Page',
+                instagram_business_account: {
+                  id: '1784140000002',
+                  username: 'jeenex_page_ig',
+                  name: 'Jeenex Page IG',
+                  profile_picture_url: 'https://cdn.example.com/ig-page.jpg',
+                },
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      return new Response(JSON.stringify({data: []}), {status: 200});
+    }
+
+    return new Response(JSON.stringify({error: {message: `Unexpected URL: ${urlStr}`}}), {
       status: 500,
     });
   };
@@ -129,8 +177,9 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     process.env.NODE_ENV = 'test';
     process.env.FRONTEND_URL = 'https://jeenex-live.onrender.com';
     process.env.BACKEND_URL = 'https://jeenex-live-backend.onrender.com';
-    process.env.META_APP_ID = TEST_APP_ID;
-    process.env.META_APP_SECRET = TEST_APP_SECRET;
+    process.env.META_APP_ID = TEST_META_APP_ID;
+    process.env.META_APP_SECRET = TEST_META_APP_SECRET;
+    process.env.META_LOGIN_CONFIG_ID = TEST_CONFIG_ID;
     process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
     delete process.env.INSTAGRAM_APP_ID;
     delete process.env.INSTAGRAM_APP_SECRET;
@@ -176,12 +225,13 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     await closePool();
     delete process.env.META_APP_ID;
     delete process.env.META_APP_SECRET;
+    delete process.env.META_LOGIN_CONFIG_ID;
     delete process.env.BACKEND_URL;
     delete process.env.TOKEN_ENCRYPTION_KEY;
     resetEnvCacheForTests();
   });
 
-  it('1. Rejects unauthenticated start and disconnect calls with 401', async () => {
+  it('1. Rejects unauthenticated start/disconnect and fails clearly if META_LOGIN_CONFIG_ID is missing', async () => {
     const startNoAuth = await fetch(`${baseUrl}/api/v1/platforms/instagram/oauth/start`, {
       method: 'POST',
     });
@@ -205,9 +255,34 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
       data: {capabilities: {oauthEnabled: boolean}};
     };
     assert.equal(statusBody.data.capabilities.oauthEnabled, true);
+
+    // Temporarily unset META_LOGIN_CONFIG_ID to verify clear 503 error & oauthEnabled=false
+    delete process.env.META_LOGIN_CONFIG_ID;
+    resetEnvCacheForTests();
+    try {
+      const statusWithoutConfig = await fetch(`${baseUrl}/api/v1/status`);
+      const bodyWithoutConfig = (await statusWithoutConfig.json()) as {
+        data: {capabilities: {oauthEnabled: boolean}};
+      };
+      assert.equal(bodyWithoutConfig.data.capabilities.oauthEnabled, false);
+
+      const startWithoutConfig = await fetch(
+        `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
+        {
+          method: 'POST',
+          headers: {Authorization: 'Bearer valid-user-1'},
+        }
+      );
+      assert.equal(startWithoutConfig.status, 503);
+      const errBody = (await startWithoutConfig.json()) as {error: {code: string}};
+      assert.equal(errBody.error.code, 'META_LOGIN_CONFIG_ID_MISSING');
+    } finally {
+      process.env.META_LOGIN_CONFIG_ID = TEST_CONFIG_ID;
+      resetEnvCacheForTests();
+    }
   });
 
-  it('2. Generates signed user-bound state & Meta Instagram Business Login authorizeUrl (no pages_show_list, untrusted origin ignored)', async () => {
+  it('2. Generates Facebook Login for Business authorizeUrl with config_id (no standalone IG scopes, signed state)', async () => {
     const startRes = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
       {
@@ -221,7 +296,7 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     );
     assert.equal(startRes.status, 200);
     const rawText = await startRes.text();
-    assert.ok(!rawText.includes(TEST_APP_SECRET));
+    assert.ok(!rawText.includes(TEST_META_APP_SECRET));
     assert.ok(!rawText.includes(TEST_ENCRYPTION_KEY));
 
     const payload = JSON.parse(rawText) as {
@@ -239,21 +314,18 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.ok(!Number.isNaN(Date.parse(payload.data.expiresAt)));
 
     const authUrl = new URL(payload.data.authorizeUrl);
-    assert.equal(authUrl.origin, 'https://www.instagram.com');
-    assert.equal(authUrl.pathname, '/oauth/authorize');
-    assert.equal(authUrl.searchParams.get('client_id'), TEST_APP_ID);
+    assert.equal(authUrl.origin, 'https://www.facebook.com');
+    assert.equal(authUrl.pathname, '/v25.0/dialog/oauth');
+    assert.equal(authUrl.searchParams.get('client_id'), TEST_META_APP_ID);
+    assert.equal(authUrl.searchParams.get('config_id'), TEST_CONFIG_ID);
     assert.equal(authUrl.searchParams.get('redirect_uri'), EXPECTED_REDIRECT_URI);
     assert.equal(authUrl.searchParams.get('response_type'), 'code');
-    assert.equal(
-      authUrl.searchParams.get('scope'),
-      'instagram_business_basic,instagram_business_content_publish'
-    );
-    assert.ok(!authUrl.searchParams.get('scope')?.includes('pages_show_list'));
+    // Permissions must come from saved Meta configuration, not standalone IG scope query param
+    assert.equal(authUrl.searchParams.get('scope'), null);
     assert.ok((authUrl.searchParams.get('state') ?? '').split('.').length === 3);
   });
 
   it('3. Rejects missing, tampered, unknown, and expired OAuth states cleanly', async () => {
-    // Missing state (JSON mode)
     const missingStateJson = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=SOME_CODE`,
       {headers: {Accept: 'application/json'}, redirect: 'manual'}
@@ -264,7 +336,6 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     };
     assert.equal(missingJsonBody.error.code, 'OAUTH_STATE_MISSING');
 
-    // Missing state (Browser mode -> 302 sanitized error redirect)
     const missingStateBrowser = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=SOME_CODE`,
       {headers: {Accept: 'text/html'}, redirect: 'manual'}
@@ -275,7 +346,6 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(location.searchParams.get('instagram_oauth'), 'error');
     assert.equal(location.searchParams.get('oauth_error_code'), 'OAUTH_STATE_MISSING');
 
-    // Tampered state signature
     const startRes = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
       {
@@ -295,7 +365,6 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     const tamperedBody = (await tamperedRes.json()) as {error: {code: string}};
     assert.equal(tamperedBody.error.code, 'INVALID_OAUTH_STATE');
 
-    // Expired state via service-level deterministic clock
     const pastNow = Date.now() - 20 * 60 * 1000;
     const oldStart = await startInstagramOAuthFlow(
       {userId: 'user-oauth-1'},
@@ -331,7 +400,6 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     const body = (await missingCodeRes.json()) as {error: {code: string}};
     assert.equal(body.error.code, 'OAUTH_CODE_MISSING');
 
-    // Consumed state cannot be replayed with a code afterwards
     const replayRes = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=REPLAY&state=${encodeURIComponent(state)}`,
       {headers: {Accept: 'application/json'}}
@@ -360,7 +428,6 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(location.searchParams.get('oauth_error_code'), 'OAUTH_ACCESS_DENIED');
     assert.equal(location.searchParams.get('oauth_error'), 'Permissions error');
 
-    // Replay after denial must fail
     const replayRes = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=AFTER_DENIAL&state=${encodeURIComponent(state)}`,
       {headers: {Accept: 'application/json'}}
@@ -368,11 +435,23 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(replayRes.status, 401);
   });
 
-  it('6. Handles token exchange failures and rejects PERSONAL Instagram accounts without saving connection', async () => {
+  it('6. Handles Graph token exchange failure, empty assigned IG accounts, and discovery error without saving connection', async () => {
     for (const scenario of [
-      {mode: 'short_token_error', expectedStatus: 502, expectedCode: 'INSTAGRAM_TOKEN_EXCHANGE_FAILED'},
-      {mode: 'long_token_error', expectedStatus: 502, expectedCode: 'INSTAGRAM_LONG_LIVED_TOKEN_FAILED'},
-      {mode: 'personal_account', expectedStatus: 400, expectedCode: 'INSTAGRAM_PROFESSIONAL_ACCOUNT_REQUIRED'},
+      {
+        mode: 'token_error',
+        expectedStatus: 502,
+        expectedCode: 'INSTAGRAM_TOKEN_EXCHANGE_FAILED',
+      },
+      {
+        mode: 'empty_assigned_accounts',
+        expectedStatus: 400,
+        expectedCode: 'INSTAGRAM_NO_ACCOUNT_ASSIGNED',
+      },
+      {
+        mode: 'discovery_error',
+        expectedStatus: 502,
+        expectedCode: 'INSTAGRAM_ACCOUNT_DISCOVERY_FAILED',
+      },
     ] as const) {
       nextFetchScenario = scenario.mode;
       const startRes = await fetch(
@@ -396,9 +475,9 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     }
   });
 
-  it('7. Completes OAuth callback end-to-end, encrypts token with user AAD, prevents replay, and enables publishToInstagram', async () => {
-    nextFetchScenario = 'success_business';
-    capturedShortTokenRedirectUri = '';
+  it('7. Exchanges code via graph.facebook.com, discovers assigned IG Business account, encrypts token with AAD, and publishes on graph.facebook.com', async () => {
+    nextFetchScenario = 'success_assigned';
+    capturedTokenExchangeUrl = '';
     capturedGraphCalls = [];
 
     const startRes = await fetch(
@@ -418,35 +497,42 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     const authorizeParams = new URL(startJson.data.authorizeUrl).searchParams;
     const state = authorizeParams.get('state')!;
 
-    // Browser callback with trailing slash support (/callback/)
     const cbRes = await fetch(
-      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback/?code=REAL_META_CODE_123%23_&state=${encodeURIComponent(state)}`,
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback/?code=UNIFIED_CODE_123%23_&state=${encodeURIComponent(state)}`,
       {headers: {Accept: 'text/html'}, redirect: 'manual'}
     );
     assert.equal(cbRes.status, 302);
     const redirectLoc = cbRes.headers.get('location') ?? '';
-    assert.ok(!redirectLoc.includes('IG_LONG_LIVED_TOKEN'));
-    assert.ok(!redirectLoc.includes('IG_SHORT_TOKEN'));
-    assert.ok(!redirectLoc.includes(TEST_APP_SECRET));
-    assert.ok(!redirectLoc.includes('REAL_META_CODE_123'));
+    assert.ok(!redirectLoc.includes('EAA_UNIFIED_SUAT_TOKEN'));
+    assert.ok(!redirectLoc.includes(TEST_META_APP_SECRET));
+    assert.ok(!redirectLoc.includes('UNIFIED_CODE_123'));
 
     const redirectUrl = new URL(redirectLoc);
     assert.equal(redirectUrl.origin, 'https://jeenex-live.onrender.com');
     assert.equal(redirectUrl.searchParams.get('instagram_oauth'), 'connected');
     assert.equal(redirectUrl.searchParams.get('ig_handle'), '@jeenex_business');
 
-    // Exact same redirect_uri used in token exchange
-    assert.equal(capturedShortTokenRedirectUri, startJson.data.redirectUri);
-    assert.equal(capturedShortTokenRedirectUri, authorizeParams.get('redirect_uri'));
+    // Exact redirect_uri and cleaned code sent to graph.facebook.com/v25.0/oauth/access_token
+    const tokenParsed = new URL(capturedTokenExchangeUrl);
+    assert.equal(tokenParsed.searchParams.get('redirect_uri'), startJson.data.redirectUri);
+    assert.equal(tokenParsed.searchParams.get('code'), 'UNIFIED_CODE_123');
+
+    // Discovered via assigned_instagram_accounts (never assumed /me returns IG account)
+    assert.ok(
+      capturedGraphCalls.some((u) =>
+        u.startsWith('https://graph.facebook.com/v25.0/me/assigned_instagram_accounts')
+      )
+    );
+    assert.ok(!capturedGraphCalls.some((u) => u.endsWith('/v25.0/me')));
 
     // Single-use state replay rejected
     const replayRes = await fetch(
-      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=REAL_META_CODE_123&state=${encodeURIComponent(state)}`,
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=UNIFIED_CODE_123&state=${encodeURIComponent(state)}`,
       {headers: {Accept: 'application/json'}}
     );
     assert.equal(replayRes.status, 401);
 
-    // Encrypted storage check (AES-256-GCM bound to userId:instagram)
+    // Encrypted storage check (AES-256-GCM bound to userId:instagram, apiHost = 'facebook')
     const storedDoc = connectionStore.connections.get('user-oauth-1_instagram') as Record<
       string,
       unknown
@@ -455,20 +541,26 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(storedDoc.connectionStatus, 'connected');
     assert.equal(storedDoc.accountId, '1784140000001');
     assert.equal(storedDoc.accountName, '@jeenex_business');
-    assert.equal(storedDoc.apiHost, 'instagram');
+    assert.equal(storedDoc.apiHost, 'facebook');
+    assert.equal(storedDoc.oauthProvider, 'instagram_unified_login');
+    assert.deepEqual(storedDoc.grantedScopes, [
+      'instagram_basic',
+      'instagram_content_publish',
+    ]);
+
     const encrypted = storedDoc.encryptedAccessToken as string;
     assert.ok(encrypted.startsWith('v1:'));
-    assert.ok(!encrypted.includes('IG_LONG_LIVED_TOKEN_60D_SECRET_VALUE'));
+    assert.ok(!encrypted.includes('EAA_UNIFIED_SUAT_TOKEN'));
     assert.equal(
       decryptToken(encrypted, {aad: 'user-oauth-1:instagram'}),
-      'IG_LONG_LIVED_TOKEN_60D_SECRET_VALUE'
+      'EAA_UNIFIED_SUAT_TOKEN_SECRET_VALUE'
     );
     assert.throws(() => decryptToken(encrypted, {aad: 'user-oauth-2:instagram'}));
 
-    // Audit log contains metadata without tokens or secrets
+    // Audit log must never leak tokens or secrets
     const auditSerialized = JSON.stringify(connectionStore.audits);
-    assert.ok(!auditSerialized.includes('IG_LONG_LIVED_TOKEN'));
-    assert.ok(!auditSerialized.includes(TEST_APP_SECRET));
+    assert.ok(!auditSerialized.includes('EAA_UNIFIED_SUAT_TOKEN'));
+    assert.ok(!auditSerialized.includes(TEST_META_APP_SECRET));
 
     // Connections API returns clean summary without encrypted token
     const connsRes = await fetch(`${baseUrl}/api/v1/test-platforms/connections`, {
@@ -476,7 +568,7 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     });
     assert.equal(connsRes.status, 200);
     const connsRaw = await connsRes.text();
-    assert.ok(!connsRaw.includes('IG_LONG_LIVED_TOKEN'));
+    assert.ok(!connsRaw.includes('EAA_UNIFIED_SUAT_TOKEN'));
     assert.ok(!connsRaw.includes('encryptedAccessToken'));
     const connsBody = JSON.parse(connsRaw) as {
       data: {
@@ -496,7 +588,7 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(igConn.accountId, '1784140000001');
     assert.equal(igConn.apiConfigured, true);
 
-    // Downstream publishToInstagram uses graph.instagram.com/v25.0 with decrypted token
+    // Downstream publishToInstagram uses graph.facebook.com/v25.0 with decrypted token
     const igPublishUrls: string[] = [];
     const publishOutcome = await publishToInstagram(
       {
@@ -512,7 +604,7 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
         },
         content: {
           enabled: true,
-          caption: 'Published via Instagram Business Login',
+          caption: 'Published via Instagram Unified Login',
           hashtags: ['#jeenex'],
           shareToFeed: true,
         },
@@ -524,8 +616,9 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
           accountName: storedDoc.accountName as string,
           connectionStatus: storedDoc.connectionStatus as string,
           encryptedAccessToken: storedDoc.encryptedAccessToken as string,
+          tokenExpiry: storedDoc.tokenExpiry as string | null,
           grantedScopes: storedDoc.grantedScopes as string[],
-          apiHost: 'instagram',
+          apiHost: storedDoc.apiHost as 'facebook' | 'instagram',
         }),
         fetchFn: async (url) => {
           const u = String(url);
@@ -549,12 +642,15 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     assert.equal(publishOutcome.status, 'published');
     assert.equal(publishOutcome.postId, 'MEDIA_900');
     assert.ok(
-      igPublishUrls.every((u) => u.startsWith('https://graph.instagram.com/v25.0/'))
+      igPublishUrls.every((u) => u.startsWith('https://graph.facebook.com/v25.0/'))
+    );
+    assert.ok(
+      igPublishUrls[0]?.startsWith('https://graph.facebook.com/v25.0/1784140000001/media')
     );
   });
 
-  it('8. Supports JSON callback response for Creator account & cleanly disconnects Instagram', async () => {
-    nextFetchScenario = 'success_creator';
+  it('8. Supports Page-linked IG discovery fallback when pages_show_list granted and cleanly disconnects Instagram', async () => {
+    nextFetchScenario = 'success_page_fallback';
     const startRes = await fetch(
       `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
       {
@@ -566,23 +662,24 @@ describe('Instagram Business Login OAuth Flow (Security, Storage, Callback, Disc
     const state = new URL(startJson.data.authorizeUrl).searchParams.get('state')!;
 
     const cbJsonRes = await fetch(
-      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=CREATOR_CODE&state=${encodeURIComponent(state)}`,
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?code=PAGE_FALLBACK_CODE&state=${encodeURIComponent(state)}`,
       {headers: {Accept: 'application/json'}}
     );
     assert.equal(cbJsonRes.status, 200);
     const cbRaw = await cbJsonRes.text();
-    assert.ok(!cbRaw.includes('IG_LONG_LIVED_TOKEN'));
+    assert.ok(!cbRaw.includes('EAA_UNIFIED_SUAT_TOKEN'));
     const cbJson = JSON.parse(cbRaw) as {
       success: boolean;
       data: {
         connected: boolean;
-        connection: {accountName: string; accountType: string};
+        connection: {accountId: string; accountName: string; apiHost: string};
       };
     };
     assert.equal(cbJson.success, true);
     assert.equal(cbJson.data.connected, true);
-    assert.equal(cbJson.data.connection.accountName, '@jeenex_creator_pro');
-    assert.equal(cbJson.data.connection.accountType, 'MEDIA_CREATOR');
+    assert.equal(cbJson.data.connection.accountId, '1784140000002');
+    assert.equal(cbJson.data.connection.accountName, '@jeenex_page_ig');
+    assert.equal(cbJson.data.connection.apiHost, 'facebook');
 
     // Disconnect via POST /instagram/disconnect
     const discRes = await fetch(

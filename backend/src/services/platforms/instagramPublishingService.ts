@@ -184,6 +184,21 @@ export async function publishToInstagram(
     };
   }
 
+  if (connection.tokenExpiry) {
+    const expiryMs = Date.parse(connection.tokenExpiry);
+    if (!Number.isNaN(expiryMs) && expiryMs <= Date.now()) {
+      return {
+        platform: 'instagram',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
+        errorMessage:
+          'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.',
+      };
+    }
+  }
+
   let accessToken: string;
   try {
     accessToken = decryptToken(connection.encryptedAccessToken, {

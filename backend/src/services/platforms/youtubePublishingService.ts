@@ -24,6 +24,7 @@ export interface PlatformConnectionDoc {
   accountName?: string;
   connectionStatus?: string;
   encryptedAccessToken?: string | null;
+  tokenExpiry?: string | null;
   grantedScopes?: string[];
   apiHost?: 'facebook' | 'instagram';
 }

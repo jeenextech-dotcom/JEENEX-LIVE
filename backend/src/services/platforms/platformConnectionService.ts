@@ -115,12 +115,12 @@ export async function listUserPlatformConnections(
     apiConfigured: igConfigured,
     requiredScopes: INSTAGRAM_REQUIRED_SCOPES,
     note: igHasToken
-      ? `Connected via Instagram Business Login (${instagramDoc?.accountName ?? 'Professional'}).`
+      ? `Connected via Instagram Unified Login (${instagramDoc?.accountName ?? 'Professional'}).`
       : igTokenExpired
         ? 'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.'
         : igConfigured
-          ? 'Instagram Business Login is configured; authorize your Instagram Professional account.'
-          : 'Configure META_APP_ID and META_APP_SECRET (or INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET) on the backend to enable Instagram OAuth.',
+          ? 'Instagram API with Unified Login is configured; authorize your Instagram Professional account.'
+          : 'Configure META_APP_ID, META_APP_SECRET, and META_LOGIN_CONFIG_ID on the backend to enable Instagram Unified Login.',
   };
 
   return [youtubeSummary, facebookSummary, instagramSummary];

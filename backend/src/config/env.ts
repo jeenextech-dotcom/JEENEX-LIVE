@@ -147,6 +147,10 @@ const rawEnvSchema = z.object({
     .string()
     .optional()
     .transform((val) => val?.trim() || undefined),
+  META_LOGIN_CONFIG_ID: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
   INSTAGRAM_APP_ID: z
     .string()
     .optional()
@@ -234,6 +238,7 @@ export interface AppEnv {
   YOUTUBE_CLIENT_SECRET?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
+  META_LOGIN_CONFIG_ID?: string;
   INSTAGRAM_APP_ID?: string;
   INSTAGRAM_APP_SECRET?: string;
   BACKEND_URL?: string;
@@ -275,6 +280,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     YOUTUBE_CLIENT_SECRET: parsed.YOUTUBE_CLIENT_SECRET,
     META_APP_ID: parsed.META_APP_ID,
     META_APP_SECRET: parsed.META_APP_SECRET,
+    META_LOGIN_CONFIG_ID: parsed.META_LOGIN_CONFIG_ID,
     INSTAGRAM_APP_ID: parsed.INSTAGRAM_APP_ID,
     INSTAGRAM_APP_SECRET: parsed.INSTAGRAM_APP_SECRET,
     BACKEND_URL: parsed.BACKEND_URL,
