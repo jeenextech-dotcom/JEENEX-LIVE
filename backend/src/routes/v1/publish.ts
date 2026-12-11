@@ -26,12 +26,14 @@ import {
   cancelScheduledPublishingJob,
   createInstagramScheduledJob,
   DEFAULT_SCHEDULE_TIMEZONE,
+  formatCompactTickResponse,
   runInstagramScheduledPublishTick,
   updateOrRescheduleScheduledJob,
   type InstagramPublishAdapter,
   type MediaUrlAccessibilityChecker,
 } from '../../services/publishing/scheduledPublishingWorker.js';
 import {AppError, NotFoundError} from '../../utils/errors.js';
+import {logger} from '../../utils/logger.js';
 import {sendSuccess} from '../../utils/response.js';
 
 const platformEnum = z.enum(['youtube', 'facebook', 'instagram']);
@@ -483,9 +485,34 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           verifyMediaUrlAccessibility,
           limit: body?.limit,
         });
-        sendSuccess(req, res, summary);
+        sendSuccess(req, res, formatCompactTickResponse(summary));
       } catch (error) {
-        next(error);
+        const statusCode = error instanceof AppError ? error.statusCode : 500;
+        const errorCode =
+          error instanceof AppError ? error.code : 'SCHEDULER_TICK_FAILED';
+        const rawMessage =
+          error instanceof Error ? error.message : 'Scheduler tick execution failed.';
+
+        logger.error('Instagram scheduler tick HTTP execution failed', {
+          requestId: req.requestId,
+          statusCode,
+          code: errorCode,
+          message: rawMessage,
+          stack: error instanceof Error ? error.stack : undefined,
+        });
+
+        next(
+          new AppError(
+            statusCode >= 500
+              ? 'Scheduler execution failed; inspect backend server logs for details.'
+              : rawMessage.slice(0, 160),
+            {
+              statusCode,
+              code: errorCode,
+              expose: true,
+            }
+          )
+        );
       }
     }
   );

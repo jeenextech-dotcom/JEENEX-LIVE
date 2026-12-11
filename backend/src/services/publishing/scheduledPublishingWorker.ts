@@ -118,6 +118,86 @@ export interface ScheduledTickSummary {
   outcomes: ScheduledTickJobOutcome[];
 }
 
+export interface CompactTickErrorSummaryEntry {
+  errorCode: string;
+  count: number;
+  message: string;
+}
+
+export interface CompactScheduledTickResponse {
+  executedAt: string;
+  scanned: number;
+  processed: number;
+  published: number;
+  integrationPending: number;
+  retried: number;
+  failed: number;
+  skippedLocked: number;
+  errorSummary: CompactTickErrorSummaryEntry[];
+}
+
+const MAX_ERROR_SUMMARY_ITEMS = 5;
+const MAX_COMPACT_ERROR_MESSAGE_LEN = 120;
+
+function sanitizeCompactErrorText(raw: string): string {
+  return raw
+    .replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    .replace(
+      /\b([a-z0-9_]*(?:token|secret|password|api_key|apikey|signature))\s*([=:])\s*([^\s&,;"']+)/gi,
+      '$1$2[REDACTED]'
+    )
+    .replace(/\b(postgres(?:ql)?):\/\/([^:\s/]+):([^@\s]+)@/gi, '$1://[REDACTED]:[REDACTED]@');
+}
+
+function truncateCompactMessage(raw: string | null | undefined): string {
+  const collapsed = sanitizeCompactErrorText(raw ?? 'Scheduled job encountered an error.')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (collapsed.length <= MAX_COMPACT_ERROR_MESSAGE_LEN) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, MAX_COMPACT_ERROR_MESSAGE_LEN - 3)}...`;
+}
+
+export function formatCompactTickResponse(
+  summary: ScheduledTickSummary
+): CompactScheduledTickResponse {
+  const errorMap = new Map<string, CompactTickErrorSummaryEntry>();
+
+  for (const outcome of summary.outcomes) {
+    if (
+      outcome.action !== 'failed' &&
+      outcome.action !== 'retried' &&
+      outcome.action !== 'integration_pending'
+    ) {
+      continue;
+    }
+    const code = outcome.errorCode || 'SCHEDULER_JOB_ERROR';
+    const existing = errorMap.get(code);
+    if (existing) {
+      existing.count += 1;
+    } else if (errorMap.size < MAX_ERROR_SUMMARY_ITEMS) {
+      errorMap.set(code, {
+        errorCode: code,
+        count: 1,
+        message: truncateCompactMessage(outcome.errorMessage),
+      });
+    }
+  }
+
+  return {
+    executedAt: summary.executedAt,
+    scanned: summary.scanned,
+    processed: summary.processed,
+    published: summary.published,
+    integrationPending: summary.integrationPending,
+    retried: summary.retried,
+    failed: summary.failed,
+    skippedLocked: summary.skippedLocked,
+    errorSummary: Array.from(errorMap.values()),
+  };
+}
+
 function assertValidTimezone(timeZone: string): string {
   const trimmed = timeZone.trim() || DEFAULT_SCHEDULE_TIMEZONE;
   try {
@@ -930,6 +1010,13 @@ export async function runInstagramScheduledPublishTick(
         errorCode: outcome.errorCode,
       });
 
+      logger.error('Instagram scheduled job failed', {
+        jobId: failedJob.jobId,
+        retryCount: nextRetryCount,
+        errorCode: outcome.errorCode,
+        errorMessage: outcome.errorMessage,
+      });
+
       failed += 1;
       outcomes.push({
         jobId: failedJob.jobId,
@@ -951,6 +1038,12 @@ export async function runInstagramScheduledPublishTick(
     retried,
     failed,
     skippedLocked,
+    outcomesSummary: outcomes.map((o) => ({
+      jobId: o.jobId,
+      action: o.action,
+      status: o.status,
+      errorCode: o.errorCode,
+    })),
   });
 
   return {

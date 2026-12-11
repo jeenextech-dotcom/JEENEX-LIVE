@@ -769,12 +769,28 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
       body: JSON.stringify({limit: 10}),
     });
     assert.equal(validTick.status, 200);
-    const tickJson = (await validTick.json()) as {
+    const validTickText = await validTick.text();
+    assert.ok(validTickText.length < 1000, `Expected compact tick response, got ${validTickText.length} bytes`);
+    const tickJson = JSON.parse(validTickText) as {
       success: boolean;
-      data: {published: number};
+      data: Record<string, unknown>;
     };
     assert.equal(tickJson.success, true);
     assert.equal(tickJson.data.published, 1);
+    assert.deepEqual(Object.keys(tickJson.data).sort(), [
+      'errorSummary',
+      'executedAt',
+      'failed',
+      'integrationPending',
+      'processed',
+      'published',
+      'retried',
+      'scanned',
+      'skippedLocked',
+    ]);
+    assert.equal('outcomes' in tickJson.data, false);
+    assert.equal(validTickText.includes('user-ig-1'), false);
+    assert.equal(validTickText.includes('publishedUrl'), false);
 
     // Cancel after already published returns 409 Conflict
     const cancelPublishedRes = await fetch(
@@ -786,4 +802,170 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
     );
     assert.equal(cancelPublishedRes.status, 409);
   });
+
+  it('keeps /scheduler/tick HTTP response tiny and bounded when multiple jobs fail with huge error messages', async () => {
+    const busyStore = new InMemoryScheduleStore();
+    const pastIso = new Date(Date.now() - 120_000).toISOString();
+
+    for (let i = 0; i < 7; i += 1) {
+      const job = await createInstagramScheduledJob(
+        buildSampleInstagramJobInput({
+          scheduledAt: new Date(Date.now() + 3600_000).toISOString(),
+          idempotencyKey: `huge-fail-${i}`,
+        }),
+        {
+          store: busyStore,
+          verifyMediaUrlAccessibility: async (rawUrl) => ({
+            accessible: true,
+            normalizedUrl: rawUrl ?? null,
+            statusCode: 200,
+            contentType: 'video/mp4',
+            contentLengthBytes: 12_000_000,
+            expiresAtIso: null,
+            errorCode: null,
+            reason: null,
+          }),
+        }
+      );
+      job.scheduledAt = pastIso;
+      await busyStore.saveJob(job);
+    }
+
+    let failIdx = 0;
+    const hugePadding = 'huge-error-padding-'.repeat(900);
+    const localRouter = Router();
+    localRouter.use(
+      '/test-compact-fail',
+      createPublishRouter({
+        store: busyStore,
+        schedulerSecret,
+        verifyMediaUrlAccessibility: async (rawUrl) => ({
+          accessible: true,
+          normalizedUrl: rawUrl ?? null,
+          statusCode: 200,
+          contentType: 'video/mp4',
+          contentLengthBytes: 12_000_000,
+          expiresAtIso: null,
+          errorCode: null,
+          reason: null,
+        }),
+        instagramAdapter: async () => {
+          const current = failIdx;
+          failIdx += 1;
+          return {
+            platform: 'instagram',
+            status: 'failed',
+            postId: null,
+            publishedUrl: null,
+            errorCode: `IG_MOCK_ERR_${current}`,
+            errorMessage: `Meta Graph API returned giant error #${current} token=secret_abc ${hugePadding}\nError: stack trace here`,
+          };
+        },
+      })
+    );
+
+    const localApp = createApp(localRouter);
+    const localServer = await new Promise<ReturnType<typeof localApp.listen>>((resolve) => {
+      const s = localApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const addr = localServer.address() as AddressInfo;
+      // Trigger with empty POST body (exact cron-job.org pattern)
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/test-compact-fail/scheduler/tick`, {
+        method: 'POST',
+        headers: {
+          'X-Scheduler-Secret': schedulerSecret,
+        },
+      });
+      assert.equal(res.status, 200);
+
+      const rawText = await res.text();
+      assert.ok(
+        rawText.length < 1500,
+        `Expected /scheduler/tick response < 1500 bytes, received ${rawText.length} bytes`
+      );
+      assert.equal(rawText.includes('huge-error-padding-'.repeat(10)), false);
+      assert.equal(rawText.includes('stack trace here'), false);
+      assert.equal(rawText.includes('secret_abc'), false);
+      assert.equal(rawText.includes('user-ig-1'), false);
+      assert.equal(rawText.includes('outcomes'), false);
+
+      const json = JSON.parse(rawText) as {
+        success: boolean;
+        data: {
+          scanned: number;
+          processed: number;
+          retried: number;
+          failed: number;
+          errorSummary: Array<{errorCode: string; count: number; message: string}>;
+        };
+      };
+      assert.equal(json.success, true);
+      assert.equal(json.data.scanned, 7);
+      assert.equal(json.data.processed, 7);
+      assert.equal(json.data.retried, 7);
+      assert.equal(json.data.errorSummary.length, 5);
+      for (const entry of json.data.errorSummary) {
+        assert.ok(entry.message.length <= 120);
+      }
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        localServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
+
+  it('returns a compact 500 JSON error without stack traces when scheduler tick throws an oversized error', async () => {
+    const throwingStore = new InMemoryScheduleStore();
+    throwingStore.listDueScheduledJobs = async () => {
+      throw new Error(`Firestore failure access_token=top_secret ${'x'.repeat(12_000)}`);
+    };
+
+    const localRouter = Router();
+    localRouter.use(
+      '/test-compact-throw',
+      createPublishRouter({
+        store: throwingStore,
+        schedulerSecret,
+      })
+    );
+
+    const localApp = createApp(localRouter);
+    const localServer = await new Promise<ReturnType<typeof localApp.listen>>((resolve) => {
+      const s = localApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const addr = localServer.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/v1/test-compact-throw/scheduler/tick`, {
+        method: 'POST',
+        headers: {
+          'X-Scheduler-Secret': schedulerSecret,
+        },
+      });
+      assert.equal(res.status, 500);
+
+      const rawText = await res.text();
+      assert.ok(
+        rawText.length < 600,
+        `Expected compact 500 error < 600 bytes, received ${rawText.length} bytes`
+      );
+      assert.equal(rawText.includes('top_secret'), false);
+      assert.equal(rawText.includes('xxxx'), false);
+      assert.equal(rawText.includes('stack'), false);
+
+      const json = JSON.parse(rawText) as {
+        success: boolean;
+        error: {code: string; message: string};
+      };
+      assert.equal(json.success, false);
+      assert.equal(json.error.code, 'SCHEDULER_TICK_FAILED');
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        localServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });
+
