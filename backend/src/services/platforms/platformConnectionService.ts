@@ -1,4 +1,8 @@
-import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
+import {
+  assertFirestoreReadyInProduction,
+  getFirebaseAdminDb,
+  getFirebaseAdminStatus,
+} from '../../config/firebaseAdmin.js';
 import type {PlatformConnectionSummary, PlatformId} from '../../types/publishing.js';
 import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
@@ -33,6 +37,7 @@ export async function listUserPlatformConnections(
   userId: string
 ): Promise<PlatformConnectionSummary[]> {
   if (!getFirebaseAdminStatus().firestoreReady) {
+    assertFirestoreReadyInProduction();
     const [ytSummary, fbSummary, igSummary] = await Promise.all([
       getDefaultYouTubeConnectionStore().getYouTubeConnectionSummary(userId),
       getDefaultFacebookConnectionStore().getFacebookConnectionSummary(userId),

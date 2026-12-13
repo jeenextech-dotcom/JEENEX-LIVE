@@ -169,4 +169,52 @@ describe('Firebase Admin config, ID token middleware, and protected endpoints', 
     assert.equal(sanitized.FIREBASE_PRIVATE_KEY, '[REDACTED]');
     assert.equal(sanitized.FIREBASE_CLIENT_EMAIL, '[REDACTED]');
   });
+
+  it('supports FIREBASE_SERVICE_ACCOUNT_JSON (raw JSON or base64) and strips accidental wrapping quotes on FIREBASE_PRIVATE_KEY', () => {
+    const {privateKey} = crypto.generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: {type: 'pkcs8', format: 'pem'},
+      publicKeyEncoding: {type: 'spki', format: 'pem'},
+    });
+
+    const rawServiceAccountJson = JSON.stringify({
+      project_id: 'jeenex-live',
+      client_email: 'firebase-adminsdk@jeenex-live.iam.gserviceaccount.com',
+      private_key: privateKey,
+    });
+
+    const parsedFromRawJson = parseEnv({
+      NODE_ENV: 'production',
+      FRONTEND_URL: 'https://jeenex-live.onrender.com',
+      FIREBASE_SERVICE_ACCOUNT_JSON: rawServiceAccountJson,
+    });
+    assert.equal(parsedFromRawJson.FIREBASE_PROJECT_ID, 'jeenex-live');
+    assert.equal(
+      parsedFromRawJson.FIREBASE_CLIENT_EMAIL,
+      'firebase-adminsdk@jeenex-live.iam.gserviceaccount.com'
+    );
+    assert.ok(parsedFromRawJson.FIREBASE_PRIVATE_KEY?.includes('BEGIN PRIVATE KEY'));
+
+    const parsedFromBase64Json = parseEnv({
+      NODE_ENV: 'production',
+      FRONTEND_URL: 'https://jeenex-live.onrender.com',
+      FIREBASE_SERVICE_ACCOUNT_JSON: Buffer.from(rawServiceAccountJson, 'utf8').toString(
+        'base64'
+      ),
+    });
+    assert.equal(parsedFromBase64Json.FIREBASE_PROJECT_ID, 'jeenex-live');
+    assert.ok(parsedFromBase64Json.FIREBASE_PRIVATE_KEY?.includes('\n'));
+
+    const quotedEscapedKey = `"${privateKey.replace(/\n/g, '\\n')}"`;
+    const parsedFromQuotedKey = parseEnv({
+      NODE_ENV: 'production',
+      FRONTEND_URL: 'https://jeenex-live.onrender.com',
+      FIREBASE_PROJECT_ID: 'jeenex-live',
+      FIREBASE_CLIENT_EMAIL: 'firebase-adminsdk@jeenex-live.iam.gserviceaccount.com',
+      FIREBASE_PRIVATE_KEY: quotedEscapedKey,
+    });
+    assert.ok(
+      parsedFromQuotedKey.FIREBASE_PRIVATE_KEY?.startsWith('-----BEGIN PRIVATE KEY-----')
+    );
+  });
 });

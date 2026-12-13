@@ -150,12 +150,14 @@ export function subscribeToFirebaseAuthState(
   return onAuthStateChanged(auth, onUserChanged);
 }
 
-export async function getCurrentFirebaseIdToken(): Promise<string | null> {
+export async function getCurrentFirebaseIdToken(
+  forceRefresh = false
+): Promise<string | null> {
   const auth = getFirebaseAuth();
   if (!auth?.currentUser) {
     return null;
   }
-  return auth.currentUser.getIdToken();
+  return auth.currentUser.getIdToken(forceRefresh);
 }
 
 export async function signOutFirebase(): Promise<void> {

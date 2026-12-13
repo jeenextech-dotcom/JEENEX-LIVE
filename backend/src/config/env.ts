@@ -59,6 +59,92 @@ export function isValidEncryptionKeyFormat(rawKey: string): boolean {
   }
 }
 
+export function normalizeFirebasePrivateKey(rawValue: string | undefined): string | undefined {
+  let cleaned = rawValue?.trim();
+  if (!cleaned) return undefined;
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  cleaned = cleaned.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
+  return cleaned || undefined;
+}
+
+function isValidPemPrivateKey(val: string | undefined): boolean {
+  return (
+    !val ||
+    (val.includes('-----BEGIN PRIVATE KEY-----') &&
+      val.includes('-----END PRIVATE KEY-----'))
+  );
+}
+
+interface ParsedServiceAccountJson {
+  projectId?: string;
+  clientEmail?: string;
+  privateKey?: string;
+}
+
+function parseServiceAccountJsonEnv(
+  rawValue: string | undefined
+): ParsedServiceAccountJson | undefined {
+  const trimmed = rawValue?.trim();
+  if (!trimmed) return undefined;
+
+  let jsonText = trimmed;
+  if (!jsonText.startsWith('{')) {
+    try {
+      const decoded = Buffer.from(trimmed, 'base64').toString('utf8').trim();
+      if (decoded.startsWith('{')) {
+        jsonText = decoded;
+      }
+    } catch {
+      // Keep original text so JSON.parse failure reports clearly below
+    }
+  }
+
+  let parsedObj: unknown;
+  try {
+    parsedObj = JSON.parse(jsonText);
+  } catch {
+    throw new Error(
+      'FIREBASE_SERVICE_ACCOUNT_JSON must be valid Firebase service account JSON (or base64-encoded JSON).'
+    );
+  }
+
+  if (!parsedObj || typeof parsedObj !== 'object') {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_JSON must be a JSON object.');
+  }
+
+  const record = parsedObj as Record<string, unknown>;
+  const projectId =
+    typeof record.project_id === 'string' && record.project_id.trim()
+      ? record.project_id.trim()
+      : undefined;
+  const clientEmail =
+    typeof record.client_email === 'string' && record.client_email.trim()
+      ? record.client_email.trim()
+      : undefined;
+  const privateKey =
+    typeof record.private_key === 'string'
+      ? normalizeFirebasePrivateKey(record.private_key)
+      : undefined;
+
+  if (!clientEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clientEmail)) {
+    throw new Error(
+      'FIREBASE_SERVICE_ACCOUNT_JSON is missing a valid client_email field.'
+    );
+  }
+  if (!privateKey || !isValidPemPrivateKey(privateKey)) {
+    throw new Error(
+      'FIREBASE_SERVICE_ACCOUNT_JSON is missing a valid PEM private_key field.'
+    );
+  }
+
+  return {projectId, clientEmail, privateKey};
+}
+
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -117,20 +203,17 @@ const rawEnvSchema = z.object({
   FIREBASE_PRIVATE_KEY: z
     .string()
     .optional()
+    .transform((val) => normalizeFirebasePrivateKey(val))
+    .refine((val) => isValidPemPrivateKey(val), {
+      message: 'FIREBASE_PRIVATE_KEY must be a valid PEM private key.',
+    }),
+  FIREBASE_SERVICE_ACCOUNT_JSON: z
+    .string()
+    .optional()
     .transform((val) => {
       const trimmed = val?.trim();
-      if (!trimmed) return undefined;
-      return trimmed.replace(/\\n/g, '\n');
-    })
-    .refine(
-      (val) =>
-        !val ||
-        (val.includes('-----BEGIN PRIVATE KEY-----') &&
-          val.includes('-----END PRIVATE KEY-----')),
-      {
-        message: 'FIREBASE_PRIVATE_KEY must be a valid PEM private key.',
-      }
-    ),
+      return trimmed ? trimmed : undefined;
+    }),
   YOUTUBE_CLIENT_ID: z
     .string()
     .optional()
@@ -317,10 +400,22 @@ export interface AppEnv {
 export function parseEnv(source: Record<string, string | undefined> = process.env): AppEnv {
   const parsed = rawEnvSchema.parse(source);
   const frontendOrigins = normalizeFrontendOrigins(parsed.FRONTEND_URL, parsed.NODE_ENV);
+  const serviceAccountFromJson = parseServiceAccountJsonEnv(
+    parsed.FIREBASE_SERVICE_ACCOUNT_JSON
+  );
+
+  const resolvedClientEmail =
+    parsed.FIREBASE_CLIENT_EMAIL ?? serviceAccountFromJson?.clientEmail;
+  const resolvedPrivateKey =
+    parsed.FIREBASE_PRIVATE_KEY ?? serviceAccountFromJson?.privateKey;
+  const resolvedProjectId =
+    parsed.FIREBASE_PROJECT_ID ??
+    serviceAccountFromJson?.projectId ??
+    (resolvedClientEmail ? 'jeenex-live' : undefined);
 
   if (
-    (parsed.FIREBASE_CLIENT_EMAIL && !parsed.FIREBASE_PRIVATE_KEY) ||
-    (!parsed.FIREBASE_CLIENT_EMAIL && parsed.FIREBASE_PRIVATE_KEY)
+    (resolvedClientEmail && !resolvedPrivateKey) ||
+    (!resolvedClientEmail && resolvedPrivateKey)
   ) {
     throw new Error(
       'FIREBASE_CLIENT_EMAIL and FIREBASE_PRIVATE_KEY must both be provided together.'
@@ -335,11 +430,9 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     DB_SSL: parsed.DB_SSL,
     DB_SSL_REJECT_UNAUTHORIZED: parsed.DB_SSL_REJECT_UNAUTHORIZED,
     TOKEN_ENCRYPTION_KEY: parsed.TOKEN_ENCRYPTION_KEY,
-    FIREBASE_PROJECT_ID:
-      parsed.FIREBASE_PROJECT_ID ??
-      (parsed.FIREBASE_CLIENT_EMAIL ? 'jeenex-live' : undefined),
-    FIREBASE_CLIENT_EMAIL: parsed.FIREBASE_CLIENT_EMAIL,
-    FIREBASE_PRIVATE_KEY: parsed.FIREBASE_PRIVATE_KEY,
+    FIREBASE_PROJECT_ID: resolvedProjectId,
+    FIREBASE_CLIENT_EMAIL: resolvedClientEmail,
+    FIREBASE_PRIVATE_KEY: resolvedPrivateKey,
     YOUTUBE_CLIENT_ID: parsed.YOUTUBE_CLIENT_ID,
     YOUTUBE_CLIENT_SECRET: parsed.YOUTUBE_CLIENT_SECRET,
     YOUTUBE_OAUTH_REDIRECT_URI: parsed.YOUTUBE_OAUTH_REDIRECT_URI,

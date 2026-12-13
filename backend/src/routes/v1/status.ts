@@ -5,18 +5,35 @@ import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
 import {detectFfmpegRelayCapabilities} from '../../services/live/ffmpegRelayService.js';
 import {
   isFacebookOAuthConfigured,
+  resolveFacebookRedirectUri,
   resolveRequestedFacebookScopes,
 } from '../../services/platforms/facebookOAuthService.js';
 import {isInstagramOAuthConfigured} from '../../services/platforms/instagramOAuthService.js';
-import {isYouTubeOAuthConfigured} from '../../services/platforms/youtubeOAuthService.js';
+import {
+  isYouTubeOAuthConfigured,
+  resolveYouTubeRedirectUri,
+} from '../../services/platforms/youtubeOAuthService.js';
 import {sendSuccess} from '../../utils/response.js';
 
 const statusRouter = Router();
+
+function resolveSafeRedirectPreview(resolver: () => string): string | null {
+  try {
+    return resolver();
+  } catch {
+    return null;
+  }
+}
 
 statusRouter.get('/status', async (req: Request, res: Response) => {
   const env = getEnv();
   const firebase = getFirebaseAdminStatus();
   const relayCaps = await detectFfmpegRelayCapabilities();
+  const persistenceMode = firebase.firestoreReady
+    ? 'firestore'
+    : env.NODE_ENV === 'production'
+      ? 'unconfigured_in_production'
+      : 'in_memory_dev';
 
   sendSuccess(req, res, {
     service: 'jeenex-live-backend',
@@ -29,10 +46,13 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
       databaseConfigured: Boolean(env.DATABASE_URL),
       firebaseAuthConfigured: firebase.authReady,
       firestoreConfigured: firebase.firestoreReady,
+      persistenceMode,
       tokenEncryptionConfigured: isTokenEncryptionConfigured(env.TOKEN_ENCRYPTION_KEY),
       oauthEnabled: isInstagramOAuthConfigured(),
       youtubeOAuthEnabled: isYouTubeOAuthConfigured(),
+      youtubeRedirectUri: resolveSafeRedirectPreview(() => resolveYouTubeRedirectUri()),
       facebookOAuthEnabled: isFacebookOAuthConfigured(),
+      facebookRedirectUri: resolveSafeRedirectPreview(() => resolveFacebookRedirectUri()),
       facebookLoginConfigIdEnabled: Boolean(env.FACEBOOK_LOGIN_CONFIG_ID),
       effectiveFacebookScopes: resolveRequestedFacebookScopes(),
       deviceBrowserStorageSupported: true,

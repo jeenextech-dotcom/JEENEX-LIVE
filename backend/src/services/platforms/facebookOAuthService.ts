@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import {getEnv} from '../../config/env.js';
-import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
+import {
+  assertFirestoreReadyInProduction,
+  getFirebaseAdminDb,
+  getFirebaseAdminStatus,
+} from '../../config/firebaseAdmin.js';
 import {
   decryptToken,
   encryptToken,
@@ -495,14 +499,22 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
     if (doc.exists) {
       return (doc.data() as FacebookConnectionRecord) ?? null;
     }
-    const querySnap = await db
-      .collection('platform_connections')
-      .where('userId', '==', userId)
-      .where('platform', '==', 'facebook')
-      .limit(1)
-      .get();
-    const first = querySnap.docs[0];
-    return first ? (first.data() as FacebookConnectionRecord) : null;
+    try {
+      const querySnap = await db
+        .collection('platform_connections')
+        .where('userId', '==', userId)
+        .where('platform', '==', 'facebook')
+        .limit(1)
+        .get();
+      const first = querySnap.docs[0];
+      return first ? (first.data() as FacebookConnectionRecord) : null;
+    } catch (legacyErr) {
+      logger.warn('Legacy Facebook connection query failed; deterministic doc was absent', {
+        userId,
+        message: legacyErr instanceof Error ? legacyErr.message : 'Unknown Firestore error',
+      });
+      return null;
+    }
   }
 
   async upsertFacebookConnection(record: FacebookConnectionRecord): Promise<void> {
@@ -526,17 +538,24 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
       {merge: true}
     );
 
-    await db.collection('audit_logs').add({
-      userId: record.userId,
-      action: 'FACEBOOK_OAUTH_CONNECTED',
-      timestamp: record.updatedAt,
-      metadata: {
-        accountId: record.accountId,
-        accountName: record.accountName,
-        pagesCount: record.pages.length,
-        grantedScopes: record.grantedScopes,
-      },
-    });
+    try {
+      await db.collection('audit_logs').add({
+        userId: record.userId,
+        action: 'FACEBOOK_OAUTH_CONNECTED',
+        timestamp: record.updatedAt,
+        metadata: {
+          accountId: record.accountId,
+          accountName: record.accountName,
+          pagesCount: record.pages.length,
+          grantedScopes: record.grantedScopes,
+        },
+      });
+    } catch (auditErr) {
+      logger.warn('Failed to write FACEBOOK_OAUTH_CONNECTED audit log (non-fatal)', {
+        userId: record.userId,
+        message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
+      });
+    }
   }
 
   async selectActiveFacebookPage(
@@ -568,15 +587,22 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
         {merge: true}
       );
 
-    await db.collection('audit_logs').add({
-      userId,
-      action: 'FACEBOOK_PAGE_SELECTED',
-      timestamp: page.updatedAt,
-      metadata: {
-        pageId: page.pageId,
-        pageName: page.pageName,
-      },
-    });
+    try {
+      await db.collection('audit_logs').add({
+        userId,
+        action: 'FACEBOOK_PAGE_SELECTED',
+        timestamp: page.updatedAt,
+        metadata: {
+          pageId: page.pageId,
+          pageName: page.pageName,
+        },
+      });
+    } catch (auditErr) {
+      logger.warn('Failed to write FACEBOOK_PAGE_SELECTED audit log (non-fatal)', {
+        userId,
+        message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
+      });
+    }
   }
 
   async markFacebookConnectionExpired(userId: string, nowIso: string): Promise<void> {
@@ -638,12 +664,19 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
       {merge: true}
     );
 
-    await db.collection('audit_logs').add({
-      userId,
-      action: 'FACEBOOK_OAUTH_DISCONNECTED',
-      timestamp: nowIso,
-      metadata: {hadConnection},
-    });
+    try {
+      await db.collection('audit_logs').add({
+        userId,
+        action: 'FACEBOOK_OAUTH_DISCONNECTED',
+        timestamp: nowIso,
+        metadata: {hadConnection},
+      });
+    } catch (auditErr) {
+      logger.warn('Failed to write FACEBOOK_OAUTH_DISCONNECTED audit log (non-fatal)', {
+        userId,
+        message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
+      });
+    }
 
     return {hadConnection, encryptedUserTokenToRevoke};
   }
@@ -659,9 +692,11 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
 const fallbackInMemoryFacebookStore = new InMemoryFacebookConnectionStore();
 
 export function getDefaultFacebookConnectionStore(): FacebookConnectionStore {
-  return getFirebaseAdminStatus().firestoreReady
-    ? new FirestoreFacebookConnectionStore()
-    : fallbackInMemoryFacebookStore;
+  if (getFirebaseAdminStatus().firestoreReady) {
+    return new FirestoreFacebookConnectionStore();
+  }
+  assertFirestoreReadyInProduction();
+  return fallbackInMemoryFacebookStore;
 }
 
 export interface StartFacebookOAuthInput {
@@ -904,21 +939,46 @@ export async function handleFacebookOAuthCallback(
 ): Promise<HandleFacebookCallbackResult> {
   const nowMs = options.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const stateStore = options.stateStore ?? getDefaultOAuthStateStore();
-  const connectionStore =
-    options.connectionStore ?? getDefaultFacebookConnectionStore();
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20_000;
   const defaultFrontendOrigin = resolveSafeFrontendReturnOrigin();
+
+  let stateStore: OAuthStateStore;
+  let connectionStore: FacebookConnectionStore;
+  try {
+    stateStore = options.stateStore ?? getDefaultOAuthStateStore();
+    connectionStore =
+      options.connectionStore ?? getDefaultFacebookConnectionStore();
+  } catch (storeInitError) {
+    const appErr = storeInitError instanceof AppError ? storeInitError : null;
+    logger.error('Facebook OAuth callback storage initialization failed', {
+      code: appErr?.code ?? 'OAUTH_PERSISTENCE_FAILED',
+      message:
+        storeInitError instanceof Error ? storeInitError.message : 'Unknown error',
+    });
+    return {
+      ok: false,
+      httpStatus: 503,
+      errorCode: appErr?.code ?? 'OAUTH_PERSISTENCE_FAILED',
+      userMessage:
+        appErr?.message ??
+        'Backend storage for Facebook OAuth is unavailable. Verify Firebase Admin Firestore credentials.',
+      frontendOrigin: defaultFrontendOrigin,
+    };
+  }
 
   const rawState = input.state?.trim() ?? '';
 
   if (input.error?.trim()) {
     let returnOrigin = defaultFrontendOrigin;
     if (rawState && verifySignedFacebookStateFormat(rawState).valid) {
-      const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
-      if (consumed.status === 'valid') {
-        returnOrigin = resolveSafeFrontendReturnOrigin(consumed.record.frontendOrigin);
+      try {
+        const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+        if (consumed.status === 'valid') {
+          returnOrigin = resolveSafeFrontendReturnOrigin(consumed.record.frontendOrigin);
+        }
+      } catch {
+        // Keep default return origin
       }
     }
     const rawErrCode = input.error.trim().toLowerCase();
@@ -973,7 +1033,25 @@ export async function handleFacebookOAuthCallback(
     };
   }
 
-  const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+  let consumed;
+  try {
+    consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+  } catch (stateErr) {
+    const appErr = stateErr instanceof AppError ? stateErr : null;
+    logger.error('Facebook OAuth state verification threw error', {
+      code: appErr?.code ?? 'OAUTH_STATE_STORE_ERROR',
+      message: stateErr instanceof Error ? stateErr.message : 'Unknown error',
+    });
+    return {
+      ok: false,
+      httpStatus: 503,
+      errorCode: appErr?.code ?? 'OAUTH_STATE_STORE_ERROR',
+      userMessage:
+        appErr?.message ??
+        'Unable to verify Facebook OAuth session state in Firestore. Please try connecting again.',
+      frontendOrigin: defaultFrontendOrigin,
+    };
+  }
   if (consumed.status !== 'valid') {
     return {
       ok: false,

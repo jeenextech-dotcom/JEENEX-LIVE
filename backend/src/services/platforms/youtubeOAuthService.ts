@@ -1,6 +1,10 @@
 import crypto from 'node:crypto';
 import {getEnv} from '../../config/env.js';
-import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
+import {
+  assertFirestoreReadyInProduction,
+  getFirebaseAdminDb,
+  getFirebaseAdminStatus,
+} from '../../config/firebaseAdmin.js';
 import {
   decryptToken,
   encryptToken,
@@ -214,10 +218,12 @@ export interface YouTubeConnectionStore {
 export interface YouTubeConnectionSummaryInput {
   accountId?: string | null;
   accountName?: string | null;
+  profilePictureUrl?: string | null;
   connectionStatus?: string;
   encryptedAccessToken?: string | null;
   encryptedRefreshToken?: string | null;
   tokenExpiry?: string | null;
+  grantedScopes?: string[];
 }
 
 export function buildYouTubeConnectionSummary(
@@ -242,12 +248,22 @@ export function buildYouTubeConnectionSummary(
     isConnected && typeof data?.accountName === 'string'
       ? data.accountName
       : null;
+  const grantedScopes =
+    isConnected && Array.isArray(data?.grantedScopes)
+      ? data.grantedScopes.filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0
+        )
+      : [];
 
   return {
     platform: 'youtube',
     accountId:
       isConnected && typeof data?.accountId === 'string' ? data.accountId : null,
     accountName,
+    profilePictureUrl:
+      isConnected && typeof data?.profilePictureUrl === 'string'
+        ? data.profilePictureUrl
+        : null,
     connectionStatus: isConnected
       ? 'connected'
       : isExpiredWithoutRefresh
@@ -257,6 +273,7 @@ export function buildYouTubeConnectionSummary(
           : 'integration_pending',
     apiConfigured: configured,
     requiredScopes: [...YOUTUBE_OAUTH_SCOPES],
+    ...(grantedScopes.length > 0 ? {grantedScopes} : {}),
     note: isConnected
       ? `YouTube channel connected (${accountName ?? 'Channel'}).`
       : isExpiredWithoutRefresh
@@ -395,14 +412,22 @@ export class FirestoreYouTubeConnectionStore implements YouTubeConnectionStore {
     if (doc.exists) {
       return (doc.data() as YouTubeConnectionRecord) ?? null;
     }
-    const querySnap = await db
-      .collection('platform_connections')
-      .where('userId', '==', userId)
-      .where('platform', '==', 'youtube')
-      .limit(1)
-      .get();
-    const first = querySnap.docs[0];
-    return first ? (first.data() as YouTubeConnectionRecord) : null;
+    try {
+      const querySnap = await db
+        .collection('platform_connections')
+        .where('userId', '==', userId)
+        .where('platform', '==', 'youtube')
+        .limit(1)
+        .get();
+      const first = querySnap.docs[0];
+      return first ? (first.data() as YouTubeConnectionRecord) : null;
+    } catch (legacyErr) {
+      logger.warn('Legacy YouTube connection query failed; deterministic doc was absent', {
+        userId,
+        message: legacyErr instanceof Error ? legacyErr.message : 'Unknown Firestore error',
+      });
+      return null;
+    }
   }
 
   async upsertYouTubeConnection(record: YouTubeConnectionRecord): Promise<void> {
@@ -429,17 +454,24 @@ export class FirestoreYouTubeConnectionStore implements YouTubeConnectionStore {
       {merge: true}
     );
 
-    await db.collection('audit_logs').add({
-      userId: record.userId,
-      action: 'YOUTUBE_OAUTH_CONNECTED',
-      timestamp: record.updatedAt,
-      metadata: {
-        accountId: record.accountId,
-        accountName: record.accountName,
-        hasRefreshToken: Boolean(encryptedRefreshToken),
-        grantedScopes: record.grantedScopes,
-      },
-    });
+    try {
+      await db.collection('audit_logs').add({
+        userId: record.userId,
+        action: 'YOUTUBE_OAUTH_CONNECTED',
+        timestamp: record.updatedAt,
+        metadata: {
+          accountId: record.accountId,
+          accountName: record.accountName,
+          hasRefreshToken: Boolean(encryptedRefreshToken),
+          grantedScopes: record.grantedScopes,
+        },
+      });
+    } catch (auditErr) {
+      logger.warn('Failed to write YOUTUBE_OAUTH_CONNECTED audit log (non-fatal)', {
+        userId: record.userId,
+        message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
+      });
+    }
   }
 
   async updateYouTubeAccessToken(
@@ -515,12 +547,19 @@ export class FirestoreYouTubeConnectionStore implements YouTubeConnectionStore {
       {merge: true}
     );
 
-    await db.collection('audit_logs').add({
-      userId,
-      action: 'YOUTUBE_OAUTH_DISCONNECTED',
-      timestamp: nowIso,
-      metadata: {hadConnection},
-    });
+    try {
+      await db.collection('audit_logs').add({
+        userId,
+        action: 'YOUTUBE_OAUTH_DISCONNECTED',
+        timestamp: nowIso,
+        metadata: {hadConnection},
+      });
+    } catch (auditErr) {
+      logger.warn('Failed to write YOUTUBE_OAUTH_DISCONNECTED audit log (non-fatal)', {
+        userId,
+        message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
+      });
+    }
 
     return {hadConnection, encryptedTokenToRevoke};
   }
@@ -536,9 +575,11 @@ export class FirestoreYouTubeConnectionStore implements YouTubeConnectionStore {
 const fallbackInMemoryYouTubeStore = new InMemoryYouTubeConnectionStore();
 
 export function getDefaultYouTubeConnectionStore(): YouTubeConnectionStore {
-  return getFirebaseAdminStatus().firestoreReady
-    ? new FirestoreYouTubeConnectionStore()
-    : fallbackInMemoryYouTubeStore;
+  if (getFirebaseAdminStatus().firestoreReady) {
+    return new FirestoreYouTubeConnectionStore();
+  }
+  assertFirestoreReadyInProduction();
+  return fallbackInMemoryYouTubeStore;
 }
 
 export interface StartYouTubeOAuthInput {
@@ -607,6 +648,12 @@ export async function startYouTubeOAuthFlow(
     nonceHash: null,
     expiresAtMs,
     createdAt: new Date(nowMs).toISOString(),
+  });
+
+  logger.info('YouTube OAuth start issued', {
+    userId: input.userId,
+    redirectUri,
+    frontendOrigin,
   });
 
   const authorizeUrl = new URL(GOOGLE_OAUTH_AUTH_URL);
@@ -712,21 +759,51 @@ export async function handleYouTubeOAuthCallback(
 ): Promise<HandleYouTubeCallbackResult> {
   const nowMs = options.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
-  const stateStore = options.stateStore ?? getDefaultOAuthStateStore();
-  const connectionStore =
-    options.connectionStore ?? getDefaultYouTubeConnectionStore();
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20_000;
   const defaultFrontendOrigin = resolveSafeFrontendReturnOrigin();
 
   const rawState = input.state?.trim() ?? '';
+  logger.info('YouTube OAuth callback received', {
+    hasCode: Boolean(input.code?.trim()),
+    hasState: Boolean(rawState),
+    hasProviderError: Boolean(input.error?.trim()),
+  });
+
+  let stateStore: OAuthStateStore;
+  let connectionStore: YouTubeConnectionStore;
+  try {
+    stateStore = options.stateStore ?? getDefaultOAuthStateStore();
+    connectionStore =
+      options.connectionStore ?? getDefaultYouTubeConnectionStore();
+  } catch (storeInitError) {
+    const appErr = storeInitError instanceof AppError ? storeInitError : null;
+    logger.error('YouTube OAuth callback storage initialization failed', {
+      code: appErr?.code ?? 'OAUTH_PERSISTENCE_FAILED',
+      message:
+        storeInitError instanceof Error ? storeInitError.message : 'Unknown error',
+    });
+    return {
+      ok: false,
+      httpStatus: 503,
+      errorCode: appErr?.code ?? 'OAUTH_PERSISTENCE_FAILED',
+      userMessage:
+        appErr?.message ??
+        'Backend storage for YouTube OAuth is unavailable. Verify Firebase Admin Firestore credentials.',
+      frontendOrigin: defaultFrontendOrigin,
+    };
+  }
 
   if (input.error?.trim()) {
     let returnOrigin = defaultFrontendOrigin;
     if (rawState && verifySignedYouTubeStateFormat(rawState).valid) {
-      const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
-      if (consumed.status === 'valid') {
-        returnOrigin = resolveSafeFrontendReturnOrigin(consumed.record.frontendOrigin);
+      try {
+        const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+        if (consumed.status === 'valid') {
+          returnOrigin = resolveSafeFrontendReturnOrigin(consumed.record.frontendOrigin);
+        }
+      } catch {
+        // Keep default return origin
       }
     }
     const rawErr = input.error.trim().toLowerCase();
@@ -758,6 +835,7 @@ export async function handleYouTubeOAuthCallback(
 
   const verifiedSig = verifySignedYouTubeStateFormat(rawState);
   if (!verifiedSig.valid || !verifiedSig.expiresAtMs) {
+    logger.warn('YouTube OAuth callback failed HMAC state signature verification');
     return {
       ok: false,
       httpStatus: 401,
@@ -768,8 +846,30 @@ export async function handleYouTubeOAuthCallback(
     };
   }
 
-  const consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+  let consumed;
+  try {
+    consumed = await stateStore.consumeState(sha256Hex(rawState), nowMs);
+  } catch (stateErr) {
+    const appErr = stateErr instanceof AppError ? stateErr : null;
+    logger.error('YouTube OAuth state verification threw error', {
+      code: appErr?.code ?? 'OAUTH_STATE_STORE_ERROR',
+      message: stateErr instanceof Error ? stateErr.message : 'Unknown error',
+    });
+    return {
+      ok: false,
+      httpStatus: 503,
+      errorCode: appErr?.code ?? 'OAUTH_STATE_STORE_ERROR',
+      userMessage:
+        appErr?.message ??
+        'Unable to verify YouTube OAuth session state in Firestore. Please try connecting again.',
+      frontendOrigin: defaultFrontendOrigin,
+    };
+  }
+
   if (consumed.status !== 'valid') {
+    logger.warn('YouTube OAuth state consumption rejected', {
+      status: consumed.status,
+    });
     return {
       ok: false,
       httpStatus: 401,
@@ -996,8 +1096,27 @@ export async function handleYouTubeOAuthCallback(
       const storedRecord = await connectionStore.getYouTubeConnectionRecord(
         stateRecord.userId
       );
+      if (
+        !storedRecord ||
+        storedRecord.connectionStatus !== 'connected' ||
+        (!storedRecord.encryptedAccessToken && !storedRecord.encryptedRefreshToken)
+      ) {
+        logger.error('YouTube OAuth read-after-write verification failed', {
+          userId: stateRecord.userId,
+          foundRecord: Boolean(storedRecord),
+          storedStatus: storedRecord?.connectionStatus ?? null,
+        });
+        return {
+          ok: false,
+          httpStatus: 503,
+          errorCode: 'OAUTH_PERSISTENCE_FAILED',
+          userMessage:
+            'Google authorization succeeded, but the saved YouTube connection could not be verified in Firestore.',
+          frontendOrigin: returnOrigin,
+        };
+      }
       hasRefreshToken = Boolean(
-        storedRecord?.encryptedRefreshToken ?? encryptedRefreshToken
+        storedRecord.encryptedRefreshToken ?? encryptedRefreshToken
       );
     } catch (persistError) {
       logger.error('YouTube OAuth failed persisting connection record', {

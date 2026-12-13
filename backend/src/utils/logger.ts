@@ -20,6 +20,7 @@ const SENSITIVE_KEY_PATTERNS = [
   'api_key',
   'private_key',
   'client_email',
+  'service_account',
   'id_token',
   'idtoken',
 ];

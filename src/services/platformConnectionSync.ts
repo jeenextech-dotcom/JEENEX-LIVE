@@ -7,11 +7,13 @@ export interface OAuthReturnHint {
   handle?: string;
   pageCount?: number;
   message?: string;
+  errorCode?: string;
 }
 
 export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
   if (!search) return null;
   const params = new URLSearchParams(search);
+  const errorCode = params.get('oauth_error_code') || undefined;
 
   const ytStatus = params.get('youtube_oauth');
   if (ytStatus === 'connected' || ytStatus === 'error') {
@@ -20,6 +22,7 @@ export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
       status: ytStatus,
       handle: params.get('yt_handle') || undefined,
       message: params.get('oauth_error') || undefined,
+      ...(errorCode ? {errorCode} : {}),
     };
   }
 
@@ -32,6 +35,7 @@ export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
       handle: params.get('fb_page') || undefined,
       pageCount: Number.isFinite(rawCount) && rawCount > 0 ? rawCount : undefined,
       message: params.get('oauth_error') || undefined,
+      ...(errorCode ? {errorCode} : {}),
     };
   }
 
@@ -42,6 +46,7 @@ export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
       status: igStatus,
       handle: params.get('ig_handle') || undefined,
       message: params.get('oauth_error') || undefined,
+      ...(errorCode ? {errorCode} : {}),
     };
   }
 
@@ -54,6 +59,7 @@ export function reconcilePlatformAccountAfterSync(params: {
   backendConnections: BackendPlatformConnectionSummary[] | null;
   backendFetchError: string | null;
   recentOAuthReturn: OAuthReturnHint | null;
+  preservedOAuthError?: string | null;
 }): PlatformAccount {
   const {
     platformId,
@@ -61,12 +67,18 @@ export function reconcilePlatformAccountAfterSync(params: {
     backendConnections,
     backendFetchError,
     recentOAuthReturn,
+    preservedOAuthError = null,
   } = params;
 
   const matchingReturn =
     recentOAuthReturn && recentOAuthReturn.platform === platformId
       ? recentOAuthReturn
       : null;
+
+  const formatReturnError = (hint: OAuthReturnHint): string | undefined => {
+    if (!hint.message) return hint.errorCode;
+    return hint.errorCode ? `[${hint.errorCode}] ${hint.message}` : hint.message;
+  };
 
   const backendConn = backendConnections?.find((c) => c.platform === platformId);
   if (backendConn) {
@@ -75,14 +87,18 @@ export function reconcilePlatformAccountAfterSync(params: {
       backendConn.grantedScopes && backendConn.grantedScopes.length > 0
         ? backendConn.grantedScopes
         : backendConn.requiredScopes;
+    const formattedReturnError =
+      matchingReturn?.status === 'error' ? formatReturnError(matchingReturn) : undefined;
     const note =
-      !isConnected && matchingReturn?.status === 'error' && matchingReturn.message
-        ? matchingReturn.message
+      !isConnected && formattedReturnError
+        ? formattedReturnError
         : !isConnected &&
             matchingReturn?.status === 'connected' &&
             backendConn.connectionStatus === 'disconnected'
           ? `${backendConn.note} (OAuth completed, but the backend could not verify a persisted connection — ensure backend Firestore Admin credentials are configured.)`
-          : backendConn.note;
+          : !isConnected && preservedOAuthError
+            ? preservedOAuthError
+            : backendConn.note;
     return {
       ...fallbackAccount,
       accountId: backendConn.accountId,
@@ -116,26 +132,33 @@ export function reconcilePlatformAccountAfterSync(params: {
       };
     }
 
+    const formattedError =
+      formatReturnError(matchingReturn) ||
+      'OAuth authorization did not complete. Reconnect in Connected Platforms.';
     return {
       ...fallbackAccount,
       accountId: null,
       profilePictureUrl: null,
       status: 'disconnected',
       accountHandle: 'Not Connected',
-      note:
-        matchingReturn.message ||
-        'OAuth authorization did not complete. Reconnect in Connected Platforms.',
+      note: backendFetchError
+        ? `${formattedError} · Sync error: ${backendFetchError}`
+        : formattedError,
     };
   }
 
   if (!fallbackAccount.accountId) {
+    const diagnosticNote =
+      preservedOAuthError && backendFetchError
+        ? `${preservedOAuthError} · Sync error: ${backendFetchError}`
+        : backendFetchError || preservedOAuthError;
     return {
       ...fallbackAccount,
       accountId: null,
       profilePictureUrl: null,
       status: 'disconnected',
       accountHandle: 'Not Connected',
-      note: 'Connect via official OAuth in Connected Platforms.',
+      note: diagnosticNote || 'Connect via official OAuth in Connected Platforms.',
     };
   }
 

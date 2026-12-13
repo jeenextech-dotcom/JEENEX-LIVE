@@ -1457,27 +1457,45 @@ interface BackendApiErrorPayload {
   };
 }
 
-async function parseBackendErrorMessage(
+async function parseBackendErrorDetails(
   response: Response,
   fallback: string
-): Promise<string> {
+): Promise<{code?: string; message: string}> {
   try {
     const json = (await response.json()) as BackendApiErrorPayload;
     if (json?.error?.message) {
-      return json.error.message;
+      return {
+        ...(json.error.code ? {code: json.error.code} : {}),
+        message: json.error.message,
+      };
+    }
+    if (json?.error?.code) {
+      return {
+        code: json.error.code,
+        message: `${fallback} (HTTP ${response.status})`,
+      };
     }
   } catch {
     // Ignore non-JSON error responses
   }
-  return `${fallback} (HTTP ${response.status})`;
+  return {message: `${fallback} (HTTP ${response.status})`};
+}
+
+async function parseBackendErrorMessage(
+  response: Response,
+  fallback: string
+): Promise<string> {
+  const details = await parseBackendErrorDetails(response, fallback);
+  return details.code ? `[${details.code}] ${details.message}` : details.message;
 }
 
 export type FetchPlatformConnectionsResult =
   | {ok: true; connections: BackendPlatformConnectionSummary[]}
-  | {ok: false; reason: string; statusCode?: number};
+  | {ok: false; reason: string; statusCode?: number; errorCode?: string};
 
 export async function fetchPlatformConnectionsWithStatusFromBackend(
-  explicitIdToken?: string
+  explicitIdToken?: string,
+  options?: {forceRefresh?: boolean}
 ): Promise<FetchPlatformConnectionsResult> {
   const baseUrl = getBackendApiBaseUrl();
   if (!baseUrl) {
@@ -1487,7 +1505,9 @@ export async function fetchPlatformConnectionsWithStatusFromBackend(
     };
   }
 
-  const idToken = explicitIdToken ?? (await getCurrentFirebaseIdToken());
+  const idToken =
+    explicitIdToken ??
+    (await getCurrentFirebaseIdToken(Boolean(options?.forceRefresh)));
   if (!idToken) {
     return {
       ok: false,
@@ -1502,13 +1522,17 @@ export async function fetchPlatformConnectionsWithStatusFromBackend(
       },
     });
     if (!response.ok) {
+      const details = await parseBackendErrorDetails(
+        response,
+        'Unable to verify connected platforms'
+      );
       return {
         ok: false,
         statusCode: response.status,
-        reason: await parseBackendErrorMessage(
-          response,
-          'Unable to verify connected platforms'
-        ),
+        ...(details.code ? {errorCode: details.code} : {}),
+        reason: details.code
+          ? `[${details.code}] ${details.message}`
+          : details.message,
       };
     }
     const json = (await response.json()) as {

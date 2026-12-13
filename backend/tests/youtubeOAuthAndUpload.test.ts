@@ -1135,4 +1135,93 @@ describe('YouTube Complete OAuth, Offline Refresh Token, Resumable Upload & Sche
       assert.match(cbRes.userMessage, /Firestore/i);
     }
   });
+
+  it('8. Refuses silent in-memory fallback in NODE_ENV=production when Firestore Admin is unconfigured', async () => {
+    const {listUserPlatformConnections} = await import(
+      '../src/services/platforms/platformConnectionService.js'
+    );
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevProject = process.env.FIREBASE_PROJECT_ID;
+    const prevEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    const prevKey = process.env.FIREBASE_PRIVATE_KEY;
+    const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    try {
+      process.env.NODE_ENV = 'production';
+      delete process.env.FIREBASE_CLIENT_EMAIL;
+      delete process.env.FIREBASE_PRIVATE_KEY;
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      resetEnvCacheForTests();
+
+      await assert.rejects(
+        () => startYouTubeOAuthFlow({userId: 'yt-prod-user'}),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          (err as {code?: string}).code === 'FIRESTORE_NOT_CONFIGURED'
+      );
+
+      await assert.rejects(
+        () => listUserPlatformConnections('yt-prod-user'),
+        (err: unknown) =>
+          typeof err === 'object' &&
+          err !== null &&
+          (err as {code?: string}).code === 'FIRESTORE_NOT_CONFIGURED'
+      );
+
+      const cbResult = await handleYouTubeOAuthCallback(
+        {code: 'code_prod', state: 'state_prod'},
+        {fetchFn: mockFetch}
+      );
+      assert.equal(cbResult.ok, false);
+      if (!cbResult.ok) {
+        assert.equal(cbResult.errorCode, 'FIRESTORE_NOT_CONFIGURED');
+        assert.equal(cbResult.httpStatus, 503);
+      }
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevProject === undefined) delete process.env.FIREBASE_PROJECT_ID;
+      else process.env.FIREBASE_PROJECT_ID = prevProject;
+      if (prevEmail === undefined) delete process.env.FIREBASE_CLIENT_EMAIL;
+      else process.env.FIREBASE_CLIENT_EMAIL = prevEmail;
+      if (prevKey === undefined) delete process.env.FIREBASE_PRIVATE_KEY;
+      else process.env.FIREBASE_PRIVATE_KEY = prevKey;
+      if (prevSaJson === undefined) delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      else process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
+      resetEnvCacheForTests();
+    }
+  });
+
+  it('9. Fails OAUTH_PERSISTENCE_FAILED if read-after-write verification does not confirm connected tokens and includes profile/scopes in summary', async () => {
+    const {buildYouTubeConnectionSummary} = await import(
+      '../src/services/platforms/youtubeOAuthService.js'
+    );
+
+    const summary = buildYouTubeConnectionSummary({
+      accountId: OWN_CHANNEL_ID,
+      accountName: '@jeenexlive',
+      profilePictureUrl: 'https://yt3.ggpht.com/test-avatar.jpg',
+      connectionStatus: 'connected',
+      encryptedAccessToken: 'enc_access',
+      encryptedRefreshToken: 'enc_refresh',
+      grantedScopes: [...YOUTUBE_OAUTH_SCOPES],
+    });
+    assert.equal(summary.connectionStatus, 'connected');
+    assert.equal(summary.profilePictureUrl, 'https://yt3.ggpht.com/test-avatar.jpg');
+    assert.deepEqual(summary.grantedScopes, [...YOUTUBE_OAUTH_SCOPES]);
+
+    const staleReadStore = new InMemoryYouTubeConnectionStore();
+    staleReadStore.getYouTubeConnectionRecord = async () => null;
+
+    const flow = await startYouTubeOAuthFlow({userId: 'yt-user-verify'}, {stateStore});
+    const cbRes = await handleYouTubeOAuthCallback(
+      {code: 'google_code_stale_read', state: flow.state},
+      {stateStore, connectionStore: staleReadStore, fetchFn: mockFetch}
+    );
+    assert.equal(cbRes.ok, false);
+    if (!cbRes.ok) {
+      assert.equal(cbRes.errorCode, 'OAUTH_PERSISTENCE_FAILED');
+      assert.equal(cbRes.httpStatus, 503);
+    }
+  });
 });

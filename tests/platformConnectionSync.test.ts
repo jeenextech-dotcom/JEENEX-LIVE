@@ -211,3 +211,46 @@ test('DEFAULT_PLATFORMS defaults YouTube, Facebook, and Instagram to disconnecte
   assert.equal(DEFAULT_PLATFORMS.instagram.status, 'disconnected');
   assert.equal(DEFAULT_PLATFORMS.instagram.accountId, null);
 });
+
+test('parseOAuthReturnSearch extracts oauth_error_code and reconcilePlatformAccountAfterSync retains backend/OAuth diagnostics on Refresh Status', () => {
+  const errReturn = parseOAuthReturnSearch(
+    '?youtube_oauth=error&oauth_error_code=FIRESTORE_NOT_CONFIGURED&oauth_error=Firestore+credentials+missing'
+  );
+  assert.equal(errReturn?.errorCode, 'FIRESTORE_NOT_CONFIGURED');
+
+  // Refresh Status after backend /connections 503 should keep backendFetchError + preservedOAuthError
+  const onRefreshFailure = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: DISCONNECTED_YT,
+    backendConnections: null,
+    backendFetchError: '[FIRESTORE_NOT_CONFIGURED] Firebase Admin Firestore credentials missing.',
+    recentOAuthReturn: null,
+    preservedOAuthError: '[FIRESTORE_NOT_CONFIGURED] Firestore credentials missing',
+  });
+  assert.equal(onRefreshFailure.status, 'disconnected');
+  assert.ok(onRefreshFailure.note?.includes('[FIRESTORE_NOT_CONFIGURED]'));
+
+  // Refresh Status returning disconnected should preserve prior OAuth failure context instead of hiding it
+  const onRefreshStillDisconnected = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: DISCONNECTED_YT,
+    backendConnections: [
+      {
+        platform: 'youtube',
+        accountId: null,
+        accountName: null,
+        connectionStatus: 'disconnected',
+        apiConfigured: true,
+        requiredScopes: [],
+        note: 'YouTube Data API v3 is configured; authorize your YouTube channel via Google OAuth.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: null,
+    preservedOAuthError: '[YOUTUBE_NO_CHANNEL_FOUND] No YouTube channel found on this Google account.',
+  });
+  assert.equal(onRefreshStillDisconnected.status, 'disconnected');
+  assert.ok(
+    onRefreshStillDisconnected.note?.includes('[YOUTUBE_NO_CHANNEL_FOUND]')
+  );
+});

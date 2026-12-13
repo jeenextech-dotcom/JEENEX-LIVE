@@ -23,6 +23,7 @@ import {ShortsUploadScreen} from './screens/ShortsUploadScreen';
 import {SplashScreen} from './screens/SplashScreen';
 import {VideoUploadScreen} from './screens/VideoUploadScreen';
 import {
+  getFirebaseAuth,
   initializeFirebaseServices,
   isFirebaseConfigured,
   testFirestoreConnection,
@@ -215,6 +216,7 @@ export default function App() {
       ? parseOAuthReturnSearch(window.location.search)
       : null;
   const recentOAuthReturnRef = useRef<OAuthReturnHint | null>(initialOAuthReturn);
+  const lastOAuthErrorByPlatformRef = useRef<Partial<Record<PlatformId, string>>>({});
   const [pendingOAuthReturn, setPendingOAuthReturn] =
     useState<OAuthReturnHint | null>(initialOAuthReturn);
 
@@ -235,8 +237,16 @@ export default function App() {
     if (typeof window !== 'undefined' && window.location.search) {
       window.history.replaceState({}, '', window.location.pathname);
     }
+    const formatOAuthReturnError = (fallback: string): string => {
+      const msg = pendingOAuthReturn.message || fallback;
+      return pendingOAuthReturn.errorCode
+        ? `[${pendingOAuthReturn.errorCode}] ${msg}`
+        : msg;
+    };
+
     if (pendingOAuthReturn.platform === 'youtube') {
       if (pendingOAuthReturn.status === 'connected') {
+        delete lastOAuthErrorByPlatformRef.current.youtube;
         const handleLabel = pendingOAuthReturn.handle || '@youtube';
         setPersisted((prev) => ({
           ...prev,
@@ -252,9 +262,10 @@ export default function App() {
         }));
         setToastMessage(`YouTube channel connected (${handleLabel})`);
       } else {
-        const errorMsg =
-          pendingOAuthReturn.message ||
-          'YouTube authorization did not complete.';
+        const errorMsg = formatOAuthReturnError(
+          'YouTube authorization did not complete.'
+        );
+        lastOAuthErrorByPlatformRef.current.youtube = errorMsg;
         setPersisted((prev) => ({
           ...prev,
           platforms: {
@@ -273,6 +284,7 @@ export default function App() {
       }
     } else if (pendingOAuthReturn.platform === 'facebook') {
       if (pendingOAuthReturn.status === 'connected') {
+        delete lastOAuthErrorByPlatformRef.current.facebook;
         const pageLabel = pendingOAuthReturn.handle || 'Facebook Page';
         const count = pendingOAuthReturn.pageCount ?? 1;
         setPersisted((prev) => ({
@@ -293,9 +305,10 @@ export default function App() {
             : `Facebook Page connected (${pageLabel})`
         );
       } else {
-        const errorMsg =
-          pendingOAuthReturn.message ||
-          'Facebook Page authorization did not complete.';
+        const errorMsg = formatOAuthReturnError(
+          'Facebook Page authorization did not complete.'
+        );
+        lastOAuthErrorByPlatformRef.current.facebook = errorMsg;
         setPersisted((prev) => ({
           ...prev,
           platforms: {
@@ -313,6 +326,7 @@ export default function App() {
         setToastMessage(errorMsg);
       }
     } else if (pendingOAuthReturn.status === 'connected') {
+      delete lastOAuthErrorByPlatformRef.current.instagram;
       const handleLabel = pendingOAuthReturn.handle || '@instagram';
       setPersisted((prev) => ({
         ...prev,
@@ -328,9 +342,10 @@ export default function App() {
       }));
       setToastMessage(`Instagram connected (${handleLabel})`);
     } else {
-      const errorMsg =
-        pendingOAuthReturn.message ||
-        'Instagram authorization did not complete.';
+      const errorMsg = formatOAuthReturnError(
+        'Instagram authorization did not complete.'
+      );
+      lastOAuthErrorByPlatformRef.current.instagram = errorMsg;
       setPersisted((prev) => ({
         ...prev,
         platforms: {
@@ -396,28 +411,36 @@ export default function App() {
         );
 
         const fetchConnectionsWithRetry = async () => {
-          const freshIdToken = await firebaseUser.getIdToken();
+          const initialIdToken = await firebaseUser.getIdToken(
+            Boolean(recentOAuthReturnRef.current)
+          );
           const first =
-            await fetchPlatformConnectionsWithStatusFromBackend(freshIdToken);
+            await fetchPlatformConnectionsWithStatusFromBackend(initialIdToken);
           if (first.ok) {
             return first;
           }
           const shouldRetry =
             recentOAuthReturnRef.current?.status === 'connected' ||
+            first.statusCode === 401 ||
             !first.statusCode ||
             first.statusCode >= 500;
           if (!shouldRetry) {
             return first;
           }
+          let latestResult: Awaited<
+            ReturnType<typeof fetchPlatformConnectionsWithStatusFromBackend>
+          > = first;
           for (const delayMs of [1500, 3500]) {
             await new Promise((resolve) => window.setTimeout(resolve, delayMs));
+            const refreshedIdToken = await firebaseUser.getIdToken(true);
             const attempt =
-              await fetchPlatformConnectionsWithStatusFromBackend(freshIdToken);
+              await fetchPlatformConnectionsWithStatusFromBackend(refreshedIdToken);
+            latestResult = attempt;
             if (attempt.ok) {
               return attempt;
             }
           }
-          return first;
+          return latestResult;
         };
 
         const [cloudJobs, connectionResult, cloudLiveHistory] = await Promise.all([
@@ -449,6 +472,7 @@ export default function App() {
           backendConnections,
           backendFetchError,
           recentOAuthReturn: oauthReturnHint,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.youtube ?? null,
         });
         const nextFacebookAccount = reconcilePlatformAccountAfterSync({
           platformId: 'facebook',
@@ -456,6 +480,7 @@ export default function App() {
           backendConnections,
           backendFetchError,
           recentOAuthReturn: oauthReturnHint,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.facebook ?? null,
         });
         const nextInstagramAccount = reconcilePlatformAccountAfterSync({
           platformId: 'instagram',
@@ -463,7 +488,18 @@ export default function App() {
           backendConnections,
           backendFetchError,
           recentOAuthReturn: oauthReturnHint,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.instagram ?? null,
         });
+
+        if (nextYouTubeAccount.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.youtube;
+        }
+        if (nextFacebookAccount.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.facebook;
+        }
+        if (nextInstagramAccount.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.instagram;
+        }
 
         setPersisted({
           ...existingOrDefault,
@@ -503,7 +539,19 @@ export default function App() {
               (c) => c.platform === oauthReturnHint.platform
             );
             if (syncedConn && syncedConn.connectionStatus !== 'connected') {
-              setToastMessage(syncedConn.note);
+              const mismatchNote =
+                nextYouTubeAccount.id === oauthReturnHint.platform
+                  ? nextYouTubeAccount.note
+                  : nextFacebookAccount.id === oauthReturnHint.platform
+                    ? nextFacebookAccount.note
+                    : nextInstagramAccount.note;
+              if (mismatchNote) {
+                lastOAuthErrorByPlatformRef.current[oauthReturnHint.platform] =
+                  mismatchNote;
+              }
+              setToastMessage(mismatchNote || syncedConn.note);
+            } else {
+              recentOAuthReturnRef.current = null;
             }
           }
         }
@@ -614,6 +662,7 @@ export default function App() {
   };
 
   const handleStartInstagramOAuth = useCallback(async (): Promise<string | null> => {
+    delete lastOAuthErrorByPlatformRef.current.instagram;
     try {
       const {authorizeUrl} = await startInstagramOAuthFromBackend();
       window.location.assign(authorizeUrl);
@@ -626,6 +675,7 @@ export default function App() {
   }, []);
 
   const handleStartYouTubeOAuth = useCallback(async (): Promise<string | null> => {
+    delete lastOAuthErrorByPlatformRef.current.youtube;
     try {
       const {authorizeUrl} = await startYouTubeOAuthFromBackend();
       window.location.assign(authorizeUrl);
@@ -639,6 +689,7 @@ export default function App() {
 
   const handleStartFacebookOAuth = useCallback(
     async (scopeMode?: FacebookOAuthScopeMode): Promise<string | null> => {
+      delete lastOAuthErrorByPlatformRef.current.facebook;
       try {
         const {authorizeUrl} = await startFacebookOAuthFromBackend(scopeMode);
         window.location.assign(authorizeUrl);
@@ -658,13 +709,17 @@ export default function App() {
       setToastMessage('Backend API URL is not configured.');
       return;
     }
-    if (persisted.user.authProvider !== 'google') {
+    const hasFirebaseSession = Boolean(getFirebaseAuth()?.currentUser);
+    if (persisted.user.authProvider !== 'google' && !hasFirebaseSession) {
       setToastMessage('Sign in with Google first to sync connected platforms.');
       return;
     }
     setIsRefreshingConnections(true);
     try {
-      const connectionResult = await fetchPlatformConnectionsWithStatusFromBackend();
+      const connectionResult = await fetchPlatformConnectionsWithStatusFromBackend(
+        undefined,
+        {forceRefresh: true}
+      );
       const backendConnections = connectionResult.ok
         ? connectionResult.connections
         : null;
@@ -676,22 +731,35 @@ export default function App() {
           fallbackAccount: prev.platforms.youtube,
           backendConnections,
           backendFetchError,
-          recentOAuthReturn: null,
+          recentOAuthReturn: recentOAuthReturnRef.current,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.youtube ?? null,
         });
         const nextFacebook = reconcilePlatformAccountAfterSync({
           platformId: 'facebook',
           fallbackAccount: prev.platforms.facebook,
           backendConnections,
           backendFetchError,
-          recentOAuthReturn: null,
+          recentOAuthReturn: recentOAuthReturnRef.current,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.facebook ?? null,
         });
         const nextInstagram = reconcilePlatformAccountAfterSync({
           platformId: 'instagram',
           fallbackAccount: prev.platforms.instagram,
           backendConnections,
           backendFetchError,
-          recentOAuthReturn: null,
+          recentOAuthReturn: recentOAuthReturnRef.current,
+          preservedOAuthError: lastOAuthErrorByPlatformRef.current.instagram ?? null,
         });
+
+        if (nextYouTube.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.youtube;
+        }
+        if (nextFacebook.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.facebook;
+        }
+        if (nextInstagram.status === 'connected') {
+          delete lastOAuthErrorByPlatformRef.current.instagram;
+        }
 
         setConnectModalPlatform((curr) => {
           if (!curr) return curr;
@@ -714,6 +782,7 @@ export default function App() {
       if (!connectionResult.ok) {
         setToastMessage(`Connection refresh failed: ${connectionResult.reason}`);
       } else {
+        recentOAuthReturnRef.current = null;
         const fbConnected = connectionResult.connections.some(
           (c) => c.platform === 'facebook' && c.connectionStatus === 'connected'
         );
