@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  getFacebookPermissionSummary,
   parseOAuthReturnSearch,
   reconcilePlatformAccountAfterSync,
 } from '../src/services/platformConnectionSync.ts';
@@ -253,4 +254,72 @@ test('parseOAuthReturnSearch extracts oauth_error_code and reconcilePlatformAcco
   assert.ok(
     onRefreshStillDisconnected.note?.includes('[YOUTUBE_NO_CHANNEL_FOUND]')
   );
+});
+
+test('reconcilePlatformAccountAfterSync never falls back to requiredScopes for connected Facebook pages and getFacebookPermissionSummary reports least-privilege capabilities honestly', () => {
+  const unverifiedConn = reconcilePlatformAccountAfterSync({
+    platformId: 'facebook',
+    fallbackAccount: {
+      ...DISCONNECTED_YT,
+      id: 'facebook',
+      name: 'Facebook',
+    },
+    backendConnections: [
+      {
+        platform: 'facebook',
+        accountId: 'page_101',
+        accountName: 'JEENEX Discovery',
+        connectionStatus: 'connected',
+        apiConfigured: true,
+        requiredScopes: [
+          'pages_show_list',
+          'pages_read_engagement',
+          'pages_manage_posts',
+          'publish_video',
+        ],
+        grantedScopes: [],
+        note: 'Facebook Page connected, but Meta did not confirm permissions.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: null,
+  });
+
+  assert.equal(unverifiedConn.status, 'connected');
+  assert.deepEqual(unverifiedConn.scopes, []);
+
+  const unverifiedSummary = getFacebookPermissionSummary(unverifiedConn);
+  assert.equal(unverifiedSummary.canPublishVideos, false);
+  assert.equal(unverifiedSummary.canStreamLive, false);
+  assert.equal(unverifiedSummary.capabilityLabel, 'Permissions Unverified');
+
+  const discoverySummary = getFacebookPermissionSummary({
+    status: 'connected',
+    scopes: ['pages_show_list'],
+  });
+  assert.equal(discoverySummary.canDiscoverPages, true);
+  assert.equal(discoverySummary.canPublishVideos, false);
+  assert.equal(discoverySummary.canStreamLive, false);
+  assert.match(discoverySummary.warningMessage ?? '', /pages_manage_posts/);
+
+  const publishingSummary = getFacebookPermissionSummary({
+    status: 'connected',
+    scopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+  });
+  assert.equal(publishingSummary.canPublishVideos, true);
+  assert.equal(publishingSummary.canStreamLive, false);
+  assert.match(publishingSummary.warningMessage ?? '', /publish_video/);
+
+  const fullSummary = getFacebookPermissionSummary({
+    status: 'connected',
+    scopes: [
+      'pages_show_list',
+      'pages_read_engagement',
+      'pages_manage_posts',
+      'publish_video',
+    ],
+  });
+  assert.equal(fullSummary.canPublishVideos, true);
+  assert.equal(fullSummary.canStreamLive, true);
+  assert.equal(fullSummary.warningMessage, null);
 });

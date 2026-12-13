@@ -52,7 +52,7 @@ const oauthStartBodySchema = z
 const facebookOAuthStartBodySchema = z
   .object({
     origin: z.string().trim().url().optional(),
-    scopeMode: z.enum(['full', 'publishing', 'discovery']).optional(),
+    scopeMode: z.enum(['config', 'full', 'publishing', 'discovery']).optional(),
   })
   .optional();
 
@@ -380,6 +380,7 @@ export function createPlatformsRouter(
           expiresAt: started.expiresAt,
           scopes: started.scopes,
           usingConfigId: started.usingConfigId,
+          effectiveMode: started.effectiveMode,
         });
       } catch (error) {
         next(error);

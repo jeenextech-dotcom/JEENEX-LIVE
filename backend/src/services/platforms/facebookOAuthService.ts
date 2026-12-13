@@ -34,16 +34,26 @@ export const FACEBOOK_OAUTH_SCOPES = [
   'publish_video',
 ] as const;
 
-export type FacebookOAuthScopeMode = 'full' | 'publishing' | 'discovery';
+export type FacebookOAuthScopeMode =
+  | 'config'
+  | 'full'
+  | 'publishing'
+  | 'discovery';
 
 export function resolveRequestedFacebookScopes(
   scopeMode?: FacebookOAuthScopeMode
 ): string[] {
+  if (scopeMode === 'config') {
+    return [];
+  }
   if (scopeMode === 'discovery') {
     return [...FACEBOOK_DISCOVERY_SCOPES];
   }
   if (scopeMode === 'publishing') {
     return [...FACEBOOK_PUBLISHING_SCOPES];
+  }
+  if (scopeMode === 'full') {
+    return [...FACEBOOK_OAUTH_SCOPES];
   }
   const envScopes = getEnv().FACEBOOK_OAUTH_SCOPES;
   if (envScopes && envScopes.length > 0) {
@@ -116,10 +126,32 @@ export function verifySignedFacebookStateFormat(rawState: string): {
   return {valid: true, stateId, expiresAtMs};
 }
 
+export interface FacebookLoginConfigState {
+  rawConfigId: string | null;
+  usableConfigId: string | null;
+  conflictWithMetaLoginConfigId: boolean;
+}
+
+export function getFacebookLoginConfigState(): FacebookLoginConfigState {
+  const env = getEnv();
+  const rawConfigId = env.FACEBOOK_LOGIN_CONFIG_ID?.trim() || null;
+  const metaLoginConfigId = env.META_LOGIN_CONFIG_ID?.trim() || null;
+  const conflictWithMetaLoginConfigId = Boolean(
+    rawConfigId && metaLoginConfigId && rawConfigId === metaLoginConfigId
+  );
+  return {
+    rawConfigId,
+    usableConfigId: conflictWithMetaLoginConfigId ? null : rawConfigId,
+    conflictWithMetaLoginConfigId,
+  };
+}
+
 export function getFacebookOAuthCredentials(): {
   appId: string;
   appSecret: string;
   configId: string | null;
+  rawConfigId: string | null;
+  configIdConflict: boolean;
 } | null {
   const env = getEnv();
   const appId = env.META_APP_ID?.trim();
@@ -127,10 +159,13 @@ export function getFacebookOAuthCredentials(): {
   if (!appId || !appSecret) {
     return null;
   }
+  const configState = getFacebookLoginConfigState();
   return {
     appId,
     appSecret,
-    configId: env.FACEBOOK_LOGIN_CONFIG_ID?.trim() || null,
+    configId: configState.usableConfigId,
+    rawConfigId: configState.rawConfigId,
+    configIdConflict: configState.conflictWithMetaLoginConfigId,
   };
 }
 
@@ -300,23 +335,19 @@ export function buildFacebookConnectionSummary(
           (s): s is string => typeof s === 'string' && s.trim().length > 0
         )
       : [];
-  const missingPublishPosts =
-    isConnected &&
-    grantedScopes.length > 0 &&
-    !grantedScopes.includes('pages_manage_posts');
-  const missingLiveScope =
-    isConnected &&
-    grantedScopes.length > 0 &&
-    !grantedScopes.includes('publish_video');
+  const hasPublishPosts = isConnected && grantedScopes.includes('pages_manage_posts');
+  const hasLiveScope = isConnected && grantedScopes.includes('publish_video');
 
   let note: string;
   if (isConnected) {
-    if (missingPublishPosts) {
-      note = `Facebook Page connected (${accountName ?? 'Page'}) for discovery only — grant pages_manage_posts or enable FACEBOOK_LOGIN_CONFIG_ID to publish videos.`;
-    } else if (missingLiveScope) {
-      note = `Facebook Page connected (${accountName ?? 'Page'}) for Video & Reels. Facebook Live requires publish_video.`;
+    if (grantedScopes.length === 0) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}), but Meta did not confirm any granted permissions (/me/permissions). Reconnect and approve Page permissions before publishing or going live.`;
+    } else if (!hasPublishPosts) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}) for discovery only (${grantedScopes.join(', ')}) — missing pages_manage_posts. Video & Reels publishing requires Meta App approval or FACEBOOK_LOGIN_CONFIG_ID.`;
+    } else if (!hasLiveScope) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}) for Video & Reels. Facebook Live requires publish_video approval in Meta App Dashboard.`;
     } else {
-      note = `Facebook Page connected (${accountName ?? 'Page'}).`;
+      note = `Facebook Page connected (${accountName ?? 'Page'}) with Video, Reels & Live permissions.`;
     }
   } else if (isExpired) {
     note =
@@ -347,7 +378,7 @@ export function buildFacebookConnectionSummary(
           : 'integration_pending',
     apiConfigured: configured,
     requiredScopes: resolveRequestedFacebookScopes(),
-    ...(grantedScopes.length > 0 ? {grantedScopes} : {}),
+    ...(isConnected ? {grantedScopes} : {}),
     note,
   };
 }
@@ -718,6 +749,7 @@ export interface StartFacebookOAuthResult {
   scopes: string[];
   state: string;
   usingConfigId: boolean;
+  effectiveMode: FacebookOAuthScopeMode;
 }
 
 export async function startFacebookOAuthFlow(
@@ -731,6 +763,31 @@ export async function startFacebookOAuthFlow(
       {
         statusCode: 503,
         code: 'FACEBOOK_OAUTH_NOT_CONFIGURED',
+        expose: true,
+      }
+    );
+  }
+
+  const wantsBusinessConfig =
+    input.scopeMode === 'config' || (!input.scopeMode && Boolean(creds.rawConfigId));
+
+  if (wantsBusinessConfig && creds.configIdConflict) {
+    throw new AppError(
+      'FACEBOOK_LOGIN_CONFIG_ID is set to the same ID as META_LOGIN_CONFIG_ID (Instagram Unified Login). Create a separate Facebook Login for Business Configuration ID for Facebook Pages in Meta App Dashboard — never reuse the Instagram Configuration ID.',
+      {
+        statusCode: 400,
+        code: 'FACEBOOK_CONFIG_ID_CONFLICT',
+        expose: true,
+      }
+    );
+  }
+
+  if (input.scopeMode === 'config' && !creds.configId) {
+    throw new AppError(
+      'FACEBOOK_LOGIN_CONFIG_ID is not configured on the backend. Create a Facebook Login for Business configuration for Facebook Pages in Meta App Dashboard or connect using Page Discovery / Video & Reels scopes.',
+      {
+        statusCode: 503,
+        code: 'FACEBOOK_LOGIN_CONFIG_NOT_CONFIGURED',
         expose: true,
       }
     );
@@ -769,14 +826,22 @@ export async function startFacebookOAuthFlow(
     createdAt: new Date(nowMs).toISOString(),
   });
 
-  const requestedScopes = resolveRequestedFacebookScopes(input.scopeMode);
+  const useConfigId =
+    Boolean(creds.configId) &&
+    (input.scopeMode === 'config' || !input.scopeMode);
+  const effectiveMode: FacebookOAuthScopeMode = useConfigId
+    ? 'config'
+    : input.scopeMode ?? 'full';
+  const requestedScopes = useConfigId
+    ? []
+    : resolveRequestedFacebookScopes(input.scopeMode);
+
   const authorizeUrl = new URL(META_DIALOG_OAUTH_URL);
   authorizeUrl.searchParams.set('client_id', creds.appId);
   authorizeUrl.searchParams.set('redirect_uri', redirectUri);
   authorizeUrl.searchParams.set('response_type', 'code');
   authorizeUrl.searchParams.set('state', state);
 
-  const useConfigId = Boolean(creds.configId && !input.scopeMode);
   if (useConfigId && creds.configId) {
     authorizeUrl.searchParams.set('config_id', creds.configId);
   } else {
@@ -791,6 +856,7 @@ export async function startFacebookOAuthFlow(
     scopes: requestedScopes,
     state,
     usingConfigId: useConfigId,
+    effectiveMode,
   };
 }
 
@@ -873,7 +939,7 @@ async function fetchFacebookPermissions(
   fetchFn: typeof fetch,
   accessToken: string,
   timeoutMs: number
-): Promise<{granted: string[]; declined: string[]}> {
+): Promise<{ok: boolean; granted: string[]; declined: string[]}> {
   try {
     const res = await fetchFn(`${META_GRAPH_BASE_URL}/me/permissions`, {
       method: 'GET',
@@ -883,11 +949,11 @@ async function fetchFacebookPermissions(
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!res.ok) {
-      return {granted: [], declined: []};
+      return {ok: false, granted: [], declined: []};
     }
     const json = (await res.json().catch(() => null)) as MetaPermissionsResponse | null;
     if (!Array.isArray(json?.data)) {
-      return {granted: [], declined: []};
+      return {ok: false, granted: [], declined: []};
     }
     const granted: string[] = [];
     const declined: string[] = [];
@@ -898,11 +964,12 @@ async function fetchFacebookPermissions(
       else if (item.status === 'declined') declined.push(perm);
     }
     return {
+      ok: true,
       granted: Array.from(new Set(granted)),
       declined: Array.from(new Set(declined)),
     };
   } catch {
-    return {granted: [], declined: []};
+    return {ok: false, granted: [], declined: []};
   }
 }
 
@@ -985,18 +1052,29 @@ export async function handleFacebookOAuthCallback(
     const combinedDesc = `${input.errorDescription ?? ''} ${input.errorReason ?? ''} ${input.error}`.toLowerCase();
     const isInvalidScope =
       combinedDesc.includes('invalid scope') || combinedDesc.includes('invalid_scope');
+    const isDomainBlocked =
+      combinedDesc.includes('domain not included') ||
+      combinedDesc.includes("can't load url") ||
+      combinedDesc.includes('app domains') ||
+      combinedDesc.includes('redirect_uri');
     const errorCode = isInvalidScope
       ? 'FACEBOOK_INVALID_SCOPES'
-      : rawErrCode === 'access_denied'
-        ? 'OAUTH_ACCESS_DENIED'
-        : 'OAUTH_AUTHORIZATION_ERROR';
+      : isDomainBlocked
+        ? 'FACEBOOK_APP_DOMAIN_OR_REDIRECT_ERROR'
+        : rawErrCode === 'access_denied'
+          ? 'OAUTH_ACCESS_DENIED'
+          : 'OAUTH_AUTHORIZATION_ERROR';
     const userMessage = isInvalidScope
       ? `Meta rejected requested Facebook scopes (${sanitizeMetaErrorReason(
           input.errorDescription ?? input.errorReason ?? input.error
-        )}). Try connecting with Video & Reels or Page Discovery scopes, or set FACEBOOK_LOGIN_CONFIG_ID and enable Manage Everything on Your Page / Live Video API in Meta App Dashboard.`
-      : sanitizeMetaErrorReason(
-          input.errorDescription ?? input.errorReason ?? input.error
-        );
+        )}). Try Page Discovery Only (pages_show_list) to verify Page access, or configure a dedicated Facebook Login for Business Configuration ID (FACEBOOK_LOGIN_CONFIG_ID) after enabling Manage everything on your Page in Meta App Dashboard.`
+      : isDomainBlocked
+        ? `Meta rejected the OAuth domain or redirect URL (${sanitizeMetaErrorReason(
+            input.errorDescription ?? input.errorReason ?? input.error
+          )}). Add jeenex-live-docker.onrender.com and jeenex-live.onrender.com to Meta App Settings -> Basic -> App Domains.`
+        : sanitizeMetaErrorReason(
+            input.errorDescription ?? input.errorReason ?? input.error
+          );
     logger.warn('Facebook OAuth callback returned provider error', {
       errorCode,
       reason: input.errorReason?.trim() || rawErrCode,
@@ -1158,6 +1236,11 @@ export async function handleFacebookOAuthCallback(
     );
 
     const perms = await fetchFacebookPermissions(fetchFn, userAccessToken, timeoutMs);
+    if (!perms.ok) {
+      logger.warn('Facebook /me/permissions lookup did not succeed; treating granted scopes as unconfirmed', {
+        userId: stateRecord.userId,
+      });
+    }
     const declinedPageDiscovery = perms.declined.includes('pages_show_list');
     const declinedAllPublishing =
       !perms.granted.includes('pages_show_list') &&
@@ -1177,23 +1260,32 @@ export async function handleFacebookOAuthCallback(
       };
     }
 
-    const accountsUrl = new URL(`${META_GRAPH_BASE_URL}/me/accounts`);
-    accountsUrl.searchParams.set(
-      'fields',
+    const fetchManagedPages = async (fields: string) => {
+      const url = new URL(`${META_GRAPH_BASE_URL}/me/accounts`);
+      url.searchParams.set('fields', fields);
+      const res = await fetchFn(url.toString(), {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${userAccessToken}`,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const json = (await res.json().catch(() => null)) as MetaAccountsResponse | null;
+      return {res, json};
+    };
+
+    let {res: accountsRes, json: accountsJson} = await fetchManagedPages(
       'id,name,access_token,picture{url},link,tasks'
     );
-
-    const accountsRes = await fetchFn(accountsUrl.toString(), {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${userAccessToken}`,
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    const accountsJson = (await accountsRes
-      .json()
-      .catch(() => null)) as MetaAccountsResponse | null;
+    if (!accountsRes.ok && accountsRes.status === 400) {
+      logger.warn('Extended /me/accounts fields failed; retrying with minimal discovery fields', {
+        userId: stateRecord.userId,
+        metaErrorCode: accountsJson?.error?.code ?? null,
+      });
+      ({res: accountsRes, json: accountsJson} = await fetchManagedPages(
+        'id,name,access_token'
+      ));
+    }
 
     if (!accountsRes.ok) {
       logger.warn('Facebook Page discovery failed', {
@@ -1240,7 +1332,9 @@ export async function handleFacebookOAuthCallback(
         httpStatus: 400,
         errorCode: 'FACEBOOK_NO_PAGES_FOUND',
         userMessage:
-          'No Facebook Page with publishing access was found on this account. Create or select a Facebook Page and grant access in Meta Login, then try again.',
+          rawPages.length > 0
+            ? 'Facebook Pages were listed, but Meta did not return a Page access token. Re-open Meta Login, opt into your managed Facebook Page, and ensure your Facebook account has Page task access.'
+            : 'No Facebook Page with access was found on this account. Create or select a Facebook Page and grant access in Meta Login, then try again.',
         frontendOrigin: returnOrigin,
       };
     }
@@ -1263,8 +1357,8 @@ export async function handleFacebookOAuthCallback(
       aad: `${stateRecord.userId}:facebook:user`,
     });
 
-    const grantedScopes =
-      perms.granted.length > 0 ? perms.granted : resolveRequestedFacebookScopes();
+    // Strictly record only permissions confirmed by Meta /me/permissions; never assume unverified scopes.
+    const grantedScopes = perms.granted;
 
     try {
       await connectionStore.upsertFacebookConnection({

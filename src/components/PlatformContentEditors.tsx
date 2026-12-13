@@ -1,5 +1,6 @@
 import {useState} from 'react';
-import {CalendarClock, ChevronDown, ChevronUp, Copy} from 'lucide-react';
+import {AlertCircle, CalendarClock, ChevronDown, ChevronUp, Copy} from 'lucide-react';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import type {PlatformAccount, PlatformId} from '../types/app';
 import type {
   FacebookContentPayload,
@@ -420,6 +421,21 @@ export function PlatformContentEditors({
 
         {openSection.facebook && (
           <div className="space-y-3.5 border-t border-slate-100 px-5 py-4">
+            {(() => {
+              const fbPerms = getFacebookPermissionSummary(platforms.facebook);
+              if (fbPerms.isConnected && !fbPerms.canPublishVideos && fbPerms.warningMessage) {
+                return (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-950"
+                  >
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                    <span>{fbPerms.warningMessage}</span>
+                  </div>
+                );
+              }
+              return null;
+            })()}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-bold text-slate-700">

@@ -108,10 +108,7 @@ export async function checkFacebookLiveEligibility(
     };
   }
 
-  if (
-    tokenRes.grantedScopes.length > 0 &&
-    !tokenRes.grantedScopes.includes('publish_video')
-  ) {
+  if (!tokenRes.grantedScopes.includes('publish_video')) {
     return {
       connected: true,
       eligible: false,
@@ -119,7 +116,9 @@ export async function checkFacebookLiveEligibility(
       pageName: tokenRes.pageName,
       errorCode: 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR',
       message:
-        'Connected Facebook Page does not have publish_video permission granted yet. Enable Live Video API / publish_video in Meta App Dashboard and reconnect Facebook to stream live.',
+        tokenRes.grantedScopes.length === 0
+          ? 'Meta has not confirmed publish_video permission for this Facebook Page. Reconnect Facebook with Full/Live permissions after enabling Live Video API in Meta App Dashboard.'
+          : 'Connected Facebook Page does not have publish_video permission granted yet. Enable Live Video API / publish_video in Meta App Dashboard and reconnect Facebook to stream live.',
     };
   }
 
@@ -199,10 +198,7 @@ export async function createFacebookLiveBroadcast(
     };
   }
 
-  if (
-    tokenRes.grantedScopes.length > 0 &&
-    !tokenRes.grantedScopes.includes('publish_video')
-  ) {
+  if (!tokenRes.grantedScopes.includes('publish_video')) {
     return {
       ok: false,
       errorCode: 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR',

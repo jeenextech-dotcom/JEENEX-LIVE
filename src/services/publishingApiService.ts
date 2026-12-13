@@ -1788,7 +1788,65 @@ export async function disconnectYouTubeFromBackend(): Promise<{
   };
 }
 
-export type FacebookOAuthScopeMode = 'full' | 'publishing' | 'discovery';
+export type FacebookOAuthScopeMode =
+  | 'config'
+  | 'full'
+  | 'publishing'
+  | 'discovery';
+
+export interface BackendStatusCapabilities {
+  facebookOAuthEnabled: boolean;
+  facebookRedirectUri: string | null;
+  facebookLoginConfigIdEnabled: boolean;
+  facebookConfigIdConflict: boolean;
+  facebookCustomScopesConfigured: boolean;
+  facebookAuthMode: 'business_config' | 'custom_scopes' | 'scope_fallback';
+  effectiveFacebookScopes: string[];
+}
+
+export async function fetchBackendStatusCapabilities(): Promise<BackendStatusCapabilities | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(`${baseUrl}/api/v1/status`);
+    if (!response.ok) {
+      return null;
+    }
+    const json = (await response.json()) as {
+      success?: boolean;
+      data?: {
+        capabilities?: Partial<BackendStatusCapabilities>;
+      };
+    };
+    const caps = json?.data?.capabilities;
+    if (!json.success || !caps) {
+      return null;
+    }
+    return {
+      facebookOAuthEnabled: Boolean(caps.facebookOAuthEnabled),
+      facebookRedirectUri:
+        typeof caps.facebookRedirectUri === 'string'
+          ? caps.facebookRedirectUri
+          : null,
+      facebookLoginConfigIdEnabled: Boolean(caps.facebookLoginConfigIdEnabled),
+      facebookConfigIdConflict: Boolean(caps.facebookConfigIdConflict),
+      facebookCustomScopesConfigured: Boolean(caps.facebookCustomScopesConfigured),
+      facebookAuthMode:
+        caps.facebookAuthMode === 'business_config' ||
+        caps.facebookAuthMode === 'custom_scopes'
+          ? caps.facebookAuthMode
+          : 'scope_fallback',
+      effectiveFacebookScopes: Array.isArray(caps.effectiveFacebookScopes)
+        ? caps.effectiveFacebookScopes
+        : [],
+    };
+  } catch {
+    return null;
+  }
+}
 
 export async function startFacebookOAuthFromBackend(
   scopeMode?: FacebookOAuthScopeMode
@@ -1797,6 +1855,8 @@ export async function startFacebookOAuthFromBackend(
   redirectUri: string;
   expiresAt: string;
   scopes: string[];
+  usingConfigId: boolean;
+  effectiveMode: FacebookOAuthScopeMode;
 }> {
   const baseUrl = getBackendApiBaseUrl();
   if (!baseUrl) {
@@ -1840,6 +1900,8 @@ export async function startFacebookOAuthFromBackend(
       redirectUri?: string;
       expiresAt?: string;
       scopes?: string[];
+      usingConfigId?: boolean;
+      effectiveMode?: FacebookOAuthScopeMode;
     };
   };
 
@@ -1852,6 +1914,8 @@ export async function startFacebookOAuthFromBackend(
     redirectUri: json.data.redirectUri ?? '',
     expiresAt: json.data.expiresAt ?? '',
     scopes: Array.isArray(json.data.scopes) ? json.data.scopes : [],
+    usingConfigId: Boolean(json.data.usingConfigId),
+    effectiveMode: json.data.effectiveMode ?? (scopeMode ?? 'full'),
   };
 }
 

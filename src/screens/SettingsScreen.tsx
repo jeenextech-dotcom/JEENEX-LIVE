@@ -217,12 +217,16 @@ export function SettingsScreen({
             {PLATFORM_IDS.map((id) => {
               const p = platforms[id];
               const isConnected = p.status === 'connected';
+              const lowerNote = p.note?.toLowerCase() ?? '';
               const showStatusNote =
                 Boolean(p.note) &&
                 !p.note?.startsWith('Connect via official') &&
                 (!isConnected ||
-                  p.note?.toLowerCase().includes('missing') ||
-                  p.note?.toLowerCase().includes('without'));
+                  lowerNote.includes('missing') ||
+                  lowerNote.includes('without') ||
+                  lowerNote.includes('requires') ||
+                  lowerNote.includes('discovery only') ||
+                  lowerNote.includes('did not confirm'));
               return (
                 <div
                   key={id}

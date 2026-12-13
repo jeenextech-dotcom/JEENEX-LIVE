@@ -4,6 +4,7 @@ import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
 import {detectFfmpegRelayCapabilities} from '../../services/live/ffmpegRelayService.js';
 import {
+  getFacebookLoginConfigState,
   isFacebookOAuthConfigured,
   resolveFacebookRedirectUri,
   resolveRequestedFacebookScopes,
@@ -29,6 +30,13 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
   const env = getEnv();
   const firebase = getFirebaseAdminStatus();
   const relayCaps = await detectFfmpegRelayCapabilities();
+  const fbConfigState = getFacebookLoginConfigState();
+  const facebookCustomScopesConfigured = Boolean(env.FACEBOOK_OAUTH_SCOPES?.length);
+  const facebookAuthMode = fbConfigState.usableConfigId
+    ? 'business_config'
+    : facebookCustomScopesConfigured
+      ? 'custom_scopes'
+      : 'scope_fallback';
   const persistenceMode = firebase.firestoreReady
     ? 'firestore'
     : env.NODE_ENV === 'production'
@@ -53,7 +61,10 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
       youtubeRedirectUri: resolveSafeRedirectPreview(() => resolveYouTubeRedirectUri()),
       facebookOAuthEnabled: isFacebookOAuthConfigured(),
       facebookRedirectUri: resolveSafeRedirectPreview(() => resolveFacebookRedirectUri()),
-      facebookLoginConfigIdEnabled: Boolean(env.FACEBOOK_LOGIN_CONFIG_ID),
+      facebookLoginConfigIdEnabled: Boolean(fbConfigState.usableConfigId),
+      facebookConfigIdConflict: fbConfigState.conflictWithMetaLoginConfigId,
+      facebookCustomScopesConfigured,
+      facebookAuthMode,
       effectiveFacebookScopes: resolveRequestedFacebookScopes(),
       deviceBrowserStorageSupported: true,
       instagramRequiresHttpsUrl: true,

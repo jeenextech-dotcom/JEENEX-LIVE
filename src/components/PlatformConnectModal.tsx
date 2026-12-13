@@ -1,4 +1,4 @@
-import {FormEvent, useState} from 'react';
+import {FormEvent, useEffect, useState} from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,7 +8,9 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import type {
+  BackendStatusCapabilities,
   FacebookOAuthScopeMode,
   FacebookPublicPageItem,
 } from '../services/publishingApiService';
@@ -25,6 +27,8 @@ interface PlatformConnectModalProps {
   facebookPages?: FacebookPublicPageItem[];
   isLoadingFacebookPages?: boolean;
   onSelectFacebookPage?: (pageId: string) => Promise<void>;
+  backendCapabilities?: BackendStatusCapabilities | null;
+  isLoadingBackendCapabilities?: boolean;
 }
 
 const DEFAULT_HANDLE_PLACEHOLDERS: Record<PlatformId, string> = {
@@ -32,6 +36,18 @@ const DEFAULT_HANDLE_PLACEHOLDERS: Record<PlatformId, string> = {
   facebook: 'Your Facebook Page',
   instagram: '@youraccount',
 };
+
+function hasActionableStatusNote(note?: string): boolean {
+  if (!note || note.startsWith('Connect via official')) return false;
+  const lower = note.toLowerCase();
+  return (
+    lower.includes('missing') ||
+    lower.includes('without') ||
+    lower.includes('requires') ||
+    lower.includes('discovery only') ||
+    lower.includes('did not confirm')
+  );
+}
 
 export function PlatformConnectModal({
   platform,
@@ -43,11 +59,34 @@ export function PlatformConnectModal({
   facebookPages = [],
   isLoadingFacebookPages = false,
   onSelectFacebookPage,
+  backendCapabilities = null,
+  isLoadingBackendCapabilities = false,
 }: PlatformConnectModalProps) {
   const [handleInput, setHandleInput] = useState('');
   const [isStartingOAuth, setIsStartingOAuth] = useState(false);
   const [selectingPageId, setSelectingPageId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [selectedFacebookMode, setSelectedFacebookMode] =
+    useState<FacebookOAuthScopeMode>('discovery');
+  const [hasUserPickedFbMode, setHasUserPickedFbMode] = useState(false);
+
+  useEffect(() => {
+    if (hasUserPickedFbMode || !backendCapabilities) return;
+    if (backendCapabilities.facebookLoginConfigIdEnabled) {
+      setSelectedFacebookMode('config');
+    } else if (backendCapabilities.facebookCustomScopesConfigured) {
+      const scopes = backendCapabilities.effectiveFacebookScopes;
+      if (scopes.includes('publish_video')) {
+        setSelectedFacebookMode('full');
+      } else if (scopes.includes('pages_manage_posts')) {
+        setSelectedFacebookMode('publishing');
+      } else {
+        setSelectedFacebookMode('discovery');
+      }
+    } else {
+      setSelectedFacebookMode('discovery');
+    }
+  }, [backendCapabilities, hasUserPickedFbMode]);
 
   if (!platform) return null;
 
@@ -58,11 +97,19 @@ export function PlatformConnectModal({
   const platformStatusNote =
     platform.note &&
     !platform.note.startsWith('Connect via official') &&
-    (platform.status !== 'connected' ||
-      platform.note.toLowerCase().includes('missing') ||
-      platform.note.toLowerCase().includes('without'))
+    (platform.status !== 'connected' || hasActionableStatusNote(platform.note))
       ? platform.note
       : null;
+
+  const fbPermSummary = isFacebookOAuth
+    ? getFacebookPermissionSummary(platform)
+    : null;
+  const businessConfigEnabled = Boolean(
+    backendCapabilities?.facebookLoginConfigIdEnabled
+  );
+  const businessConfigConflict = Boolean(
+    backendCapabilities?.facebookConfigIdConflict
+  );
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -157,7 +204,7 @@ export function PlatformConnectModal({
                 {isYouTubeOAuth
                   ? 'Official Google OAuth 2.0 · YouTube Data API v3'
                   : isFacebookOAuth
-                    ? 'Official Meta OAuth · Facebook Pages & Reels API'
+                    ? 'Official Meta OAuth · Facebook Login for Business & Pages API'
                     : isInstagramOAuth
                       ? 'Official Meta Instagram API with Unified Login'
                       : 'Official OAuth connection flow'}
@@ -290,6 +337,40 @@ export function PlatformConnectModal({
               </p>
             </div>
 
+            {businessConfigConflict && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                <span>
+                  <strong className="font-semibold">Meta Config ID Conflict:</strong>{' '}
+                  Backend <code className="font-mono text-[11px]">FACEBOOK_LOGIN_CONFIG_ID</code> is set to the same ID as <code className="font-mono text-[11px]">META_LOGIN_CONFIG_ID</code> (Instagram Unified Login). Create a separate Facebook Login for Business configuration for Facebook Pages in Meta App Dashboard.
+                </span>
+              </div>
+            )}
+
+            {!isLoadingBackendCapabilities && backendCapabilities && !businessConfigConflict && (
+              <div
+                className={`rounded-xl border p-3 text-xs leading-relaxed ${
+                  businessConfigEnabled
+                    ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+                    : 'border-amber-200 bg-amber-50/80 text-amber-950'
+                }`}
+              >
+                <p className="font-semibold">
+                  {businessConfigEnabled
+                    ? 'Facebook Login for Business Config Ready'
+                    : 'Dedicated Facebook Business Config Pending'}
+                </p>
+                <p className="mt-0.5">
+                  {businessConfigEnabled
+                    ? 'Backend will launch Meta Business Login using FACEBOOK_LOGIN_CONFIG_ID and verify actual granted permissions from /me/permissions.'
+                    : 'FACEBOOK_LOGIN_CONFIG_ID is not yet set on Render (only Instagram Unified Login exists). Start with Page Discovery Only (pages_show_list) to verify real Page discovery & selection, or grant Page permissions in Meta App Dashboard.'}
+                </p>
+              </div>
+            )}
+
             {isLoadingFacebookPages ? (
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs text-slate-600">
                 <Loader2 className="h-4 w-4 animate-spin text-[#0D47A1]" />
@@ -353,42 +434,108 @@ export function PlatformConnectModal({
               </div>
             ) : null}
 
-            <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 text-xs text-slate-600">
-              <p className="font-semibold text-slate-800">
-                Requested Meta Page Permissions:
+            {fbPermSummary?.isConnected && (
+              <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="font-semibold text-[#0A1E4D]">
+                    Meta Confirmed Permissions
+                  </p>
+                  <span
+                    className={`font-semibold ${
+                      fbPermSummary.canPublishVideos
+                        ? 'text-[#0D47A1]'
+                        : 'text-amber-800'
+                    }`}
+                  >
+                    {fbPermSummary.capabilityLabel}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  Granted:{' '}
+                  <code className="font-mono text-slate-800">
+                    {fbPermSummary.grantedScopes.length > 0
+                      ? fbPermSummary.grantedScopes.join(', ')
+                      : 'none confirmed'}
+                  </code>
+                </p>
+                {fbPermSummary.missingScopes.length > 0 && (
+                  <p className="text-[11px] text-amber-800">
+                    Missing / Not Approved:{' '}
+                    <code className="font-mono">
+                      {fbPermSummary.missingScopes.join(', ')}
+                    </code>
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className="space-y-2 rounded-xl border border-slate-200 p-3.5 text-xs text-slate-700">
+              <p className="font-semibold text-[#0A1E4D]">
+                Select Facebook Login Permission Mode:
               </p>
-              <div className="flex items-center gap-2">
-                <CheckCircle2
-                  className="h-4 w-4 text-[#0D47A1] shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  <code className="font-mono text-[11px] text-slate-800">
-                    pages_show_list
-                  </code>{' '}
-                  &amp;{' '}
-                  <code className="font-mono text-[11px] text-slate-800">
-                    pages_read_engagement
-                  </code>{' '}
-                  — Discover Pages you manage &amp; verify publishing status
-                </span>
-              </div>
-              <div className="flex items-center gap-2">
-                <CheckCircle2
-                  className="h-4 w-4 text-[#0D47A1] shrink-0"
-                  aria-hidden="true"
-                />
-                <span>
-                  <code className="font-mono text-[11px] text-slate-800">
-                    pages_manage_posts
-                  </code>{' '}
-                  &amp;{' '}
-                  <code className="font-mono text-[11px] text-slate-800">
-                    publish_video
-                  </code>{' '}
-                  — Upload Page videos, Reels, custom thumbnails &amp; schedules
-                </span>
-              </div>
+
+              {(
+                [
+                  {
+                    mode: 'config' as const,
+                    title: 'Business Login Config (FACEBOOK_LOGIN_CONFIG_ID)',
+                    desc: businessConfigEnabled
+                      ? 'Uses your dedicated Meta Facebook Login for Business Configuration ID'
+                      : 'Unavailable until FACEBOOK_LOGIN_CONFIG_ID is created in Meta Dashboard',
+                    disabled: !businessConfigEnabled || businessConfigConflict,
+                  },
+                  {
+                    mode: 'discovery' as const,
+                    title: 'Page Discovery Only (pages_show_list)',
+                    desc: 'Least-privilege fallback — discovers and selects your managed Pages without requesting unapproved publishing scopes',
+                    disabled: false,
+                  },
+                  {
+                    mode: 'publishing' as const,
+                    title: 'Video & Reels Publishing (No Live Scope)',
+                    desc: 'Requests pages_show_list, pages_read_engagement, pages_manage_posts (omits publish_video)',
+                    disabled: false,
+                  },
+                  {
+                    mode: 'full' as const,
+                    title: 'Full Access + Facebook Live (+ publish_video)',
+                    desc: 'Only choose when your Meta App has Manage everything on your Page and Live Video API permissions active',
+                    disabled: false,
+                  },
+                ] as const
+              ).map((opt) => {
+                const isSelected = selectedFacebookMode === opt.mode;
+                return (
+                  <label
+                    key={opt.mode}
+                    className={`flex items-start gap-2.5 rounded-xl border p-2.5 transition-colors ${
+                      opt.disabled
+                        ? 'border-slate-200 bg-slate-100/70 opacity-60 cursor-not-allowed'
+                        : isSelected
+                          ? 'border-[#0D47A1] bg-[#0D47A1]/5 cursor-pointer'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 cursor-pointer'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="facebook-oauth-mode"
+                      checked={isSelected}
+                      disabled={opt.disabled || isStartingOAuth}
+                      onChange={() => {
+                        setHasUserPickedFbMode(true);
+                        setSelectedFacebookMode(opt.mode);
+                      }}
+                      className="mt-0.5 h-4 w-4 accent-[#0D47A1]"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900">{opt.title}</p>
+                      <p className="text-[11px] leading-snug text-slate-600">
+                        {opt.desc}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
             </div>
 
             {platformStatusNote && !oauthError && (
@@ -422,8 +569,12 @@ export function PlatformConnectModal({
               </button>
               <button
                 type="button"
-                onClick={() => handleStartOAuth('facebook')}
-                disabled={isStartingOAuth}
+                onClick={() => handleStartOAuth('facebook', selectedFacebookMode)}
+                disabled={
+                  isStartingOAuth ||
+                  (selectedFacebookMode === 'config' &&
+                    (!businessConfigEnabled || businessConfigConflict))
+                }
                 className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-sm font-semibold text-white hover:bg-[#E65F00] disabled:opacity-60 cursor-pointer"
               >
                 {isStartingOAuth ? (
@@ -443,30 +594,6 @@ export function PlatformConnectModal({
                   </>
                 )}
               </button>
-            </div>
-
-            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
-              <p className="text-[11px] font-semibold text-slate-700">
-                Scope Fallback Options (if Meta reports Invalid Scopes):
-              </p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                  type="button"
-                  disabled={isStartingOAuth}
-                  onClick={() => handleStartOAuth('facebook', 'publishing')}
-                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-[#0A1E4D] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
-                >
-                  Video &amp; Reels Only (No Live Scope)
-                </button>
-                <button
-                  type="button"
-                  disabled={isStartingOAuth}
-                  onClick={() => handleStartOAuth('facebook', 'discovery')}
-                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-[#0A1E4D] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
-                >
-                  Page Discovery Only (pages_show_list)
-                </button>
-              </div>
             </div>
           </div>
         ) : isInstagramOAuth ? (

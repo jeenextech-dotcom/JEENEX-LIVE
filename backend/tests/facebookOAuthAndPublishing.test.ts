@@ -18,6 +18,7 @@ import {
   InMemoryFacebookConnectionStore,
   startFacebookOAuthFlow,
 } from '../src/services/platforms/facebookOAuthService.js';
+import {initiateFacebookUploadSession} from '../src/services/platforms/facebookPublishingService.js';
 import {checkFacebookLiveEligibility} from '../src/services/live/facebookLiveService.js';
 import {InMemoryOAuthStateStore} from '../src/services/platforms/instagramOAuthService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
@@ -95,6 +96,8 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     | 'success_two_pages'
     | 'declined_permission'
     | 'declined_live_only'
+    | 'discovery_minimal'
+    | 'empty_permissions'
     | 'no_pages'
     | 'token_error' = 'success_two_pages';
 
@@ -189,6 +192,22 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         );
       }
 
+      if (oauthScenario === 'discovery_minimal') {
+        return new Response(
+          JSON.stringify({
+            data: [{permission: 'pages_show_list', status: 'granted'}],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (oauthScenario === 'empty_permissions') {
+        return new Response(JSON.stringify({error: {message: 'Unavailable'}}), {
+          status: 500,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
       return new Response(
         JSON.stringify({
           data: FACEBOOK_OAUTH_SCOPES.map((perm) => ({
@@ -206,6 +225,36 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
           status: 200,
           headers: {'Content-Type': 'application/json'},
         });
+      }
+
+      if (
+        oauthScenario === 'discovery_minimal' &&
+        urlStr.includes('picture%7Burl%7D')
+      ) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: '(#10) Field requires pages_read_engagement.',
+              code: 10,
+            },
+          }),
+          {status: 400, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (oauthScenario === 'discovery_minimal') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: PAGE_ONE_ID,
+                name: 'JEENEX Discovery Page',
+                access_token: 'fb_page_disc_secret_token',
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
       }
 
       return new Response(
@@ -455,6 +504,7 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     delete process.env.META_APP_SECRET;
     delete process.env.FACEBOOK_OAUTH_REDIRECT_URI;
     delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    delete process.env.META_LOGIN_CONFIG_ID;
     delete process.env.BACKEND_URL;
     delete process.env.TOKEN_ENCRYPTION_KEY;
     resetEnvCacheForTests();
@@ -1241,6 +1291,225 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     });
     assert.equal(liveElig.eligible, false);
     assert.equal(liveElig.errorCode, 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR');
+
+    oauthScenario = 'success_two_pages';
+  });
+
+  it('7. Enforces FACEBOOK_LOGIN_CONFIG_ID separation from Instagram META_LOGIN_CONFIG_ID, supports discovery-only fallback, and never assumes unverified permissions', async () => {
+    // 1. scopeMode: 'config' errors clearly when FACEBOOK_LOGIN_CONFIG_ID is unset
+    delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    delete process.env.META_LOGIN_CONFIG_ID;
+    resetEnvCacheForTests();
+
+    const missingCfgRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/facebook/oauth/start`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-2',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({scopeMode: 'config'}),
+      }
+    );
+    assert.equal(missingCfgRes.status, 503);
+    const missingCfgJson = (await missingCfgRes.json()) as {error: {code: string}};
+    assert.equal(missingCfgJson.error.code, 'FACEBOOK_LOGIN_CONFIG_NOT_CONFIGURED');
+
+    // 2. Setting FACEBOOK_LOGIN_CONFIG_ID equal to META_LOGIN_CONFIG_ID (Instagram Unified Login) is rejected
+    process.env.META_LOGIN_CONFIG_ID = 'ig_unified_cfg_999';
+    process.env.FACEBOOK_LOGIN_CONFIG_ID = 'ig_unified_cfg_999';
+    resetEnvCacheForTests();
+    try {
+      const conflictStatusRes = await fetch(`${baseUrl}/api/v1/status`);
+      const conflictStatusJson = (await conflictStatusRes.json()) as {
+        data: {
+          capabilities: {
+            facebookLoginConfigIdEnabled: boolean;
+            facebookConfigIdConflict: boolean;
+          };
+        };
+      };
+      assert.equal(conflictStatusJson.data.capabilities.facebookLoginConfigIdEnabled, false);
+      assert.equal(conflictStatusJson.data.capabilities.facebookConfigIdConflict, true);
+
+      const conflictStartRes = await fetch(
+        `${baseUrl}/api/v1/test-platforms/facebook/oauth/start`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer valid-fb-user-2',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({scopeMode: 'config'}),
+        }
+      );
+      assert.equal(conflictStartRes.status, 400);
+      const conflictJson = (await conflictStartRes.json()) as {error: {code: string}};
+      assert.equal(conflictJson.error.code, 'FACEBOOK_CONFIG_ID_CONFLICT');
+    } finally {
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      delete process.env.META_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+    }
+
+    // 3. Dedicated FACEBOOK_LOGIN_CONFIG_ID emits config_id without scope= parameter
+    process.env.META_LOGIN_CONFIG_ID = 'ig_unified_cfg_999';
+    process.env.FACEBOOK_LOGIN_CONFIG_ID = 'fb_pages_cfg_777';
+    resetEnvCacheForTests();
+    try {
+      const cfgStartRes = await fetch(
+        `${baseUrl}/api/v1/test-platforms/facebook/oauth/start`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer valid-fb-user-2',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({scopeMode: 'config'}),
+        }
+      );
+      assert.equal(cfgStartRes.status, 200);
+      const cfgJson = (await cfgStartRes.json()) as {
+        data: {
+          authorizeUrl: string;
+          usingConfigId: boolean;
+          effectiveMode: string;
+          scopes: string[];
+        };
+      };
+      assert.equal(cfgJson.data.usingConfigId, true);
+      assert.equal(cfgJson.data.effectiveMode, 'config');
+      assert.deepEqual(cfgJson.data.scopes, []);
+      const cfgUrl = new URL(cfgJson.data.authorizeUrl);
+      assert.equal(cfgUrl.searchParams.get('config_id'), 'fb_pages_cfg_777');
+      assert.equal(cfgUrl.searchParams.get('scope'), null);
+    } finally {
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      delete process.env.META_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+    }
+
+    // 4. Discovery-only (pages_show_list) succeeds via minimal /me/accounts fallback and blocks publishing/Live
+    oauthScenario = 'discovery_minimal';
+    const discFlow = await startFacebookOAuthFlow(
+      {userId: 'fb-user-2', scopeMode: 'discovery'},
+      {stateStore}
+    );
+    const discCb = await handleFacebookOAuthCallback(
+      {code: 'fb_disc_only_code', state: discFlow.state},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(discCb.ok, true);
+    if (discCb.ok) {
+      assert.equal(discCb.connection.accountName, 'JEENEX Discovery Page');
+      assert.deepEqual(discCb.connection.grantedScopes, ['pages_show_list']);
+    }
+    const discSummary =
+      await facebookConnectionStore.getFacebookConnectionSummary('fb-user-2');
+    assert.deepEqual(discSummary.grantedScopes, ['pages_show_list']);
+    assert.match(discSummary.note, /discovery only/i);
+
+    const discUploadAttempt = await initiateFacebookUploadSession(
+      {
+        jobId: 'job_disc_blocked',
+        userId: 'fb-user-2',
+        sourceType: 'video',
+        videoFileReference: {
+          fileName: 'clip.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: 1024,
+          durationSeconds: 15,
+          width: 1280,
+          height: 720,
+          aspectRatio: '16:9',
+          storageProvider: 'local_device_reference',
+        },
+        content: {
+          enabled: true,
+          pageId: PAGE_ONE_ID,
+          pageName: 'JEENEX Discovery Page',
+          title: 'Test',
+          caption: 'Test',
+          hashtags: [],
+          publishingType: 'video',
+          coverImageName: null,
+        },
+      },
+      {connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(discUploadAttempt.ok, false);
+    if (!discUploadAttempt.ok) {
+      assert.equal(
+        discUploadAttempt.errorCode,
+        'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED'
+      );
+    }
+
+    // 5. Failed /me/permissions lookup never assumes scopes were granted
+    oauthScenario = 'empty_permissions';
+    const emptyPermFlow = await startFacebookOAuthFlow(
+      {userId: 'fb-user-2', scopeMode: 'full'},
+      {stateStore}
+    );
+    const emptyPermCb = await handleFacebookOAuthCallback(
+      {code: 'fb_empty_perms_code', state: emptyPermFlow.state},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(emptyPermCb.ok, true);
+    if (emptyPermCb.ok) {
+      assert.deepEqual(emptyPermCb.connection.grantedScopes, []);
+    }
+    const emptySummary =
+      await facebookConnectionStore.getFacebookConnectionSummary('fb-user-2');
+    assert.deepEqual(emptySummary.grantedScopes, []);
+    assert.match(emptySummary.note, /did not confirm/i);
+
+    const unverifiedUpload = await initiateFacebookUploadSession(
+      {
+        jobId: 'job_unverified_blocked',
+        userId: 'fb-user-2',
+        sourceType: 'video',
+        videoFileReference: {
+          fileName: 'clip.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: 1024,
+          durationSeconds: 15,
+          width: 1280,
+          height: 720,
+          aspectRatio: '16:9',
+          storageProvider: 'local_device_reference',
+        },
+        content: {
+          enabled: true,
+          pageId: PAGE_ONE_ID,
+          pageName: 'JEENEX Creator Page',
+          title: 'Test',
+          caption: 'Test',
+          hashtags: [],
+          publishingType: 'video',
+          coverImageName: null,
+        },
+      },
+      {connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(unverifiedUpload.ok, false);
+    if (!unverifiedUpload.ok) {
+      assert.equal(
+        unverifiedUpload.errorCode,
+        'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED'
+      );
+    }
+
+    const unverifiedLive = await checkFacebookLiveEligibility('fb-user-2', {
+      connectionStore: facebookConnectionStore,
+      fetchFn: mockFetch,
+    });
+    assert.equal(unverifiedLive.eligible, false);
+    assert.equal(
+      unverifiedLive.errorCode,
+      'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR'
+    );
 
     oauthScenario = 'success_two_pages';
   });

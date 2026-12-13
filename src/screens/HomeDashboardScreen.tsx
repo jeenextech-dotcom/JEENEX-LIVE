@@ -256,12 +256,16 @@ export function HomeDashboardScreen({
           {PLATFORM_ORDER.map((id) => {
             const item = platforms[id];
             const isConnected = item.status === 'connected';
+            const lowerNote = item.note?.toLowerCase() ?? '';
             const showCardNote =
               Boolean(item.note) &&
               !item.note?.startsWith('Connect via official') &&
               (!isConnected ||
-                item.note?.toLowerCase().includes('missing') ||
-                item.note?.toLowerCase().includes('without'));
+                lowerNote.includes('missing') ||
+                lowerNote.includes('without') ||
+                lowerNote.includes('requires') ||
+                lowerNote.includes('discovery only') ||
+                lowerNote.includes('did not confirm'));
             return (
               <div
                 key={item.id}

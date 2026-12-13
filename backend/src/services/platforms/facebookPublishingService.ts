@@ -275,16 +275,15 @@ export async function initiateFacebookUploadSession(
     };
   }
 
-  if (
-    tokenRes.grantedScopes.length > 0 &&
-    !tokenRes.grantedScopes.includes('pages_manage_posts')
-  ) {
+  if (!tokenRes.grantedScopes.includes('pages_manage_posts')) {
     return {
       ok: false,
       status: 'failed',
       errorCode: 'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED',
       errorMessage:
-        'Connected Facebook Page only has discovery permissions (missing pages_manage_posts). Reconnect Facebook with Video & Reels publishing permissions or set FACEBOOK_LOGIN_CONFIG_ID.',
+        tokenRes.grantedScopes.length === 0
+          ? 'Meta has not confirmed pages_manage_posts permission for this Facebook Page connection. Reconnect Facebook with Video & Reels publishing permissions (or a configured FACEBOOK_LOGIN_CONFIG_ID) and approve Page access.'
+          : `Connected Facebook Page only has [${tokenRes.grantedScopes.join(', ')}] (missing pages_manage_posts). Video & Reels publishing requires pages_manage_posts approval in Meta App Dashboard.`,
     };
   }
 

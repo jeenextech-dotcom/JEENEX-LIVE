@@ -83,10 +83,12 @@ export function reconcilePlatformAccountAfterSync(params: {
   const backendConn = backendConnections?.find((c) => c.platform === platformId);
   if (backendConn) {
     const isConnected = backendConn.connectionStatus === 'connected';
-    const scopes =
-      backendConn.grantedScopes && backendConn.grantedScopes.length > 0
+    // Never assume permissions are granted merely because they are listed in requiredScopes.
+    const scopes = isConnected
+      ? Array.isArray(backendConn.grantedScopes)
         ? backendConn.grantedScopes
-        : backendConn.requiredScopes;
+        : []
+      : backendConn.requiredScopes;
     const formattedReturnError =
       matchingReturn?.status === 'error' ? formatReturnError(matchingReturn) : undefined;
     const note =
@@ -108,7 +110,7 @@ export function reconcilePlatformAccountAfterSync(params: {
         isConnected && backendConn.accountName
           ? backendConn.accountName
           : 'Not Connected',
-      ...(scopes.length > 0 ? {scopes} : {}),
+      scopes,
       note,
     };
   }
@@ -163,4 +165,81 @@ export function reconcilePlatformAccountAfterSync(params: {
   }
 
   return fallbackAccount;
+}
+
+export interface FacebookPermissionSummary {
+  isConnected: boolean;
+  grantedScopes: string[];
+  canDiscoverPages: boolean;
+  canPublishVideos: boolean;
+  canStreamLive: boolean;
+  missingScopes: string[];
+  capabilityLabel: string;
+  warningMessage: string | null;
+}
+
+const KNOWN_FACEBOOK_CAPABILITY_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+  'publish_video',
+] as const;
+
+export function getFacebookPermissionSummary(
+  account: Pick<PlatformAccount, 'status' | 'scopes'>
+): FacebookPermissionSummary {
+  const isConnected = account.status === 'connected';
+  const grantedScopes = isConnected && Array.isArray(account.scopes)
+    ? account.scopes.filter((s) => typeof s === 'string' && s.trim().length > 0)
+    : [];
+
+  if (!isConnected) {
+    return {
+      isConnected: false,
+      grantedScopes: [],
+      canDiscoverPages: false,
+      canPublishVideos: false,
+      canStreamLive: false,
+      missingScopes: [],
+      capabilityLabel: 'Not Connected',
+      warningMessage: null,
+    };
+  }
+
+  const canDiscoverPages = grantedScopes.includes('pages_show_list');
+  const canPublishVideos = grantedScopes.includes('pages_manage_posts');
+  const canStreamLive = grantedScopes.includes('publish_video');
+  const missingScopes = KNOWN_FACEBOOK_CAPABILITY_SCOPES.filter(
+    (scope) => !grantedScopes.includes(scope)
+  );
+
+  let capabilityLabel: string;
+  let warningMessage: string | null = null;
+
+  if (grantedScopes.length === 0) {
+    capabilityLabel = 'Permissions Unverified';
+    warningMessage =
+      'Meta did not confirm any granted Facebook Page permissions (/me/permissions). Reconnect and approve permissions in Meta Login before publishing or going live.';
+  } else if (canPublishVideos && canStreamLive) {
+    capabilityLabel = 'Video, Reels & Live Ready';
+  } else if (canPublishVideos) {
+    capabilityLabel = 'Video & Reels Ready (No Live)';
+    warningMessage =
+      'Connected for Video & Reels publishing, but missing publish_video. Facebook Live requires Live Video API approval in Meta App Dashboard.';
+  } else {
+    capabilityLabel = 'Discovery Only (pages_show_list)';
+    warningMessage =
+      'Connected for Page discovery only — missing pages_manage_posts. Video & Reels publishing and Facebook Live require Meta App Dashboard Page permission approval or a dedicated FACEBOOK_LOGIN_CONFIG_ID.';
+  }
+
+  return {
+    isConnected: true,
+    grantedScopes,
+    canDiscoverPages,
+    canPublishVideos,
+    canStreamLive,
+    missingScopes,
+    capabilityLabel,
+    warningMessage,
+  };
 }

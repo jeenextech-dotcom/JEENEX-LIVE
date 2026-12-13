@@ -65,12 +65,14 @@ import {
   savePrototypeState,
 } from './services/prototypeStorage';
 import {
+  type BackendStatusCapabilities,
   buildContentLibraryFromJob,
   disconnectFacebookFromBackend,
   disconnectInstagramFromBackend,
   disconnectYouTubeFromBackend,
   type FacebookOAuthScopeMode,
   type FacebookPublicPageItem,
+  fetchBackendStatusCapabilities,
   fetchFacebookPagesFromBackend,
   fetchPlatformConnectionsWithStatusFromBackend,
   fetchUserPublishingJobsFromCloud,
@@ -185,6 +187,10 @@ export default function App() {
     useState<PlatformAccount | null>(null);
   const [facebookPages, setFacebookPages] = useState<FacebookPublicPageItem[]>([]);
   const [isLoadingFacebookPages, setIsLoadingFacebookPages] = useState(false);
+  const [backendCapabilities, setBackendCapabilities] =
+    useState<BackendStatusCapabilities | null>(null);
+  const [isLoadingBackendCapabilities, setIsLoadingBackendCapabilities] =
+    useState(false);
   const [isRefreshingConnections, setIsRefreshingConnections] = useState(false);
   const [draftToResume, setDraftToResume] = useState<PublishingJobRecord | null>(
     null
@@ -803,6 +809,12 @@ export default function App() {
   const handleOpenConnectModal = useCallback(
     (platform: PlatformAccount) => {
       setConnectModalPlatform(platform);
+      if (platform.id === 'facebook' && getBackendApiBaseUrl()) {
+        setIsLoadingBackendCapabilities(true);
+        void fetchBackendStatusCapabilities()
+          .then((caps) => setBackendCapabilities(caps))
+          .finally(() => setIsLoadingBackendCapabilities(false));
+      }
       if (
         platform.id === 'facebook' &&
         platform.status === 'connected' &&
@@ -840,6 +852,9 @@ export default function App() {
             ? 'connected'
             : 'disconnected',
         accountHandle: result.connection.accountName || 'Facebook Page',
+        scopes: Array.isArray(result.connection.grantedScopes)
+          ? result.connection.grantedScopes
+          : prev.platforms.facebook.scopes,
         note: result.connection.note,
       };
       setConnectModalPlatform((curr) =>
@@ -1714,6 +1729,8 @@ export default function App() {
         facebookPages={facebookPages}
         isLoadingFacebookPages={isLoadingFacebookPages}
         onSelectFacebookPage={handleSelectFacebookPage}
+        backendCapabilities={backendCapabilities}
+        isLoadingBackendCapabilities={isLoadingBackendCapabilities}
       />
 
       <OfflineIndicator />

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import type {LiveEligibilitySnapshot} from '../services/liveStreamingApiService';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import {
   PlatformAccount,
   PlatformId,
@@ -393,10 +394,21 @@ export function LiveStudioScreen({
                 const isIgUnavailable = id === 'instagram' && isInstagramLiveBlocked;
                 const checked = isConnected && !isIgUnavailable && config.selectedPlatforms[id];
 
+                const fbPerms =
+                  id === 'facebook' && isConnected
+                    ? getFacebookPermissionSummary(p)
+                    : null;
+
                 let statusLine = isConnected
-                  ? `Linked · ${p.accountHandle}`
+                  ? fbPerms && !fbPerms.canStreamLive
+                    ? `${p.accountHandle} · Missing publish_video permission`
+                    : `Linked · ${p.accountHandle}`
                   : 'Not Connected';
-                let statusColorClass = isConnected ? 'text-[#0D47A1]' : 'text-slate-500';
+                let statusColorClass = isConnected
+                  ? fbPerms && !fbPerms.canStreamLive
+                    ? 'text-[#B71C1C]'
+                    : 'text-[#0D47A1]'
+                  : 'text-slate-500';
 
                 if (isConnected && platformEligibility) {
                   if (platformEligibility.eligible) {
