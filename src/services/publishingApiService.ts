@@ -15,6 +15,7 @@ import type {PlatformAccount, PlatformId} from '../types/app';
 import type {
   ContentLibraryRecord,
   FacebookContentPayload,
+  FacebookUploadSessionPayload,
   InstagramContentPayload,
   JobOverallStatus,
   PlatformPublishStatus,
@@ -23,7 +24,18 @@ import type {
   ThumbnailReference,
   VideoFileReference,
   YouTubeContentPayload,
+  YouTubeUploadSessionPayload,
 } from '../types/publishing';
+import {
+  createFileFromDeviceMediaRecord,
+  getDeviceMediaRecord,
+  linkDeviceMediaToJob,
+} from './deviceMediaStorage';
+import {
+  uploadReelFileToFacebookStream,
+  uploadVideoFileToFacebookViaChunks,
+  type FacebookUploadProgress,
+} from './facebookService';
 import {
   getFirebaseAuth,
   getFirebaseDb,
@@ -31,6 +43,10 @@ import {
 } from './firebaseClient';
 import {getCurrentFirebaseIdToken} from './googleAuthService';
 import {validatePublishingClient} from './mediaValidationService';
+import {
+  uploadVideoFileToYouTubeResumableUrl,
+  type YouTubeUploadProgress,
+} from './youtubeService';
 
 function toIsoTimestamp(value: unknown): string {
   if (typeof value === 'string') {
@@ -72,10 +88,32 @@ export interface SubmitPublishingJobParams {
   sourceType: PublishingSourceType;
   videoFileReference: VideoFileReference;
   thumbnailReference: ThumbnailReference | null;
+  localVideoFile?: File;
+  localThumbnailFile?: File;
   youtubeContent: YouTubeContentPayload;
   facebookContent: FacebookContentPayload;
   instagramContent: InstagramContentPayload;
   platforms: Record<PlatformId, PlatformAccount>;
+  onYouTubeProgress?: (progress: YouTubeUploadProgress) => void;
+  onYouTubeThumbnailWarning?: (warningMessage: string) => void;
+  onFacebookProgress?: (progress: FacebookUploadProgress) => void;
+  onFacebookThumbnailWarning?: (warningMessage: string) => void;
+}
+
+export interface RetryPublishingJobOptions {
+  localVideoFile?: File;
+  localThumbnailFile?: File;
+  onYouTubeProgress?: (progress: YouTubeUploadProgress) => void;
+  onYouTubeThumbnailWarning?: (warningMessage: string) => void;
+  onFacebookProgress?: (progress: FacebookUploadProgress) => void;
+  onFacebookThumbnailWarning?: (warningMessage: string) => void;
+}
+
+export interface MediaStorageCapabilitiesResponse {
+  provider: 'none' | 'external_url';
+  supportsDeviceIndexedDbStorage: boolean;
+  requiresExternalHttpsUrlForInstagram: boolean;
+  note: string;
 }
 
 function buildContentTitle(params: {
@@ -282,14 +320,726 @@ export async function fetchUserPublishingJobsFromCloud(
   return null;
 }
 
+export async function fetchMediaStorageCapabilities(): Promise<MediaStorageCapabilitiesResponse> {
+  const fallback: MediaStorageCapabilitiesResponse = {
+    provider: 'external_url',
+    supportsDeviceIndexedDbStorage: true,
+    requiresExternalHttpsUrlForInstagram: true,
+    note: 'Videos and thumbnails are stored locally in your browser (IndexedDB). Instagram Graph API requires a public HTTPS video URL.',
+  };
+
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return fallback;
+  }
+
+  try {
+    const response = await fetch(`${baseUrl}/api/v1/publishing/media/capabilities`, {
+      headers: {Authorization: `Bearer ${idToken}`},
+    });
+    if (!response.ok) return fallback;
+    const json = (await response.json()) as {
+      success: boolean;
+      data?: MediaStorageCapabilitiesResponse;
+    };
+    return json.success && json.data ? json.data : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export async function cancelPublishingJobViaBackend(
+  jobId: string
+): Promise<PublishingJobRecord | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) return null;
+
+  const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/${jobId}/cancel`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to cancel publishing job')
+    );
+  }
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+  return json.success && json.data?.job ? json.data.job : null;
+}
+
+async function resolveLocalUploadFiles(params: {
+  userId: string;
+  videoFile?: File;
+  thumbnailFile?: File;
+  videoMediaId?: string | null;
+  thumbnailMediaId?: string | null;
+}): Promise<{videoFile: File | null; thumbnailFile: File | null}> {
+  let videoFile = params.videoFile ?? null;
+  let thumbnailFile = params.thumbnailFile ?? null;
+
+  if (!videoFile && params.videoMediaId) {
+    try {
+      const rec = await getDeviceMediaRecord(params.videoMediaId, params.userId);
+      if (rec) {
+        videoFile = createFileFromDeviceMediaRecord(rec);
+      }
+    } catch {
+      // IndexedDB unavailable or missing
+    }
+  }
+
+  if (!thumbnailFile && params.thumbnailMediaId) {
+    try {
+      const rec = await getDeviceMediaRecord(params.thumbnailMediaId, params.userId);
+      if (rec) {
+        thumbnailFile = createFileFromDeviceMediaRecord(rec);
+      }
+    } catch {
+      // IndexedDB unavailable or missing
+    }
+  }
+
+  return {videoFile, thumbnailFile};
+}
+
+export async function uploadYouTubeThumbnailViaBackend(params: {
+  jobId: string;
+  videoId: string;
+  thumbnailFile: File;
+}): Promise<{uploaded: boolean; warningCode?: string; warningMessage?: string}> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return {
+      uploaded: false,
+      warningCode: 'BACKEND_UNAVAILABLE',
+      warningMessage: 'Backend API unavailable for custom thumbnail upload.',
+    };
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/youtube/thumbnail?videoId=${encodeURIComponent(params.videoId)}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': params.thumbnailFile.type || 'image/jpeg',
+      },
+      body: params.thumbnailFile,
+    }
+  );
+
+  if (!response.ok) {
+    return {
+      uploaded: false,
+      warningCode: 'YOUTUBE_THUMBNAIL_HTTP_ERROR',
+      warningMessage: await parseBackendErrorMessage(
+        response,
+        'Custom thumbnail could not be uploaded to YouTube'
+      ),
+    };
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {uploaded?: boolean; warningCode?: string; warningMessage?: string};
+  };
+
+  return {
+    uploaded: Boolean(json.data?.uploaded),
+    warningCode: json.data?.warningCode,
+    warningMessage: json.data?.warningMessage,
+  };
+}
+
+export async function completeYouTubeUploadViaBackend(params: {
+  jobId: string;
+  videoId: string;
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API is required to confirm YouTube video completion.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/youtube/complete`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({videoId: params.videoId}),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to verify uploaded YouTube video'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+
+  if (!json.success || !json.data?.job) {
+    throw new Error('Backend returned invalid response completing YouTube upload.');
+  }
+  return json.data.job;
+}
+
+export async function failYouTubeUploadViaBackend(params: {
+  jobId: string;
+  errorCode?: string;
+  errorMessage: string;
+}): Promise<PublishingJobRecord | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/youtube/fail`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          errorCode: params.errorCode,
+          errorMessage: params.errorMessage.slice(0, 380),
+        }),
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      success: boolean;
+      data?: {job?: PublishingJobRecord};
+    };
+    return json.success && json.data?.job ? json.data.job : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runBrowserYouTubeResumableSequence(params: {
+  job: PublishingJobRecord;
+  session: YouTubeUploadSessionPayload;
+  videoFile: File;
+  thumbnailFile?: File | null;
+  onYouTubeProgress?: (progress: YouTubeUploadProgress) => void;
+  onYouTubeThumbnailWarning?: (warningMessage: string) => void;
+}): Promise<PublishingJobRecord> {
+  try {
+    const {videoId} = await uploadVideoFileToYouTubeResumableUrl({
+      uploadUrl: params.session.uploadUrl,
+      file: params.videoFile,
+      mimeType: params.videoFile.type || params.job.videoFileReference.mimeType,
+      onProgress: params.onYouTubeProgress,
+    });
+
+    if (params.thumbnailFile) {
+      params.onYouTubeProgress?.({
+        phase: 'thumbnail',
+        percent: 100,
+        bytesUploaded: params.videoFile.size,
+        totalBytes: params.videoFile.size,
+        message: 'Uploading custom thumbnail to YouTube...',
+      });
+      try {
+        const thumbOutcome = await uploadYouTubeThumbnailViaBackend({
+          jobId: params.job.jobId,
+          videoId,
+          thumbnailFile: params.thumbnailFile,
+        });
+        if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
+          params.onYouTubeThumbnailWarning?.(thumbOutcome.warningMessage);
+        }
+      } catch (thumbErr) {
+        const warnMsg =
+          thumbErr instanceof Error
+            ? thumbErr.message
+            : 'Custom thumbnail upload failed, but your video upload finished.';
+        params.onYouTubeThumbnailWarning?.(warnMsg);
+      }
+    }
+
+    params.onYouTubeProgress?.({
+      phase: 'finalizing',
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message: 'Confirming video with YouTube & saving history...',
+    });
+
+    const completedJob = await completeYouTubeUploadViaBackend({
+      jobId: params.job.jobId,
+      videoId,
+    });
+
+    params.onYouTubeProgress?.({
+      phase: 'completed',
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message:
+        completedJob.platformStatuses.youtube === 'scheduled'
+          ? 'Video uploaded and scheduled on YouTube.'
+          : 'Video published on YouTube.',
+    });
+
+    return completedJob;
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Direct YouTube resumable upload failed.';
+
+    params.onYouTubeProgress?.({
+      phase: 'failed',
+      percent: 0,
+      bytesUploaded: 0,
+      totalBytes: params.videoFile.size,
+      message,
+    });
+
+    const failedBackendJob = await failYouTubeUploadViaBackend({
+      jobId: params.job.jobId,
+      errorCode: 'YOUTUBE_DIRECT_UPLOAD_FAILED',
+      errorMessage: message,
+    });
+
+    if (failedBackendJob) {
+      return failedBackendJob;
+    }
+
+    const now = new Date().toISOString();
+    const nextStatuses = {
+      ...params.job.platformStatuses,
+      youtube: 'failed' as const,
+    };
+    return {
+      ...params.job,
+      platformStatuses: nextStatuses,
+      retryInformation: {
+        ...params.job.retryInformation,
+        youtube: {
+          ...params.job.retryInformation.youtube,
+          lastError: message,
+          lastErrorCode: 'YOUTUBE_DIRECT_UPLOAD_FAILED',
+          lastAttemptAt: now,
+        },
+      },
+      overallStatus: computeOverallStatus(nextStatuses),
+      updatedAt: now,
+    };
+  }
+}
+
+export async function uploadFacebookThumbnailViaBackend(params: {
+  jobId: string;
+  pageId?: string | null;
+  videoId: string;
+  thumbnailFile: File;
+}): Promise<{uploaded: boolean; warningCode?: string; warningMessage?: string}> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return {
+      uploaded: false,
+      warningCode: 'BACKEND_UNAVAILABLE',
+      warningMessage: 'Backend API unavailable for Facebook thumbnail upload.',
+    };
+  }
+
+  const pageQuery = params.pageId ? `&pageId=${encodeURIComponent(params.pageId)}` : '';
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/facebook/thumbnail?videoId=${encodeURIComponent(params.videoId)}${pageQuery}`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': params.thumbnailFile.type || 'image/jpeg',
+      },
+      body: params.thumbnailFile,
+    }
+  );
+
+  if (!response.ok) {
+    return {
+      uploaded: false,
+      warningCode: 'FACEBOOK_THUMBNAIL_HTTP_ERROR',
+      warningMessage: await parseBackendErrorMessage(
+        response,
+        'Custom thumbnail could not be uploaded to Facebook'
+      ),
+    };
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {uploaded?: boolean; warningCode?: string; warningMessage?: string};
+  };
+
+  return {
+    uploaded: Boolean(json.data?.uploaded),
+    warningCode: json.data?.warningCode,
+    warningMessage: json.data?.warningMessage,
+  };
+}
+
+export async function completeFacebookUploadViaBackend(params: {
+  jobId: string;
+  videoId: string;
+  uploadSessionId?: string | null;
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API is required to confirm Facebook upload completion.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/facebook/complete`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        videoId: params.videoId,
+        uploadSessionId: params.uploadSessionId ?? null,
+      }),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to verify uploaded Facebook video'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+
+  if (!json.success || !json.data?.job) {
+    throw new Error('Backend returned invalid response completing Facebook upload.');
+  }
+  return json.data.job;
+}
+
+export async function failFacebookUploadViaBackend(params: {
+  jobId: string;
+  errorCode?: string;
+  errorMessage: string;
+}): Promise<PublishingJobRecord | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/facebook/fail`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          errorCode: params.errorCode,
+          errorMessage: params.errorMessage.slice(0, 380),
+        }),
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      success: boolean;
+      data?: {job?: PublishingJobRecord};
+    };
+    return json.success && json.data?.job ? json.data.job : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runBrowserFacebookUploadSequence(params: {
+  job: PublishingJobRecord;
+  session: FacebookUploadSessionPayload;
+  videoFile: File;
+  thumbnailFile?: File | null;
+  onFacebookProgress?: (progress: FacebookUploadProgress) => void;
+  onFacebookThumbnailWarning?: (warningMessage: string) => void;
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend authentication required for Facebook upload.');
+  }
+
+  try {
+    if (params.session.publishingType === 'reel') {
+      await uploadReelFileToFacebookStream({
+        backendBaseUrl: baseUrl,
+        jobId: params.job.jobId,
+        pageId: params.session.pageId,
+        videoId: params.session.videoId,
+        idToken,
+        file: params.videoFile,
+        onProgress: params.onFacebookProgress,
+      });
+    } else {
+      if (!params.session.uploadSessionId) {
+        throw new Error('Facebook Page video upload session ID is missing.');
+      }
+      await uploadVideoFileToFacebookViaChunks({
+        backendBaseUrl: baseUrl,
+        jobId: params.job.jobId,
+        pageId: params.session.pageId,
+        uploadSessionId: params.session.uploadSessionId,
+        idToken,
+        file: params.videoFile,
+        chunkSizeBytes: params.session.recommendedChunkSizeBytes,
+        onProgress: params.onFacebookProgress,
+      });
+    }
+
+    if (params.thumbnailFile) {
+      params.onFacebookProgress?.({
+        phase: 'thumbnail',
+        percent: 100,
+        bytesUploaded: params.videoFile.size,
+        totalBytes: params.videoFile.size,
+        message: 'Uploading custom thumbnail to Facebook...',
+      });
+      try {
+        const thumbOutcome = await uploadFacebookThumbnailViaBackend({
+          jobId: params.job.jobId,
+          pageId: params.session.pageId,
+          videoId: params.session.videoId,
+          thumbnailFile: params.thumbnailFile,
+        });
+        if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
+          params.onFacebookThumbnailWarning?.(thumbOutcome.warningMessage);
+        }
+      } catch (thumbErr) {
+        const warnMsg =
+          thumbErr instanceof Error
+            ? thumbErr.message
+            : 'Facebook thumbnail upload failed, but your video upload finished.';
+        params.onFacebookThumbnailWarning?.(warnMsg);
+      }
+    }
+
+    params.onFacebookProgress?.({
+      phase: 'finalizing',
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message: 'Finalizing with Facebook Page & saving history...',
+    });
+
+    const completedJob = await completeFacebookUploadViaBackend({
+      jobId: params.job.jobId,
+      videoId: params.session.videoId,
+      uploadSessionId: params.session.uploadSessionId,
+    });
+
+    params.onFacebookProgress?.({
+      phase: 'completed',
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message:
+        completedJob.platformStatuses.facebook === 'scheduled'
+          ? 'Video uploaded and scheduled on Facebook Page.'
+          : 'Published to Facebook Page.',
+    });
+
+    return completedJob;
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Facebook Page video upload failed.';
+
+    params.onFacebookProgress?.({
+      phase: 'failed',
+      percent: 0,
+      bytesUploaded: 0,
+      totalBytes: params.videoFile.size,
+      message,
+    });
+
+    const failedBackendJob = await failFacebookUploadViaBackend({
+      jobId: params.job.jobId,
+      errorCode: 'FACEBOOK_DIRECT_UPLOAD_FAILED',
+      errorMessage: message,
+    });
+
+    if (failedBackendJob) {
+      return failedBackendJob;
+    }
+
+    const now = new Date().toISOString();
+    const nextStatuses = {
+      ...params.job.platformStatuses,
+      facebook: 'failed' as const,
+    };
+    return {
+      ...params.job,
+      platformStatuses: nextStatuses,
+      retryInformation: {
+        ...params.job.retryInformation,
+        facebook: {
+          ...params.job.retryInformation.facebook,
+          lastError: message,
+          lastErrorCode: 'FACEBOOK_DIRECT_UPLOAD_FAILED',
+          lastAttemptAt: now,
+        },
+      },
+      overallStatus: computeOverallStatus(nextStatuses),
+      updatedAt: now,
+    };
+  }
+}
+
+function mergeConcurrentUploadJobs(
+  baseJob: PublishingJobRecord,
+  updates: Array<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+): PublishingJobRecord {
+  if (updates.length === 0) return baseJob;
+  if (updates.length === 1) return updates[0]!.job;
+
+  let merged: PublishingJobRecord = {...baseJob};
+  for (const {platform, job} of updates) {
+    merged = {
+      ...merged,
+      youtubeContent:
+        platform === 'youtube' ? job.youtubeContent : merged.youtubeContent,
+      facebookContent:
+        platform === 'facebook' ? job.facebookContent : merged.facebookContent,
+      platformStatuses: {
+        ...merged.platformStatuses,
+        [platform]: job.platformStatuses[platform],
+      },
+      platformPostIds: {
+        ...merged.platformPostIds,
+        [platform]: job.platformPostIds[platform],
+      },
+      publishedUrls: {
+        ...merged.publishedUrls,
+        [platform]: job.publishedUrls[platform],
+      },
+      retryInformation: {
+        ...merged.retryInformation,
+        [platform]: job.retryInformation[platform],
+      },
+      ...(job.scheduleMode ? {scheduleMode: job.scheduleMode} : {}),
+      ...(job.scheduledAt ? {scheduledAt: merged.scheduledAt ?? job.scheduledAt} : {}),
+      ...(job.scheduleTimezone
+        ? {scheduleTimezone: merged.scheduleTimezone ?? job.scheduleTimezone}
+        : {}),
+      ...(job.platformScheduleTypes
+        ? {
+            platformScheduleTypes: {
+              ...(merged.platformScheduleTypes ?? {
+                youtube: 'none',
+                facebook: 'none',
+                instagram: 'none',
+              }),
+              [platform]: job.platformScheduleTypes[platform],
+            },
+          }
+        : {}),
+      updatedAt: job.updatedAt,
+    };
+  }
+  merged.overallStatus = computeOverallStatus(merged.platformStatuses);
+  merged.completedAt =
+    merged.overallStatus === 'published' ? merged.updatedAt : null;
+  return merged;
+}
+
 export async function submitPublishingJobToBackendOrHonestLocal(
   params: SubmitPublishingJobParams
 ): Promise<PublishingJobRecord> {
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
+  const deviceMediaIds = [
+    params.videoFileReference.deviceMediaId,
+    params.thumbnailReference?.deviceMediaId,
+  ];
+
+  const needsBrowserVideoFile =
+    params.mode === 'publish' &&
+    (params.youtubeContent.enabled || params.facebookContent.enabled);
+
+  const {videoFile, thumbnailFile} = needsBrowserVideoFile
+    ? await resolveLocalUploadFiles({
+        userId: params.userId,
+        videoFile: params.localVideoFile,
+        thumbnailFile: params.localThumbnailFile,
+        videoMediaId: params.videoFileReference.deviceMediaId,
+        thumbnailMediaId: params.thumbnailReference?.deviceMediaId,
+      })
+    : {
+        videoFile: params.localVideoFile ?? null,
+        thumbnailFile: params.localThumbnailFile ?? null,
+      };
 
   if (baseUrl && idToken) {
     try {
+      const willUploadYouTubeFromBrowser = Boolean(
+        params.mode === 'publish' && params.youtubeContent.enabled && videoFile
+      );
+      const willUploadFacebookFromBrowser = Boolean(
+        params.mode === 'publish' && params.facebookContent.enabled && videoFile
+      );
+
+      if (willUploadYouTubeFromBrowser) {
+        params.onYouTubeProgress?.({
+          phase: 'initiating',
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Initiating YouTube resumable upload session...',
+        });
+      }
+      if (willUploadFacebookFromBrowser) {
+        params.onFacebookProgress?.({
+          phase: 'initiating',
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Initiating Facebook Page upload session...',
+        });
+      }
+
       const response = await fetch(`${baseUrl}/api/v1/publishing/jobs`, {
         method: 'POST',
         headers: {
@@ -305,19 +1055,74 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           youtubeContent: params.youtubeContent,
           facebookContent: params.facebookContent,
           instagramContent: params.instagramContent,
+          deferYouTubeClientUpload: willUploadYouTubeFromBrowser,
+          deferFacebookClientUpload: willUploadFacebookFromBrowser,
         }),
       });
       if (response.ok) {
         const json = (await response.json()) as {
           success: boolean;
-          data?: {job?: PublishingJobRecord};
+          data?: {
+            job?: PublishingJobRecord;
+            youtubeUploadSession?: YouTubeUploadSessionPayload;
+            facebookUploadSession?: FacebookUploadSessionPayload;
+          };
         };
         if (json.success && json.data?.job) {
-          return json.data.job;
+          const initialJob = json.data.job;
+          await linkDeviceMediaToJob(params.userId, deviceMediaIds, initialJob.jobId);
+
+          const uploadTasks: Array<
+            Promise<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+          > = [];
+
+          if (json.data.youtubeUploadSession && videoFile) {
+            const ytSession = json.data.youtubeUploadSession;
+            uploadTasks.push(
+              runBrowserYouTubeResumableSequence({
+                job: initialJob,
+                session: ytSession,
+                videoFile,
+                thumbnailFile,
+                onYouTubeProgress: params.onYouTubeProgress,
+                onYouTubeThumbnailWarning: params.onYouTubeThumbnailWarning,
+              }).then((job) => ({platform: 'youtube', job}))
+            );
+          }
+
+          if (json.data.facebookUploadSession && videoFile) {
+            const fbSession = json.data.facebookUploadSession;
+            uploadTasks.push(
+              runBrowserFacebookUploadSequence({
+                job: initialJob,
+                session: fbSession,
+                videoFile,
+                thumbnailFile,
+                onFacebookProgress: params.onFacebookProgress,
+                onFacebookThumbnailWarning: params.onFacebookThumbnailWarning,
+              }).then((job) => ({platform: 'facebook', job}))
+            );
+          }
+
+          if (uploadTasks.length > 0) {
+            const completedList = await Promise.all(uploadTasks);
+            return mergeConcurrentUploadJobs(initialJob, completedList);
+          }
+
+          return initialJob;
         }
+      } else {
+        throw new Error(
+          await parseBackendErrorMessage(
+            response,
+            'Backend rejected publishing request'
+          )
+        );
       }
-    } catch {
-      // Fall through to honest validation / draft / integration_pending record
+    } catch (error) {
+      if (params.mode === 'publish' && error instanceof Error) {
+        throw error;
+      }
     }
   }
 
@@ -352,6 +1157,7 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       updatedAt: now,
       completedAt: null,
     };
+    await linkDeviceMediaToJob(params.userId, deviceMediaIds, draftJob.jobId);
     await saveDraftToFirestoreClient(draftJob);
     return draftJob;
   }
@@ -406,6 +1212,8 @@ export async function submitPublishingJobToBackendOrHonestLocal(
     instagram: igRes.status,
   };
 
+  await linkDeviceMediaToJob(params.userId, deviceMediaIds, jobId);
+
   return {
     jobId,
     userId: params.userId,
@@ -449,32 +1257,122 @@ export async function submitPublishingJobToBackendOrHonestLocal(
 export async function retryPublishingJobViaBackendOrHonestLocal(
   job: PublishingJobRecord,
   targetPlatforms: PlatformId[],
-  platforms: Record<PlatformId, PlatformAccount>
+  platforms: Record<PlatformId, PlatformAccount>,
+  options: RetryPublishingJobOptions = {}
 ): Promise<PublishingJobRecord> {
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
 
+  const shouldUploadYouTube = targetPlatforms.includes('youtube');
+  const shouldUploadFacebook = targetPlatforms.includes('facebook');
+  const {videoFile, thumbnailFile} =
+    shouldUploadYouTube || shouldUploadFacebook
+      ? await resolveLocalUploadFiles({
+          userId: job.userId,
+          videoFile: options.localVideoFile,
+          thumbnailFile: options.localThumbnailFile,
+          videoMediaId: job.videoFileReference.deviceMediaId,
+          thumbnailMediaId: job.thumbnailReference?.deviceMediaId,
+        })
+      : {videoFile: null, thumbnailFile: null};
+
   if (baseUrl && idToken) {
     try {
+      const deferYouTube = Boolean(shouldUploadYouTube && videoFile);
+      const deferFacebook = Boolean(shouldUploadFacebook && videoFile);
+      if (deferYouTube) {
+        options.onYouTubeProgress?.({
+          phase: 'initiating',
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Initiating YouTube retry upload session...',
+        });
+      }
+      if (deferFacebook) {
+        options.onFacebookProgress?.({
+          phase: 'initiating',
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Initiating Facebook retry upload session...',
+        });
+      }
+
       const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/${job.jobId}/retry`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({platforms: targetPlatforms}),
+        body: JSON.stringify({
+          platforms: targetPlatforms,
+          deferYouTubeClientUpload: deferYouTube,
+          deferFacebookClientUpload: deferFacebook,
+        }),
       });
       if (response.ok) {
         const json = (await response.json()) as {
           success: boolean;
-          data?: {job?: PublishingJobRecord};
+          data?: {
+            job?: PublishingJobRecord;
+            youtubeUploadSession?: YouTubeUploadSessionPayload;
+            facebookUploadSession?: FacebookUploadSessionPayload;
+          };
         };
         if (json.success && json.data?.job) {
-          return json.data.job;
+          const initialJob = json.data.job;
+          const uploadTasks: Array<
+            Promise<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+          > = [];
+
+          if (json.data.youtubeUploadSession && videoFile) {
+            const ytSession = json.data.youtubeUploadSession;
+            uploadTasks.push(
+              runBrowserYouTubeResumableSequence({
+                job: initialJob,
+                session: ytSession,
+                videoFile,
+                thumbnailFile,
+                onYouTubeProgress: options.onYouTubeProgress,
+                onYouTubeThumbnailWarning: options.onYouTubeThumbnailWarning,
+              }).then((updated) => ({platform: 'youtube', job: updated}))
+            );
+          }
+
+          if (json.data.facebookUploadSession && videoFile) {
+            const fbSession = json.data.facebookUploadSession;
+            uploadTasks.push(
+              runBrowserFacebookUploadSequence({
+                job: initialJob,
+                session: fbSession,
+                videoFile,
+                thumbnailFile,
+                onFacebookProgress: options.onFacebookProgress,
+                onFacebookThumbnailWarning: options.onFacebookThumbnailWarning,
+              }).then((updated) => ({platform: 'facebook', job: updated}))
+            );
+          }
+
+          if (uploadTasks.length > 0) {
+            const completedList = await Promise.all(uploadTasks);
+            return mergeConcurrentUploadJobs(initialJob, completedList);
+          }
+
+          return initialJob;
         }
+      } else {
+        throw new Error(
+          await parseBackendErrorMessage(
+            response,
+            'Backend rejected publishing retry request'
+          )
+        );
       }
-    } catch {
-      // Fallback honestly below
+    } catch (error) {
+      if (error instanceof Error) {
+        throw error;
+      }
     }
   }
 
@@ -527,6 +1425,8 @@ export interface BackendPlatformConnectionSummary {
   platform: PlatformId;
   accountId: string | null;
   accountName: string | null;
+  profilePictureUrl?: string | null;
+  pageCount?: number;
   connectionStatus:
     | 'connected'
     | 'disconnected'
@@ -537,6 +1437,15 @@ export interface BackendPlatformConnectionSummary {
   apiConfigured: boolean;
   requiredScopes: string[];
   note: string;
+}
+
+export interface FacebookPublicPageItem {
+  pageId: string;
+  pageName: string;
+  pictureUrl: string | null;
+  link: string | null;
+  tasks: string[];
+  isSelected: boolean;
 }
 
 interface BackendApiErrorPayload {
@@ -696,6 +1605,320 @@ export async function disconnectInstagramFromBackend(): Promise<{
 
   if (!json.success || !json.data?.connection) {
     throw new Error('Unexpected response while disconnecting Instagram.');
+  }
+
+  return {
+    disconnected: Boolean(json.data.disconnected),
+    connection: json.data.connection,
+  };
+}
+
+export async function startYouTubeOAuthFromBackend(): Promise<{
+  authorizeUrl: string;
+  redirectUri: string;
+  expiresAt: string;
+  scopes: string[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured for YouTube OAuth.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error(
+      'Sign in with your Google account first to connect your YouTube channel.'
+    );
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/youtube/oauth/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      origin: window.location.origin,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to start YouTube channel authorization'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      authorizeUrl?: string;
+      redirectUri?: string;
+      expiresAt?: string;
+      scopes?: string[];
+    };
+  };
+
+  if (!json.success || !json.data?.authorizeUrl) {
+    throw new Error('Backend did not return a valid YouTube authorization URL.');
+  }
+
+  return {
+    authorizeUrl: json.data.authorizeUrl,
+    redirectUri: json.data.redirectUri ?? '',
+    expiresAt: json.data.expiresAt ?? '',
+    scopes: Array.isArray(json.data.scopes) ? json.data.scopes : [],
+  };
+}
+
+export async function disconnectYouTubeFromBackend(): Promise<{
+  disconnected: boolean;
+  connection: BackendPlatformConnectionSummary;
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with Google first to disconnect YouTube.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/youtube/disconnect`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to disconnect YouTube channel'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      disconnected?: boolean;
+      connection?: BackendPlatformConnectionSummary;
+    };
+  };
+
+  if (!json.success || !json.data?.connection) {
+    throw new Error('Unexpected response while disconnecting YouTube.');
+  }
+
+  return {
+    disconnected: Boolean(json.data.disconnected),
+    connection: json.data.connection,
+  };
+}
+
+export async function startFacebookOAuthFromBackend(): Promise<{
+  authorizeUrl: string;
+  redirectUri: string;
+  expiresAt: string;
+  scopes: string[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured for Facebook Page OAuth.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error(
+      'Sign in with your Google account first to connect your Facebook Page.'
+    );
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/oauth/start`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      origin: window.location.origin,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to start Facebook Page authorization'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      authorizeUrl?: string;
+      redirectUri?: string;
+      expiresAt?: string;
+      scopes?: string[];
+    };
+  };
+
+  if (!json.success || !json.data?.authorizeUrl) {
+    throw new Error('Backend did not return a valid Facebook authorization URL.');
+  }
+
+  return {
+    authorizeUrl: json.data.authorizeUrl,
+    redirectUri: json.data.redirectUri ?? '',
+    expiresAt: json.data.expiresAt ?? '',
+    scopes: Array.isArray(json.data.scopes) ? json.data.scopes : [],
+  };
+}
+
+export async function fetchFacebookPagesFromBackend(): Promise<{
+  connectionStatus: 'connected' | 'disconnected' | 'expired';
+  activePageId: string | null;
+  pages: FacebookPublicPageItem[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return {
+      connectionStatus: 'disconnected',
+      activePageId: null,
+      pages: [],
+    };
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/pages`, {
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to fetch connected Facebook Pages')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      connectionStatus?: 'connected' | 'disconnected' | 'expired';
+      activePageId?: string | null;
+      pages?: FacebookPublicPageItem[];
+    };
+  };
+
+  return {
+    connectionStatus: json.data?.connectionStatus ?? 'disconnected',
+    activePageId: json.data?.activePageId ?? null,
+    pages: Array.isArray(json.data?.pages) ? json.data.pages : [],
+  };
+}
+
+export async function selectFacebookPageFromBackend(pageId: string): Promise<{
+  connection: BackendPlatformConnectionSummary;
+  activePageId: string;
+  pages: FacebookPublicPageItem[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error('Backend API URL (VITE_BACKEND_API_URL) is not configured.');
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with Google first to select a Facebook Page.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/pages/select`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({pageId}),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to select Facebook Page')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      connection?: BackendPlatformConnectionSummary;
+      activePageId?: string;
+      pages?: FacebookPublicPageItem[];
+    };
+  };
+
+  if (!json.success || !json.data?.connection) {
+    throw new Error('Unexpected response while switching Facebook Page.');
+  }
+
+  return {
+    connection: json.data.connection,
+    activePageId: json.data.activePageId ?? pageId,
+    pages: Array.isArray(json.data.pages) ? json.data.pages : [],
+  };
+}
+
+export async function disconnectFacebookFromBackend(): Promise<{
+  disconnected: boolean;
+  connection: BackendPlatformConnectionSummary;
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error('Backend API URL (VITE_BACKEND_API_URL) is not configured.');
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with Google first to disconnect Facebook Page.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/disconnect`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to disconnect Facebook Page'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      disconnected?: boolean;
+      connection?: BackendPlatformConnectionSummary;
+    };
+  };
+
+  if (!json.success || !json.data?.connection) {
+    throw new Error('Unexpected response while disconnecting Facebook Page.');
   }
 
   return {

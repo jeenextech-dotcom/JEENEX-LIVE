@@ -1,0 +1,1108 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import type {AddressInfo} from 'node:net';
+import {after, before, describe, it} from 'node:test';
+import {Router} from 'express';
+import {createApp} from '../src/app.js';
+import {resetEnvCacheForTests} from '../src/config/env.js';
+import {closePool} from '../src/db/pool.js';
+import {createPlatformsRouter} from '../src/routes/v1/platforms.js';
+import {createPublishRouter} from '../src/routes/v1/publish.js';
+import {decryptToken} from '../src/security/tokenEncryption.js';
+import {
+  FACEBOOK_OAUTH_CALLBACK_PATH,
+  FACEBOOK_OAUTH_SCOPES,
+  handleFacebookOAuthCallback,
+  InMemoryFacebookConnectionStore,
+  startFacebookOAuthFlow,
+} from '../src/services/platforms/facebookOAuthService.js';
+import {InMemoryOAuthStateStore} from '../src/services/platforms/instagramOAuthService.js';
+import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
+import type {ContentLibraryRecord, PublishingJobRecord} from '../src/types/publishing.js';
+
+class InMemoryPublishingStore implements PublishingStore {
+  public jobs = new Map<string, PublishingJobRecord>();
+  public library = new Map<string, ContentLibraryRecord>();
+  public audits: Array<{userId: string; action: string; metadata: Record<string, unknown>}> = [];
+
+  async getJobById(jobId: string): Promise<PublishingJobRecord | null> {
+    const found = this.jobs.get(jobId);
+    return found ? structuredClone(found) : null;
+  }
+
+  async findJobByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string
+  ): Promise<PublishingJobRecord | null> {
+    for (const job of this.jobs.values()) {
+      if (job.userId === userId && job.idempotencyKey === idempotencyKey) {
+        return structuredClone(job);
+      }
+    }
+    return null;
+  }
+
+  async listJobsByUser(userId: string, limitCount = 50): Promise<PublishingJobRecord[]> {
+    return Array.from(this.jobs.values())
+      .filter((job) => job.userId === userId)
+      .slice(0, limitCount)
+      .map((job) => structuredClone(job));
+  }
+
+  async listDueScheduledJobs(): Promise<PublishingJobRecord[]> {
+    return [];
+  }
+
+  async acquireScheduleLock(): Promise<PublishingJobRecord | null> {
+    return null;
+  }
+
+  async saveJob(job: PublishingJobRecord): Promise<void> {
+    this.jobs.set(job.jobId, structuredClone(job));
+  }
+
+  async upsertContentLibrary(item: ContentLibraryRecord): Promise<void> {
+    this.library.set(item.contentId, structuredClone(item));
+  }
+
+  async appendAuditLog(
+    userId: string,
+    action: string,
+    metadata: Record<string, unknown>
+  ): Promise<void> {
+    this.audits.push({userId, action, metadata});
+  }
+}
+
+describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Upload, and Error Handling', () => {
+  const TEST_ENCRYPTION_KEY = crypto.randomBytes(32).toString('hex');
+  const TEST_META_APP_ID = '987654321012345';
+  const TEST_META_APP_SECRET = 'meta_app_super_secret_value_for_tests';
+  const EXPECTED_REDIRECT_URI = `https://jeenex-live-backend.onrender.com${FACEBOOK_OAUTH_CALLBACK_PATH}`;
+  const PAGE_ONE_ID = '102938475610';
+  const PAGE_TWO_ID = '203948576120';
+
+  let baseUrl = '';
+  let closeServer: () => Promise<void>;
+  let stateStore: InMemoryOAuthStateStore;
+  let facebookConnectionStore: InMemoryFacebookConnectionStore;
+  let publishingStore: InMemoryPublishingStore;
+
+  let oauthScenario:
+    | 'success_two_pages'
+    | 'declined_permission'
+    | 'no_pages'
+    | 'token_error' = 'success_two_pages';
+
+  let uploadErrorScenario:
+    | 'none'
+    | 'expired_190'
+    | 'permission_200' = 'none';
+
+  let revokeCalled = false;
+  let capturedChunkPageId = '';
+  let capturedChunkSessionId = '';
+  let capturedChunkStartOffset = '';
+  let capturedChunkBytes = 0;
+  let capturedReelRuploadUrl = '';
+  let capturedReelAuthHeader = '';
+  let capturedReelFileSize = '';
+  let capturedReelBytes = 0;
+  let capturedThumbBytes = 0;
+  let capturedVideoFinishBody: URLSearchParams | null = null;
+  let capturedReelFinishBody: URLSearchParams | null = null;
+
+  const mockFetch: typeof fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : input.toString();
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/oauth/access_token')) {
+      const parsed = new URL(urlStr);
+      if (parsed.searchParams.get('grant_type') === 'fb_exchange_token') {
+        return new Response(
+          JSON.stringify({
+            access_token: 'fb_long_lived_user_token_secret',
+            token_type: 'bearer',
+            expires_in: 5184000,
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (oauthScenario === 'token_error') {
+        return new Response(
+          JSON.stringify({
+            error: {message: 'Invalid verification code format.', code: 100},
+          }),
+          {status: 400, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      assert.equal(parsed.searchParams.get('client_id'), TEST_META_APP_ID);
+      assert.equal(parsed.searchParams.get('client_secret'), TEST_META_APP_SECRET);
+
+      return new Response(
+        JSON.stringify({
+          access_token: 'fb_short_lived_user_token',
+          token_type: 'bearer',
+          expires_in: 3600,
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr === 'https://graph.facebook.com/v25.0/me/permissions') {
+      if ((init?.method ?? 'GET').toUpperCase() === 'DELETE') {
+        revokeCalled = true;
+        return new Response(JSON.stringify({success: true}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
+      if (oauthScenario === 'declined_permission') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {permission: 'pages_show_list', status: 'granted'},
+              {permission: 'publish_video', status: 'declined'},
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      return new Response(
+        JSON.stringify({
+          data: FACEBOOK_OAUTH_SCOPES.map((perm) => ({
+            permission: perm,
+            status: 'granted',
+          })),
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/accounts')) {
+      if (oauthScenario === 'no_pages') {
+        return new Response(JSON.stringify({data: []}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: PAGE_ONE_ID,
+              name: 'JEENEX Creator Page',
+              access_token: 'fb_page_one_secret_token',
+              link: 'https://www.facebook.com/jeenexcreator',
+              picture: {data: {url: 'https://graph.facebook.com/page1/pic.jpg'}},
+              tasks: ['MANAGE', 'CREATE_CONTENT'],
+            },
+            {
+              id: PAGE_TWO_ID,
+              name: 'JEENEX Gaming Live',
+              access_token: 'fb_page_two_secret_token',
+              link: 'https://www.facebook.com/jeenexgaming',
+              picture: {data: {url: 'https://graph.facebook.com/page2/pic.jpg'}},
+              tasks: ['CREATE_CONTENT'],
+            },
+          ],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    // Meta Graph Video upload phases (start, transfer, finish)
+    if (
+      urlStr.startsWith('https://graph-video.facebook.com/v25.0/') &&
+      urlStr.endsWith('/videos')
+    ) {
+      if (uploadErrorScenario === 'expired_190') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: 'Error validating access token: Session has expired.',
+              type: 'OAuthException',
+              code: 190,
+            },
+          }),
+          {status: 400, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (uploadErrorScenario === 'permission_200') {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: '(#200) Permissions error: publish_video required via App Review.',
+              type: 'OAuthException',
+              code: 200,
+            },
+          }),
+          {status: 403, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (init?.body instanceof FormData) {
+        capturedChunkPageId = urlStr.split('/')[4] ?? '';
+        capturedChunkSessionId = String(init.body.get('upload_session_id') ?? '');
+        capturedChunkStartOffset = String(init.body.get('start_offset') ?? '');
+        const chunkBlob = init.body.get('video_file_chunk') as Blob | null;
+        capturedChunkBytes = chunkBlob ? chunkBlob.size : 0;
+        return new Response(
+          JSON.stringify({
+            start_offset: String(Number(capturedChunkStartOffset) + capturedChunkBytes),
+            end_offset: String(Number(capturedChunkStartOffset) + capturedChunkBytes),
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      const params = new URLSearchParams(String(init?.body ?? ''));
+      const phase = params.get('upload_phase');
+      if (phase === 'start') {
+        return new Response(
+          JSON.stringify({
+            upload_session_id: 'fb_session_998877',
+            video_id: '554433221100',
+            start_offset: '0',
+            end_offset: params.get('file_size'),
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (phase === 'finish') {
+        capturedVideoFinishBody = params;
+        return new Response(JSON.stringify({success: true}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+    }
+
+    // Meta Reels start & finish
+    if (
+      urlStr.startsWith('https://graph.facebook.com/v25.0/') &&
+      urlStr.endsWith('/video_reels')
+    ) {
+      const params = new URLSearchParams(String(init?.body ?? ''));
+      const phase = params.get('upload_phase');
+      if (phase === 'start') {
+        return new Response(
+          JSON.stringify({
+            video_id: '778899665544',
+            upload_url: 'https://rupload.facebook.com/video-upload/v25.0/778899665544',
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (phase === 'finish') {
+        capturedReelFinishBody = params;
+        return new Response(JSON.stringify({success: true, post_id: '778899665544'}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+    }
+
+    // Meta Reels rupload streaming binary
+    if (urlStr.startsWith('https://rupload.facebook.com/video-upload/v25.0/')) {
+      const headers = new Headers(init?.headers);
+      capturedReelRuploadUrl = urlStr;
+      capturedReelAuthHeader = headers.get('authorization') ?? '';
+      capturedReelFileSize = headers.get('file_size') ?? '';
+      if (init?.body && typeof (init.body as ReadableStream).getReader === 'function') {
+        const reader = (init.body as ReadableStream<Uint8Array>).getReader();
+        let total = 0;
+        while (true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          total += value.byteLength;
+        }
+        capturedReelBytes = total;
+      } else if (init?.body instanceof Uint8Array) {
+        capturedReelBytes = init.body.byteLength;
+      }
+      return new Response(JSON.stringify({success: true}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+
+    // Meta video thumbnail upload
+    if (
+      urlStr.startsWith('https://graph.facebook.com/v25.0/') &&
+      urlStr.endsWith('/thumbnails')
+    ) {
+      assert.ok(init?.body instanceof FormData);
+      const source = init.body.get('source') as Blob | null;
+      capturedThumbBytes = source ? source.size : 0;
+      return new Response(JSON.stringify({id: 'fb_thumb_123', success: true}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }
+
+    // Meta video permalink lookup
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/554433221100?')) {
+      return new Response(
+        JSON.stringify({
+          id: '554433221100',
+          permalink_url: '/jeenexgaming/videos/554433221100/',
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/778899665544?')) {
+      return new Response(
+        JSON.stringify({
+          id: '778899665544',
+          permalink_url: 'https://www.facebook.com/reel/778899665544',
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    return new Response(
+      JSON.stringify({error: {message: `Unexpected fetch URL in FB test: ${urlStr}`}}),
+      {status: 500}
+    );
+  };
+
+  before(async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.FRONTEND_URL = 'https://jeenex-live.onrender.com';
+    process.env.BACKEND_URL = 'https://jeenex-live-backend.onrender.com';
+    process.env.META_APP_ID = TEST_META_APP_ID;
+    process.env.META_APP_SECRET = TEST_META_APP_SECRET;
+    process.env.TOKEN_ENCRYPTION_KEY = TEST_ENCRYPTION_KEY;
+    delete process.env.FACEBOOK_OAUTH_REDIRECT_URI;
+    delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    resetEnvCacheForTests();
+
+    stateStore = new InMemoryOAuthStateStore();
+    facebookConnectionStore = new InMemoryFacebookConnectionStore();
+    publishingStore = new InMemoryPublishingStore();
+
+    const verifyToken = async (token: string) => {
+      if (token === 'valid-fb-user-1') {
+        return {uid: 'fb-user-1', email: 'creator1@jeenex.tech'};
+      }
+      if (token === 'valid-fb-user-2') {
+        return {uid: 'fb-user-2', email: 'creator2@jeenex.tech'};
+      }
+      throw new Error('Invalid Firebase ID token');
+    };
+
+    const extraRouter = Router();
+    extraRouter.use(
+      '/test-platforms',
+      createPlatformsRouter({
+        stateStore,
+        facebookConnectionStore,
+        fetchFn: mockFetch,
+        verifyToken,
+      })
+    );
+    extraRouter.use(
+      '/test-publishing',
+      createPublishRouter({
+        store: publishingStore,
+        facebookConnectionStore,
+        fetchFn: mockFetch,
+        verifyToken,
+      })
+    );
+
+    const app = createApp(extraRouter);
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${addr.port}`;
+    closeServer = () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+  });
+
+  after(async () => {
+    await closeServer();
+    await closePool();
+    delete process.env.META_APP_ID;
+    delete process.env.META_APP_SECRET;
+    delete process.env.FACEBOOK_OAUTH_REDIRECT_URI;
+    delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+    delete process.env.BACKEND_URL;
+    delete process.env.TOKEN_ENCRYPTION_KEY;
+    resetEnvCacheForTests();
+  });
+
+  it('1. Rejects unauthenticated Facebook routes and reports 503 when Meta credentials are missing', async () => {
+    const startNoAuth = await fetch(`${baseUrl}/api/v1/platforms/facebook/oauth/start`, {
+      method: 'POST',
+    });
+    assert.equal(startNoAuth.status, 401);
+
+    const pagesNoAuth = await fetch(`${baseUrl}/api/v1/platforms/facebook/pages`);
+    assert.equal(pagesNoAuth.status, 401);
+
+    const selectNoAuth = await fetch(`${baseUrl}/api/v1/platforms/facebook/pages/select`, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({pageId: PAGE_ONE_ID}),
+    });
+    assert.equal(selectNoAuth.status, 401);
+
+    const discNoAuth = await fetch(`${baseUrl}/api/v1/platforms/facebook/disconnect`, {
+      method: 'POST',
+    });
+    assert.equal(discNoAuth.status, 401);
+
+    const chunkNoAuth = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/job_123/facebook/chunk?uploadSessionId=s1&startOffset=0`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/octet-stream'},
+        body: new Uint8Array([1, 2, 3]),
+      }
+    );
+    assert.equal(chunkNoAuth.status, 401);
+
+    const reelNoAuth = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/job_123/facebook/reel-upload?videoId=778899665544`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/octet-stream'},
+        body: new Uint8Array([1, 2, 3]),
+      }
+    );
+    assert.equal(reelNoAuth.status, 401);
+
+    const completeNoAuth = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/job_123/facebook/complete`,
+      {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({videoId: '554433221100'}),
+      }
+    );
+    assert.equal(completeNoAuth.status, 401);
+
+    const savedId = process.env.META_APP_ID;
+    delete process.env.META_APP_ID;
+    resetEnvCacheForTests();
+    try {
+      const statusRes = await fetch(`${baseUrl}/api/v1/status`);
+      const statusJson = (await statusRes.json()) as {
+        data: {capabilities: {facebookOAuthEnabled: boolean}};
+      };
+      assert.equal(statusJson.data.capabilities.facebookOAuthEnabled, false);
+
+      const startMissing = await fetch(
+        `${baseUrl}/api/v1/test-platforms/facebook/oauth/start`,
+        {
+          method: 'POST',
+          headers: {Authorization: 'Bearer valid-fb-user-1'},
+        }
+      );
+      assert.equal(startMissing.status, 503);
+      const startMissingJson = (await startMissing.json()) as {error: {code: string}};
+      assert.equal(startMissingJson.error.code, 'FACEBOOK_OAUTH_NOT_CONFIGURED');
+    } finally {
+      process.env.META_APP_ID = savedId;
+      resetEnvCacheForTests();
+    }
+  });
+
+  it('2. Generates Meta Facebook OAuth URL with minimal permissions, CSRF state, and safe return origin', async () => {
+    const statusRes = await fetch(`${baseUrl}/api/v1/status`);
+    const statusJson = (await statusRes.json()) as {
+      data: {capabilities: {facebookOAuthEnabled: boolean}};
+    };
+    assert.equal(statusJson.data.capabilities.facebookOAuthEnabled, true);
+
+    const startRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/oauth/start`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({origin: 'https://evil-attacker.example.com'}),
+    });
+    assert.equal(startRes.status, 200);
+    const body = (await startRes.json()) as {
+      success: boolean;
+      data: {authorizeUrl: string; redirectUri: string; scopes: string[]};
+    };
+
+    assert.equal(body.success, true);
+    assert.equal(body.data.redirectUri, EXPECTED_REDIRECT_URI);
+    assert.deepEqual(body.data.scopes, [...FACEBOOK_OAUTH_SCOPES]);
+
+    const authUrl = new URL(body.data.authorizeUrl);
+    assert.equal(authUrl.origin, 'https://www.facebook.com');
+    assert.equal(authUrl.pathname, '/v25.0/dialog/oauth');
+    assert.equal(authUrl.searchParams.get('client_id'), TEST_META_APP_ID);
+    assert.equal(authUrl.searchParams.get('redirect_uri'), EXPECTED_REDIRECT_URI);
+    assert.equal(authUrl.searchParams.get('response_type'), 'code');
+    assert.deepEqual(
+      authUrl.searchParams.get('scope')?.split(','),
+      [...FACEBOOK_OAUTH_SCOPES]
+    );
+    assert.equal((authUrl.searchParams.get('state') ?? '').split('.').length, 3);
+  });
+
+  it('3. Validates CSRF tampering/replay, declined permissions, zero pages, encrypts Page tokens, switches active Page, and prevents token leaks', async () => {
+    // Tampered state fails
+    const tampered = await handleFacebookOAuthCallback(
+      {code: 'fb_code', state: 'bad.1700000000000.invalidsig'},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(tampered.ok, false);
+    if (!tampered.ok) {
+      assert.equal(tampered.errorCode, 'INVALID_OAUTH_STATE');
+    }
+
+    // Declined permissions fail cleanly
+    oauthScenario = 'declined_permission';
+    const decFlow = await startFacebookOAuthFlow({userId: 'fb-user-1'}, {stateStore});
+    const decRes = await handleFacebookOAuthCallback(
+      {code: 'fb_code_dec', state: decFlow.state},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(decRes.ok, false);
+    if (!decRes.ok) {
+      assert.equal(decRes.errorCode, 'FACEBOOK_PERMISSIONS_DECLINED');
+    }
+
+    // Zero managed pages fails cleanly
+    oauthScenario = 'no_pages';
+    const noPagesFlow = await startFacebookOAuthFlow({userId: 'fb-user-1'}, {stateStore});
+    const noPagesRes = await handleFacebookOAuthCallback(
+      {code: 'fb_code_none', state: noPagesFlow.state},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(noPagesRes.ok, false);
+    if (!noPagesRes.ok) {
+      assert.equal(noPagesRes.errorCode, 'FACEBOOK_NO_PAGES_FOUND');
+    }
+
+    // Successful HTTP callback with 2 Pages redirects & encrypts tokens
+    oauthScenario = 'success_two_pages';
+    const startRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/oauth/start`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({origin: 'https://jeenex-live.onrender.com'}),
+    });
+    const startJson = (await startRes.json()) as {data: {authorizeUrl: string}};
+    const state = new URL(startJson.data.authorizeUrl).searchParams.get('state')!;
+
+    const cbRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/facebook/oauth/callback?code=fb_ok_code&state=${encodeURIComponent(state)}`,
+      {redirect: 'manual'}
+    );
+    assert.equal(cbRes.status, 302);
+    const redirectUrl = new URL(cbRes.headers.get('location')!);
+    assert.equal(redirectUrl.origin, 'https://jeenex-live.onrender.com');
+    assert.equal(redirectUrl.searchParams.get('facebook_oauth'), 'connected');
+    assert.equal(redirectUrl.searchParams.get('fb_page'), 'JEENEX Creator Page');
+    assert.equal(redirectUrl.searchParams.get('fb_pages'), '2');
+
+    // Replay blocked
+    const replayRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/facebook/oauth/callback?code=fb_ok_code&state=${encodeURIComponent(state)}`,
+      {headers: {Accept: 'application/json'}}
+    );
+    assert.equal(replayRes.status, 401);
+
+    // Encrypted tokens stored properly & zero leakage on public endpoints
+    const saved = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-1');
+    assert.ok(saved?.encryptedAccessToken);
+    assert.ok(saved?.encryptedUserAccessToken);
+    assert.equal(
+      decryptToken(saved.encryptedAccessToken, {aad: 'fb-user-1:facebook'}),
+      'fb_page_one_secret_token'
+    );
+    assert.equal(
+      decryptToken(saved.encryptedUserAccessToken, {aad: 'fb-user-1:facebook:user'}),
+      'fb_long_lived_user_token_secret'
+    );
+
+    const connRes = await fetch(`${baseUrl}/api/v1/test-platforms/connections`, {
+      headers: {Authorization: 'Bearer valid-fb-user-1'},
+    });
+    const connText = await connRes.text();
+    assert.equal(connRes.status, 200);
+    assert.ok(!connText.includes('fb_page_one_secret_token'));
+    assert.ok(!connText.includes('fb_long_lived_user_token_secret'));
+
+    const pagesRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/pages`, {
+      headers: {Authorization: 'Bearer valid-fb-user-1'},
+    });
+    const pagesText = await pagesRes.text();
+    assert.equal(pagesRes.status, 200);
+    assert.ok(!pagesText.includes('fb_page_one_secret_token'));
+    assert.ok(!pagesText.includes('fb_page_two_secret_token'));
+    const pagesJson = JSON.parse(pagesText) as {
+      data: {activePageId: string; pages: Array<{pageId: string; isSelected: boolean}>};
+    };
+    assert.equal(pagesJson.data.activePageId, PAGE_ONE_ID);
+    assert.equal(pagesJson.data.pages.length, 2);
+
+    // Switch active Facebook Page to Page 2
+    const switchRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/pages/select`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({pageId: PAGE_TWO_ID}),
+    });
+    assert.equal(switchRes.status, 200);
+    const switchJson = (await switchRes.json()) as {
+      data: {activePageId: string; connection: {accountName: string; accountId: string}};
+    };
+    assert.equal(switchJson.data.activePageId, PAGE_TWO_ID);
+    assert.equal(switchJson.data.connection.accountName, 'JEENEX Gaming Live');
+
+    const updatedRec = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-1');
+    assert.ok(updatedRec?.encryptedAccessToken);
+    assert.equal(
+      decryptToken(updatedRec.encryptedAccessToken, {aad: 'fb-user-1:facebook'}),
+      'fb_page_two_secret_token'
+    );
+  });
+
+  it('4. Publishes Facebook Page Video via chunked upload + thumbnail + scheduling & saves canonical URL', async () => {
+    const futureSchedule = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+    const createRes = await fetch(`${baseUrl}/api/v1/test-publishing/jobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'idem_fb_video_001',
+        mode: 'publish',
+        sourceType: 'video',
+        deferFacebookClientUpload: true,
+        videoFileReference: {
+          fileName: 'gaming_highlight.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: 1024,
+          durationSeconds: 185,
+          width: 1920,
+          height: 1080,
+          aspectRatio: '16:9',
+          storageProvider: 'local_device_reference',
+          deviceMediaId: 'dev_fb_vid_1',
+          temporaryMediaUrl: null,
+        },
+        thumbnailReference: {
+          fileName: 'fb_thumb.jpg',
+          mimeType: 'image/jpeg',
+          width: 1280,
+          height: 720,
+          deviceMediaId: 'dev_fb_thumb_1',
+        },
+        youtubeContent: {
+          enabled: false,
+          title: '',
+          description: '',
+          hashtags: [],
+          tags: [],
+          privacy: 'public',
+        },
+        facebookContent: {
+          enabled: true,
+          pageId: PAGE_TWO_ID,
+          title: 'Evening Live Highlights',
+          caption: 'Best moments from tonight.',
+          hashtags: ['#Gaming', '#JeenexLive'],
+          publishingType: 'video',
+          publishAt: futureSchedule,
+          scheduleTimezone: 'Asia/Kolkata',
+        },
+        instagramContent: {
+          enabled: false,
+          caption: '',
+          hashtags: [],
+          shareToFeed: true,
+        },
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    const createJson = (await createRes.json()) as {
+      data: {
+        job: PublishingJobRecord;
+        facebookUploadSession?: {
+          pageId: string;
+          publishingType: string;
+          uploadSessionId: string;
+          videoId: string;
+        };
+      };
+    };
+
+    const jobId = createJson.data.job.jobId;
+    const session = createJson.data.facebookUploadSession!;
+    assert.equal(createJson.data.job.platformStatuses.facebook, 'uploading');
+    assert.equal(session.pageId, PAGE_TWO_ID);
+    assert.equal(session.publishingType, 'video');
+    assert.equal(session.uploadSessionId, 'fb_session_998877');
+    assert.equal(session.videoId, '554433221100');
+
+    // Cross-user chunk transfer blocked (404)
+    const crossChunk = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/chunk?uploadSessionId=${session.uploadSessionId}&startOffset=0&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-2',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(1024),
+      }
+    );
+    assert.equal(crossChunk.status, 404);
+
+    // Valid chunk transfer
+    const chunkRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/chunk?uploadSessionId=${session.uploadSessionId}&startOffset=0&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(1024),
+      }
+    );
+    assert.equal(chunkRes.status, 200);
+    assert.equal(capturedChunkPageId, PAGE_TWO_ID);
+    assert.equal(capturedChunkSessionId, 'fb_session_998877');
+    assert.equal(capturedChunkBytes, 1024);
+
+    // Custom thumbnail upload
+    const thumbRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/thumbnail?videoId=${session.videoId}&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'image/jpeg',
+        },
+        body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]),
+      }
+    );
+    assert.equal(thumbRes.status, 200);
+    const thumbJson = (await thumbRes.json()) as {data: {uploaded: boolean}};
+    assert.equal(thumbJson.data.uploaded, true);
+    assert.equal(capturedThumbBytes, 6);
+
+    // Complete Page Video upload (scheduled)
+    const completeRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          videoId: session.videoId,
+          uploadSessionId: session.uploadSessionId,
+        }),
+      }
+    );
+    assert.equal(completeRes.status, 200);
+    const completeJson = (await completeRes.json()) as {data: {job: PublishingJobRecord}};
+    assert.equal(completeJson.data.job.platformStatuses.facebook, 'scheduled');
+    assert.equal(
+      completeJson.data.job.publishedUrls.facebook,
+      'https://www.facebook.com/jeenexgaming/videos/554433221100/'
+    );
+    assert.equal(capturedVideoFinishBody?.get('published'), 'false');
+    assert.ok(capturedVideoFinishBody?.get('scheduled_publish_time'));
+
+    // Duplicate protection rejects completion with another videoId
+    const dupComplete = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          videoId: '99999999999',
+          uploadSessionId: session.uploadSessionId,
+        }),
+      }
+    );
+    assert.equal(dupComplete.status, 409);
+  });
+
+  it('5. Publishes Facebook Reel via rupload streaming, retries interrupted upload, handles code 200/190 errors, and revokes on disconnect', async () => {
+    const createReelRes = await fetch(`${baseUrl}/api/v1/test-publishing/jobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'idem_fb_reel_001',
+        mode: 'publish',
+        sourceType: 'short',
+        deferFacebookClientUpload: true,
+        videoFileReference: {
+          fileName: 'vertical_reel.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: 2048,
+          durationSeconds: 32,
+          width: 1080,
+          height: 1920,
+          aspectRatio: '9:16',
+          storageProvider: 'local_device_reference',
+          deviceMediaId: 'dev_fb_reel_1',
+          temporaryMediaUrl: null,
+        },
+        thumbnailReference: null,
+        youtubeContent: {
+          enabled: false,
+          title: '',
+          description: '',
+          hashtags: [],
+          tags: [],
+          privacy: 'public',
+        },
+        facebookContent: {
+          enabled: true,
+          pageId: PAGE_TWO_ID,
+          title: 'Quick Reel Tip',
+          caption: 'Vertical 9:16 demo reel.',
+          hashtags: ['#Reels'],
+          publishingType: 'reel',
+        },
+        instagramContent: {
+          enabled: false,
+          caption: '',
+          hashtags: [],
+          shareToFeed: true,
+        },
+      }),
+    });
+    assert.equal(createReelRes.status, 200);
+    const createReelJson = (await createReelRes.json()) as {
+      data: {
+        job: PublishingJobRecord;
+        facebookUploadSession?: {videoId: string; publishingType: string};
+      };
+    };
+    const jobId = createReelJson.data.job.jobId;
+    const videoId = createReelJson.data.facebookUploadSession!.videoId;
+    assert.equal(createReelJson.data.facebookUploadSession?.publishingType, 'reel');
+
+    // Simulate interrupted upload failure -> retry -> stream binary -> complete
+    const failRes = await fetch(`${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/fail`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        errorCode: 'FACEBOOK_DIRECT_UPLOAD_FAILED',
+        errorMessage: 'Mobile network dropped mid-stream.',
+      }),
+    });
+    assert.equal(failRes.status, 200);
+    const failJson = (await failRes.json()) as {data: {job: PublishingJobRecord}};
+    assert.equal(failJson.data.job.platformStatuses.facebook, 'failed');
+
+    const retryRes = await fetch(`${baseUrl}/api/v1/test-publishing/jobs/${jobId}/retry`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({platforms: ['facebook'], deferFacebookClientUpload: true}),
+    });
+    assert.equal(retryRes.status, 200);
+    const retryJson = (await retryRes.json()) as {
+      data: {facebookUploadSession?: {videoId: string}};
+    };
+    assert.equal(retryJson.data.facebookUploadSession?.videoId, videoId);
+
+    const streamRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/reel-upload?videoId=${videoId}&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(2048),
+      }
+    );
+    assert.equal(streamRes.status, 200);
+    assert.equal(
+      capturedReelRuploadUrl,
+      `https://rupload.facebook.com/video-upload/v25.0/${videoId}`
+    );
+    assert.equal(capturedReelAuthHeader, 'OAuth fb_page_two_secret_token');
+    assert.equal(capturedReelFileSize, '2048');
+    assert.equal(capturedReelBytes, 2048);
+
+    const completeReelRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/complete`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({videoId}),
+      }
+    );
+    assert.equal(completeReelRes.status, 200);
+    const completedReel = (await completeReelRes.json()) as {
+      data: {job: PublishingJobRecord};
+    };
+    assert.equal(completedReel.data.job.platformStatuses.facebook, 'published');
+    assert.equal(
+      completedReel.data.job.publishedUrls.facebook,
+      'https://www.facebook.com/reel/778899665544'
+    );
+    assert.equal(capturedReelFinishBody?.get('video_state'), 'PUBLISHED');
+
+    // Duplicate protection rejects post-publish upload calls with 409
+    const dupChunkRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${jobId}/facebook/chunk?uploadSessionId=fb_session_998877&startOffset=0&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(512),
+      }
+    );
+    assert.equal(dupChunkRes.status, 409);
+
+    // Create a fresh active upload job to verify Meta permission (code 200 -> 403) and expired token (code 190 -> 401)
+    const errJobRes = await fetch(`${baseUrl}/api/v1/test-publishing/jobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer valid-fb-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        idempotencyKey: 'idem_fb_err_001',
+        mode: 'publish',
+        sourceType: 'video',
+        deferFacebookClientUpload: true,
+        videoFileReference: {
+          fileName: 'err_test.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: 1024,
+          durationSeconds: 30,
+          width: 1280,
+          height: 720,
+          aspectRatio: '16:9',
+          storageProvider: 'local_device_reference',
+          deviceMediaId: 'dev_fb_err_1',
+          temporaryMediaUrl: null,
+        },
+        thumbnailReference: null,
+        youtubeContent: {
+          enabled: false,
+          title: '',
+          description: '',
+          hashtags: [],
+          tags: [],
+          privacy: 'public',
+        },
+        facebookContent: {
+          enabled: true,
+          pageId: PAGE_TWO_ID,
+          title: 'Error Path Video',
+          caption: 'Testing Meta error codes',
+          hashtags: [],
+          publishingType: 'video',
+        },
+        instagramContent: {
+          enabled: false,
+          caption: '',
+          hashtags: [],
+          shareToFeed: true,
+        },
+      }),
+    });
+    assert.equal(errJobRes.status, 200);
+    const errJobJson = (await errJobRes.json()) as {
+      data: {job: PublishingJobRecord; facebookUploadSession?: {uploadSessionId: string}};
+    };
+    const errJobId = errJobJson.data.job.jobId;
+    const errSessionId = errJobJson.data.facebookUploadSession?.uploadSessionId ?? 'fb_session_998877';
+
+    // Meta permission / App Review error (code 200) -> 403 surfaceable error
+    uploadErrorScenario = 'permission_200';
+    const permErrRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${errJobId}/facebook/chunk?uploadSessionId=${encodeURIComponent(errSessionId)}&startOffset=0&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(512),
+      }
+    );
+    assert.equal(permErrRes.status, 403);
+    const permErrJson = (await permErrRes.json()) as {error: {code: string}};
+    assert.equal(permErrJson.error.code, 'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED');
+
+    // Meta expired token error (code 190) marks connection expired
+    uploadErrorScenario = 'expired_190';
+    const expErrRes = await fetch(
+      `${baseUrl}/api/v1/test-publishing/jobs/${errJobId}/facebook/chunk?uploadSessionId=${encodeURIComponent(errSessionId)}&startOffset=0&pageId=${PAGE_TWO_ID}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-1',
+          'Content-Type': 'application/octet-stream',
+        },
+        body: new Uint8Array(512),
+      }
+    );
+    assert.equal(expErrRes.status, 401);
+    const expiredRec = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-1');
+    assert.equal(expiredRec?.connectionStatus, 'expired');
+
+    uploadErrorScenario = 'none';
+
+    // Disconnect revokes Meta permissions and clears all encrypted tokens/pages
+    revokeCalled = false;
+    const discRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/disconnect`, {
+      method: 'POST',
+      headers: {Authorization: 'Bearer valid-fb-user-1'},
+    });
+    assert.equal(discRes.status, 200);
+    assert.equal(revokeCalled, true);
+
+    const clearedRec = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-1');
+    assert.equal(clearedRec?.connectionStatus, 'disconnected');
+    assert.equal(clearedRec?.encryptedAccessToken, null);
+    assert.equal(clearedRec?.encryptedUserAccessToken, null);
+    assert.deepEqual(clearedRec?.pages, []);
+  });
+});

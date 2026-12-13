@@ -6,6 +6,9 @@ import {
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
+import type {FacebookUploadProgress} from '../services/facebookService';
+import {formatFileSize} from '../services/mediaValidationService';
+import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {PlatformId} from '../types/app';
 import type {PlatformPublishStatus, PublishingJobRecord} from '../types/publishing';
 import {PlatformIcon} from './BrandLogo';
@@ -13,6 +16,8 @@ import {PlatformIcon} from './BrandLogo';
 interface PublishStatusCardProps {
   job: PublishingJobRecord;
   retryingPlatform?: PlatformId | null;
+  youtubeUploadProgress?: YouTubeUploadProgress | null;
+  facebookUploadProgress?: FacebookUploadProgress | null;
   onRetryPlatform: (job: PublishingJobRecord, platform: PlatformId) => void;
 }
 
@@ -84,6 +89,8 @@ function getStatusBadge(status: PlatformPublishStatus): {
 export function PublishStatusCard({
   job,
   retryingPlatform = null,
+  youtubeUploadProgress = null,
+  facebookUploadProgress = null,
   onRetryPlatform,
 }: PublishStatusCardProps) {
   return (
@@ -111,6 +118,27 @@ export function PublishStatusCard({
           const retryInfo = job.retryInformation[platform];
           const canRetry =
             status === 'failed' || status === 'integration_pending';
+          const showYouTubeProgress =
+            platform === 'youtube' &&
+            youtubeUploadProgress &&
+            (youtubeUploadProgress.phase === 'initiating' ||
+              youtubeUploadProgress.phase === 'uploading' ||
+              youtubeUploadProgress.phase === 'thumbnail' ||
+              youtubeUploadProgress.phase === 'finalizing');
+
+          const showFacebookProgress =
+            platform === 'facebook' &&
+            facebookUploadProgress &&
+            (facebookUploadProgress.phase === 'initiating' ||
+              facebookUploadProgress.phase === 'uploading' ||
+              facebookUploadProgress.phase === 'thumbnail' ||
+              facebookUploadProgress.phase === 'finalizing');
+
+          const activeProgress = showYouTubeProgress
+            ? youtubeUploadProgress
+            : showFacebookProgress
+              ? facebookUploadProgress
+              : null;
 
           return (
             <div
@@ -131,7 +159,13 @@ export function PublishStatusCard({
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D47A1] hover:underline"
                       >
-                        View Published Post
+                        {status === 'scheduled'
+                          ? platform === 'youtube'
+                            ? 'View Scheduled YouTube Video'
+                            : platform === 'facebook'
+                              ? 'View Scheduled Facebook Post'
+                              : 'View Scheduled Post'
+                          : 'View Published Post'}
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     ) : retryInfo.lastError ? (
@@ -142,7 +176,9 @@ export function PublishStatusCard({
                       <p className="text-xs text-slate-500">
                         {status === 'not_selected'
                           ? 'Excluded from this publish job'
-                          : 'Waiting for platform confirmation'}
+                          : activeProgress
+                            ? activeProgress.message
+                            : 'Waiting for platform confirmation'}
                       </p>
                     )}
                   </div>
@@ -176,6 +212,24 @@ export function PublishStatusCard({
                   )}
                 </div>
               </div>
+
+              {activeProgress && (
+                <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 tabular-nums">
+                    <span>{activeProgress.message}</span>
+                    <span>
+                      {activeProgress.percent}% ({formatFileSize(activeProgress.bytesUploaded)} /{' '}
+                      {formatFileSize(activeProgress.totalBytes)})
+                    </span>
+                  </div>
+                  <progress
+                    value={activeProgress.percent}
+                    max={100}
+                    aria-label={`${platform} video upload progress`}
+                    className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  />
+                </div>
+              )}
             </div>
           );
         })}

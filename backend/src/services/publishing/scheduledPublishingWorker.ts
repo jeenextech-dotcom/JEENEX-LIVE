@@ -303,13 +303,18 @@ export async function createInstagramScheduledJob(
     input.scheduleTimezone ?? DEFAULT_SCHEDULE_TIMEZONE
   );
 
+  const sanitizedVideoRef: VideoFileReference = {...input.videoFileReference};
+  const sanitizedThumbRef: ThumbnailReference | null = input.thumbnailReference
+    ? {...input.thumbnailReference}
+    : null;
+
   const fallbackPreference = input.instagramScheduleFallback ?? 'auto';
-  const rawMediaUrl = input.videoFileReference.temporaryMediaUrl?.trim() ?? '';
+  const rawMediaUrl = sanitizedVideoRef.temporaryMediaUrl?.trim() ?? '';
 
   if (!rawMediaUrl) {
     if (fallbackPreference !== 'reminder') {
       throw new AppError(
-        'Automatic Instagram scheduling requires an accessible direct HTTPS video URL. If you do not have an HTTPS video URL, select Scheduled Reminder / Manual Publish mode instead.',
+        'Automatic Instagram scheduling requires an accessible direct HTTPS video URL (device browser storage alone cannot be fetched by Instagram servers). Provide an HTTPS video URL or select Scheduled Reminder / Manual Publish mode instead.',
         {
           statusCode: 400,
           code: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
@@ -324,7 +329,7 @@ export async function createInstagramScheduledJob(
 
     validateInstagramReelMetadata(
       input.sourceType,
-      input.videoFileReference,
+      sanitizedVideoRef,
       input.instagramContent,
       false
     );
@@ -334,17 +339,18 @@ export async function createInstagramScheduledJob(
       facebook: 'not_selected',
       instagram: 'reminder_pending',
     };
+    const finalReminderVideoRef: VideoFileReference = {
+      ...sanitizedVideoRef,
+      temporaryMediaUrl: null,
+    };
 
     const reminderJob: PublishingJobRecord = {
       jobId: generateJobId(),
       userId: input.userId,
       ...(input.idempotencyKey ? {idempotencyKey: input.idempotencyKey} : {}),
       sourceType: input.sourceType,
-      videoFileReference: {
-        ...input.videoFileReference,
-        temporaryMediaUrl: null,
-      },
-      thumbnailReference: input.thumbnailReference,
+      videoFileReference: finalReminderVideoRef,
+      thumbnailReference: sanitizedThumbRef,
       youtubeContent: input.youtubeContent,
       facebookContent: input.facebookContent,
       instagramContent: input.instagramContent,
@@ -382,7 +388,7 @@ export async function createInstagramScheduledJob(
 
   validateInstagramReelMetadata(
     input.sourceType,
-    input.videoFileReference,
+    sanitizedVideoRef,
     input.instagramContent,
     true
   );
@@ -415,20 +421,22 @@ export async function createInstagramScheduledJob(
     instagram: 'scheduled',
   };
 
+  const finalVideoRef: VideoFileReference = {
+    ...sanitizedVideoRef,
+    storageProvider:
+      sanitizedVideoRef.storageProvider === 'local_device_reference'
+        ? 'external_url'
+        : sanitizedVideoRef.storageProvider,
+    temporaryMediaUrl: urlCheck.normalizedUrl,
+  };
+
   const job: PublishingJobRecord = {
     jobId: generateJobId(),
     userId: input.userId,
     ...(input.idempotencyKey ? {idempotencyKey: input.idempotencyKey} : {}),
     sourceType: input.sourceType,
-    videoFileReference: {
-      ...input.videoFileReference,
-      storageProvider:
-        input.videoFileReference.storageProvider === 'local_device_reference'
-          ? 'external_url'
-          : input.videoFileReference.storageProvider,
-      temporaryMediaUrl: urlCheck.normalizedUrl,
-    },
-    thumbnailReference: input.thumbnailReference,
+    videoFileReference: finalVideoRef,
+    thumbnailReference: sanitizedThumbRef,
     youtubeContent: input.youtubeContent,
     facebookContent: input.facebookContent,
     instagramContent: input.instagramContent,
@@ -459,7 +467,6 @@ export async function createInstagramScheduledJob(
     jobId: job.jobId,
     scheduledAt: normalizedScheduledAt,
     scheduleTimezone: normalizedTimezone,
-    mediaUrlExpiresAt: urlCheck.expiresAtIso,
   });
 
   return job;
@@ -810,7 +817,8 @@ export async function runInstagramScheduledPublishTick(
         status: 'failed',
         postId: null,
         publishedUrl: null,
-        errorCode: 'INSTAGRAM_WORKER_UNEXPECTED_ERROR',
+        errorCode:
+          err instanceof AppError ? err.code : 'INSTAGRAM_WORKER_UNEXPECTED_ERROR',
         errorMessage:
           err instanceof Error
             ? err.message

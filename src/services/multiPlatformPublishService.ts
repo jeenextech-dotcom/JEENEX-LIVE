@@ -3,6 +3,7 @@ import type {PublishingJobRecord} from '../types/publishing';
 import {
   retryPublishingJobViaBackendOrHonestLocal,
   submitPublishingJobToBackendOrHonestLocal,
+  type RetryPublishingJobOptions,
   type SubmitPublishingJobParams,
 } from './publishingApiService';
 
@@ -15,7 +16,13 @@ export async function publishToSelectedPlatforms(
 export async function retryFailedPlatformsOnJob(
   job: PublishingJobRecord,
   targetPlatforms: PlatformId[],
-  platforms: Record<PlatformId, PlatformAccount>
+  platforms: Record<PlatformId, PlatformAccount>,
+  options?: RetryPublishingJobOptions
 ): Promise<PublishingJobRecord> {
-  return retryPublishingJobViaBackendOrHonestLocal(job, targetPlatforms, platforms);
+  return retryPublishingJobViaBackendOrHonestLocal(
+    job,
+    targetPlatforms,
+    platforms,
+    options
+  );
 }

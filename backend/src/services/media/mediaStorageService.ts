@@ -3,8 +3,8 @@ import net from 'node:net';
 import {getEnv} from '../../config/env.js';
 
 export interface MediaStorageCapabilities {
-  provider: 'none' | 'external_url' | 's3_compatible';
-  supportsTemporaryDirectUpload: boolean;
+  provider: 'none' | 'external_url';
+  supportsDeviceIndexedDbStorage: boolean;
   requiresExternalHttpsUrlForInstagram: boolean;
   note: string;
 }
@@ -533,28 +533,19 @@ export function getMediaStorageCapabilities(): MediaStorageCapabilities {
   const env = getEnv();
   const provider = env.MEDIA_STORAGE_PROVIDER;
 
-  if (provider === 's3_compatible') {
-    return {
-      provider,
-      supportsTemporaryDirectUpload: true,
-      requiresExternalHttpsUrlForInstagram: true,
-      note: 'Temporary object storage is configured via S3-compatible provider; temporary media URLs are still validated against SSRF policies.',
-    };
-  }
-
   if (provider === 'external_url') {
     return {
       provider,
-      supportsTemporaryDirectUpload: false,
+      supportsDeviceIndexedDbStorage: true,
       requiresExternalHttpsUrlForInstagram: true,
-      note: 'Firebase Spark and Render disk are not used for video binaries. YouTube/Facebook use direct API upload streams once OAuth is connected; Instagram Reels requires a temporary public HTTPS media URL.',
+      note: 'Selected videos and thumbnails are stored on your device in browser IndexedDB (never on JEENEX LIVE servers, Render disk, or Firebase Storage). Instagram Graph API requires a publicly accessible HTTPS video URL or Scheduled Reminder mode.',
     };
   }
 
   return {
     provider: 'none',
-    supportsTemporaryDirectUpload: false,
+    supportsDeviceIndexedDbStorage: true,
     requiresExternalHttpsUrlForInstagram: true,
-    note: 'No external media storage provider is enabled. Choose an S3/R2/Cloudflare or Firebase Blaze storage upgrade before auto-hosting large binaries.',
+    note: 'Videos and thumbnails remain stored on your device in browser IndexedDB. Provide a public HTTPS video URL or use Scheduled Reminder mode for Instagram Reels.',
   };
 }

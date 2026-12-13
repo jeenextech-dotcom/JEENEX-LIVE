@@ -1,5 +1,9 @@
-import {ChangeEvent} from 'react';
-import {Film, ImagePlus, Link2, Trash2, UploadCloud} from 'lucide-react';
+import {ChangeEvent, useState} from 'react';
+import {Film, HardDrive, ImagePlus, Link2, Trash2, UploadCloud} from 'lucide-react';
+import {
+  deleteDeviceMediaRecord,
+  saveDeviceMediaFile,
+} from '../services/deviceMediaStorage';
 import {
   extractImageDimensionsFromFile,
   extractVideoMetadataFromFile,
@@ -13,10 +17,12 @@ import type {
 } from '../types/publishing';
 
 interface VideoThumbnailPickerProps {
+  userId?: string;
   sourceType: PublishingSourceType;
   video: LocalVideoSelection | null;
   thumbnail: LocalThumbnailSelection | null;
   temporaryMediaUrl: string;
+  missingDeviceMediaNotice?: string | null;
   onVideoSelected: (next: LocalVideoSelection | null) => void;
   onThumbnailSelected: (next: LocalThumbnailSelection | null) => void;
   onTemporaryMediaUrlChange: (url: string) => void;
@@ -24,23 +30,54 @@ interface VideoThumbnailPickerProps {
 }
 
 export function VideoThumbnailPicker({
+  userId = 'local-creator',
   sourceType,
   video,
   thumbnail,
   temporaryMediaUrl,
+  missingDeviceMediaNotice = null,
   onVideoSelected,
   onThumbnailSelected,
   onTemporaryMediaUrlChange,
   showInstagramUrlField = true,
 }: VideoThumbnailPickerProps) {
+  const [videoStorageNote, setVideoStorageNote] = useState<string | null>(null);
+  const [thumbStorageNote, setThumbStorageNote] = useState<string | null>(null);
+
   const handleVideoChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     if (video?.previewObjectUrl) {
       URL.revokeObjectURL(video.previewObjectUrl);
     }
+    if (video?.reference.deviceMediaId) {
+      void deleteDeviceMediaRecord(video.reference.deviceMediaId, userId);
+    }
+
     const extracted = await extractVideoMetadataFromFile(file);
-    onVideoSelected(extracted);
+    const saved = await saveDeviceMediaFile({
+      userId,
+      kind: 'video',
+      file,
+      fileName: file.name,
+    });
+
+    const nextSelection: LocalVideoSelection = {
+      ...extracted,
+      reference: {
+        ...extracted.reference,
+        storageProvider: 'local_device_reference',
+        deviceMediaId: saved.mediaId,
+      },
+    };
+
+    setVideoStorageNote(
+      saved.storedInIndexedDb
+        ? 'Saved in your device browser storage (IndexedDB) — not stored on JEENEX LIVE servers.'
+        : saved.errorMessage ??
+            'Active in this tab only (browser IndexedDB storage unavailable or full).'
+    );
+    onVideoSelected(nextSelection);
     e.target.value = '';
   };
 
@@ -50,8 +87,32 @@ export function VideoThumbnailPicker({
     if (thumbnail?.previewObjectUrl) {
       URL.revokeObjectURL(thumbnail.previewObjectUrl);
     }
+    if (thumbnail?.reference.deviceMediaId) {
+      void deleteDeviceMediaRecord(thumbnail.reference.deviceMediaId, userId);
+    }
+
     const extracted = await extractImageDimensionsFromFile(file);
-    onThumbnailSelected(extracted);
+    const saved = await saveDeviceMediaFile({
+      userId,
+      kind: 'thumbnail',
+      file,
+      fileName: file.name,
+    });
+
+    const nextSelection: LocalThumbnailSelection = {
+      ...extracted,
+      reference: {
+        ...extracted.reference,
+        deviceMediaId: saved.mediaId,
+      },
+    };
+
+    setThumbStorageNote(
+      saved.storedInIndexedDb
+        ? 'Cover stored in browser IndexedDB on this device.'
+        : saved.errorMessage ?? 'Cover active in current browser tab.'
+    );
+    onThumbnailSelected(nextSelection);
     e.target.value = '';
   };
 
@@ -70,11 +131,20 @@ export function VideoThumbnailPicker({
           </h3>
           <p className="text-xs text-slate-500">
             {isShort
-              ? 'MP4 or MOV · Vertical 9:16 recommended · YouTube <= 180s, FB/IG Reels 3–90s'
-              : 'MP4, MOV, or WebM selected directly from your device (never stored in Firestore)'}
+              ? 'MP4 or MOV · Vertical 9:16 recommended · Stored locally in device IndexedDB'
+              : 'MP4, MOV, or WebM stored in your browser IndexedDB (never stored on JEENEX LIVE servers)'}
           </p>
         </div>
       </div>
+
+      {missingDeviceMediaNotice && !video && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
+        >
+          {missingDeviceMediaNotice}
+        </div>
+      )}
 
       {/* Video Picker & Preview */}
       {!video ? (
@@ -84,7 +154,7 @@ export function VideoThumbnailPicker({
             {isShort ? 'Choose Vertical Clip (MP4 / MOV)' : 'Choose Video from Device (MP4 / MOV)'}
           </span>
           <span className="mt-1 text-xs text-slate-500">
-            Previewed locally in browser · Direct platform API upload ready
+            Saved in browser storage (IndexedDB) on your device · Zero server storage
           </span>
           <input
             type="file"
@@ -118,6 +188,13 @@ export function VideoThumbnailPicker({
                     : ''}
                   {video.reference.aspectRatio ? ` (${video.reference.aspectRatio})` : ''}
                 </p>
+                <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#0D47A1]">
+                  <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  {videoStorageNote ??
+                    (video.reference.deviceMediaId
+                      ? 'Stored in device browser storage (IndexedDB)'
+                      : 'Selected from your device')}
+                </p>
               </div>
             </div>
 
@@ -125,6 +202,10 @@ export function VideoThumbnailPicker({
               type="button"
               onClick={() => {
                 URL.revokeObjectURL(video.previewObjectUrl);
+                if (video.reference.deviceMediaId) {
+                  void deleteDeviceMediaRecord(video.reference.deviceMediaId, userId);
+                }
+                setVideoStorageNote(null);
                 onVideoSelected(null);
               }}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/5 cursor-pointer"
@@ -142,7 +223,7 @@ export function VideoThumbnailPicker({
           <div>
             <p className="text-xs font-bold text-[#0A1E4D]">Thumbnail / Cover Image</p>
             <p className="text-[11px] text-slate-500">
-              Optional custom cover image for YouTube, Facebook, or Instagram Reel
+              Stored in browser IndexedDB on your device for YouTube, Facebook, or Instagram drafts
             </p>
           </div>
           <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#0A1E4D] px-3.5 text-xs font-semibold text-white hover:bg-[#0D47A1]">
@@ -174,12 +255,19 @@ export function VideoThumbnailPicker({
                     ? `${thumbnail.reference.width}x${thumbnail.reference.height}px`
                     : thumbnail.reference.mimeType}
                 </p>
+                {thumbStorageNote && (
+                  <p className="text-[11px] font-medium text-[#0D47A1]">{thumbStorageNote}</p>
+                )}
               </div>
             </div>
             <button
               type="button"
               onClick={() => {
                 URL.revokeObjectURL(thumbnail.previewObjectUrl);
+                if (thumbnail.reference.deviceMediaId) {
+                  void deleteDeviceMediaRecord(thumbnail.reference.deviceMediaId, userId);
+                }
+                setThumbStorageNote(null);
                 onThumbnailSelected(null);
               }}
               aria-label="Remove thumbnail"
@@ -191,7 +279,7 @@ export function VideoThumbnailPicker({
         )}
       </div>
 
-      {/* Optional Temporary Public HTTPS URL for Instagram Graph API / External Media Storage */}
+      {/* Required Public HTTPS URL for Instagram Graph API / External Media Storage */}
       {showInstagramUrlField && (
         <div className="rounded-xl border border-slate-200 bg-white p-3.5">
           <label
@@ -199,7 +287,7 @@ export function VideoThumbnailPicker({
             className="flex items-center gap-1.5 text-xs font-bold text-[#0A1E4D]"
           >
             <Link2 className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
-            Temporary Public HTTPS Media URL (Required for Instagram Graph API)
+            Public HTTPS Media URL (Required for Automatic Instagram Graph API Publishing)
           </label>
           <input
             id="temp-media-url-input"
@@ -210,7 +298,7 @@ export function VideoThumbnailPicker({
             className="mt-1.5 h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#0D47A1] focus:bg-white focus:outline-none"
           />
           <p className="mt-1 text-[11px] text-slate-500">
-            Instagram Graph API pulls Reels from a temporary HTTPS URL (not stored in Firestore). Local/private IPs are blocked automatically.
+            Instagram Graph API requires a publicly accessible HTTPS video URL and cannot read files stored only in browser IndexedDB. Use an external HTTPS URL for auto-publishing or Scheduled Reminder mode for manual posting.
           </p>
         </div>
       )}

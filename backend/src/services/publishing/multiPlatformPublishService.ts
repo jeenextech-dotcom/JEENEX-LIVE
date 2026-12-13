@@ -1,5 +1,6 @@
 import type {
   FacebookContentPayload,
+  FacebookUploadSessionPayload,
   InstagramContentPayload,
   PlatformId,
   PlatformPublishOutcome,
@@ -8,11 +9,22 @@ import type {
   ThumbnailReference,
   VideoFileReference,
   YouTubeContentPayload,
+  YouTubeUploadSessionPayload,
 } from '../../types/publishing.js';
 import {AppError, NotFoundError} from '../../utils/errors.js';
-import {publishToFacebook} from '../platforms/facebookPublishingService.js';
+import type {FacebookConnectionStore} from '../platforms/facebookOAuthService.js';
+import {
+  initiateFacebookUploadSession,
+  publishToFacebook,
+  verifyAndCompleteFacebookUpload,
+} from '../platforms/facebookPublishingService.js';
 import {publishToInstagram} from '../platforms/instagramPublishingService.js';
-import {publishToYouTube} from '../platforms/youtubePublishingService.js';
+import type {YouTubeConnectionStore} from '../platforms/youtubeOAuthService.js';
+import {
+  initiateYouTubeResumableUploadSession,
+  publishToYouTube,
+  verifyAndCompleteYouTubeUpload,
+} from '../platforms/youtubePublishingService.js';
 import {
   validateFacebookPublishing,
   validateInstagramPublishing,
@@ -50,34 +62,75 @@ export interface CreatePublishingJobInput {
   youtubeContent: YouTubeContentPayload;
   facebookContent: FacebookContentPayload;
   instagramContent: InstagramContentPayload;
+  deferYouTubeClientUpload?: boolean;
+  deferFacebookClientUpload?: boolean;
+  frontendOrigin?: string | null;
+}
+
+export interface ExecutionWithYouTubeSessionResult {
+  job: PublishingJobRecord;
+  youtubeUploadSession: YouTubeUploadSessionPayload | null;
+  facebookUploadSession?: FacebookUploadSessionPayload | null;
+}
+
+export interface PublishExecutionOptions {
+  store?: PublishingStore;
+  adapters?: PlatformPublishAdapters;
+  deferYouTubeClientUpload?: boolean;
+  deferFacebookClientUpload?: boolean;
+  frontendOrigin?: string | null;
+  youtubeConnectionStore?: YouTubeConnectionStore;
+  facebookConnectionStore?: FacebookConnectionStore;
+  fetchFn?: typeof fetch;
+}
+
+function isPlatformAlreadyCompleted(
+  job: PublishingJobRecord,
+  platform: PlatformId
+): boolean {
+  const status = job.platformStatuses[platform];
+  return (
+    (status === 'published' || status === 'scheduled') &&
+    Boolean(job.platformPostIds[platform])
+  );
 }
 
 async function runSinglePlatform(
   job: PublishingJobRecord,
   platform: PlatformId,
-  adapters: PlatformPublishAdapters
-): Promise<PlatformPublishOutcome> {
-  // Prevent duplicate publishing if platform already succeeded on this job
-  if (job.platformStatuses[platform] === 'published' && job.platformPostIds[platform]) {
+  adapters: PlatformPublishAdapters,
+  options: PublishExecutionOptions
+): Promise<{
+  outcome: PlatformPublishOutcome;
+  youtubeUploadSession?: YouTubeUploadSessionPayload | null;
+  facebookUploadSession?: FacebookUploadSessionPayload | null;
+  markUploading?: boolean;
+}> {
+  // Prevent duplicate publishing if platform already succeeded or was natively scheduled on this job
+  if (isPlatformAlreadyCompleted(job, platform)) {
     return {
-      platform,
-      status: 'published',
-      postId: job.platformPostIds[platform],
-      publishedUrl: job.publishedUrls[platform],
-      errorCode: null,
-      errorMessage: null,
+      outcome: {
+        platform,
+        status: job.platformStatuses[platform] === 'scheduled' ? 'scheduled' : 'published',
+        postId: job.platformPostIds[platform],
+        publishedUrl: job.publishedUrls[platform],
+        errorCode: null,
+        errorMessage: null,
+      },
     };
   }
 
   if (platform === 'youtube') {
     if (!job.youtubeContent.enabled) {
       return {
-        platform: 'youtube',
-        status: 'not_selected',
-        postId: null,
-        publishedUrl: null,
-        errorCode: null,
-        errorMessage: null,
+        outcome: {
+          platform: 'youtube',
+          status: 'not_selected',
+          postId: null,
+          publishedUrl: null,
+          errorCode: null,
+          errorMessage: null,
+        },
       };
     }
     const validation = validateYouTubePublishing(
@@ -87,31 +140,80 @@ async function runSinglePlatform(
     );
     if (!validation.valid) {
       return {
-        platform: 'youtube',
-        status: 'failed',
-        postId: null,
-        publishedUrl: null,
-        errorCode: 'YOUTUBE_VALIDATION_FAILED',
-        errorMessage: validation.errors.join(' '),
+        outcome: {
+          platform: 'youtube',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'YOUTUBE_VALIDATION_FAILED',
+          errorMessage: validation.errors.join(' '),
+        },
       };
     }
-    return adapters.youtube({
+
+    if (options.deferYouTubeClientUpload) {
+      const initResult = await initiateYouTubeResumableUploadSession(
+        {
+          jobId: job.jobId,
+          userId: job.userId,
+          sourceType: job.sourceType,
+          videoFileReference: job.videoFileReference,
+          content: job.youtubeContent,
+          frontendOrigin: options.frontendOrigin,
+        },
+        {
+          connectionStore: options.youtubeConnectionStore,
+          fetchFn: options.fetchFn,
+        }
+      );
+
+      if (initResult.ok) {
+        return {
+          markUploading: true,
+          youtubeUploadSession: initResult.session,
+          outcome: {
+            platform: 'youtube',
+            status: 'integration_pending', // overwritten to 'uploading' when markUploading is true
+            postId: null,
+            publishedUrl: null,
+            errorCode: null,
+            errorMessage: null,
+          },
+        };
+      }
+
+      return {
+        outcome: {
+          platform: 'youtube',
+          status: initResult.status,
+          postId: null,
+          publishedUrl: null,
+          errorCode: initResult.errorCode,
+          errorMessage: initResult.errorMessage,
+        },
+      };
+    }
+
+    const outcome = await adapters.youtube({
       userId: job.userId,
       sourceType: job.sourceType,
       videoFileReference: job.videoFileReference,
       content: job.youtubeContent,
     });
+    return {outcome};
   }
 
   if (platform === 'facebook') {
     if (!job.facebookContent.enabled) {
       return {
-        platform: 'facebook',
-        status: 'not_selected',
-        postId: null,
-        publishedUrl: null,
-        errorCode: null,
-        errorMessage: null,
+        outcome: {
+          platform: 'facebook',
+          status: 'not_selected',
+          postId: null,
+          publishedUrl: null,
+          errorCode: null,
+          errorMessage: null,
+        },
       };
     }
     const validation = validateFacebookPublishing(
@@ -121,30 +223,77 @@ async function runSinglePlatform(
     );
     if (!validation.valid) {
       return {
-        platform: 'facebook',
-        status: 'failed',
-        postId: null,
-        publishedUrl: null,
-        errorCode: 'FACEBOOK_VALIDATION_FAILED',
-        errorMessage: validation.errors.join(' '),
+        outcome: {
+          platform: 'facebook',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'FACEBOOK_VALIDATION_FAILED',
+          errorMessage: validation.errors.join(' '),
+        },
       };
     }
-    return adapters.facebook({
+    if (options.deferFacebookClientUpload) {
+      const initResult = await initiateFacebookUploadSession(
+        {
+          jobId: job.jobId,
+          userId: job.userId,
+          sourceType: job.sourceType,
+          videoFileReference: job.videoFileReference,
+          content: job.facebookContent,
+        },
+        {
+          connectionStore: options.facebookConnectionStore,
+          fetchFn: options.fetchFn,
+        }
+      );
+
+      if (initResult.ok) {
+        return {
+          markUploading: true,
+          facebookUploadSession: initResult.session,
+          outcome: {
+            platform: 'facebook',
+            status: 'integration_pending', // overwritten to 'uploading' when markUploading is true
+            postId: null,
+            publishedUrl: null,
+            errorCode: null,
+            errorMessage: null,
+          },
+        };
+      }
+
+      return {
+        outcome: {
+          platform: 'facebook',
+          status: initResult.status,
+          postId: null,
+          publishedUrl: null,
+          errorCode: initResult.errorCode,
+          errorMessage: initResult.errorMessage,
+        },
+      };
+    }
+
+    const outcome = await adapters.facebook({
       userId: job.userId,
       sourceType: job.sourceType,
       videoFileReference: job.videoFileReference,
       content: job.facebookContent,
     });
+    return {outcome};
   }
 
   if (!job.instagramContent.enabled) {
     return {
-      platform: 'instagram',
-      status: 'not_selected',
-      postId: null,
-      publishedUrl: null,
-      errorCode: null,
-      errorMessage: null,
+      outcome: {
+        platform: 'instagram',
+        status: 'not_selected',
+        postId: null,
+        publishedUrl: null,
+        errorCode: null,
+        errorMessage: null,
+      },
     };
   }
   const validation = validateInstagramPublishing(
@@ -154,32 +303,40 @@ async function runSinglePlatform(
   );
   if (!validation.valid) {
     return {
-      platform: 'instagram',
-      status: 'failed',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_VALIDATION_FAILED',
-      errorMessage: validation.errors.join(' '),
+      outcome: {
+        platform: 'instagram',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_VALIDATION_FAILED',
+        errorMessage: validation.errors.join(' '),
+      },
     };
   }
-  return adapters.instagram({
+
+  const outcome = await adapters.instagram({
     userId: job.userId,
     sourceType: job.sourceType,
     videoFileReference: job.videoFileReference,
     content: job.instagramContent,
   });
+  return {outcome};
 }
 
 async function executePlatformsConcurrently(
   job: PublishingJobRecord,
   platformsToRun: PlatformId[],
   adapters: PlatformPublishAdapters,
-  store: PublishingStore
-): Promise<PublishingJobRecord> {
+  store: PublishingStore,
+  options: PublishExecutionOptions = {}
+): Promise<ExecutionWithYouTubeSessionResult> {
   const now = new Date().toISOString();
   const results = await Promise.allSettled(
-    platformsToRun.map((platform) => runSinglePlatform(job, platform, adapters))
+    platformsToRun.map((platform) => runSinglePlatform(job, platform, adapters, options))
   );
+
+  let youtubeUploadSession: YouTubeUploadSessionPayload | null = null;
+  let facebookUploadSession: FacebookUploadSessionPayload | null = null;
 
   for (let idx = 0; idx < platformsToRun.length; idx++) {
     const platform = platformsToRun[idx];
@@ -190,9 +347,76 @@ async function executePlatformsConcurrently(
     const prevRetry = job.retryInformation[platform];
 
     if (settled.status === 'fulfilled') {
-      const outcome = settled.value;
+      const {
+        outcome,
+        markUploading,
+        youtubeUploadSession: session,
+        facebookUploadSession: fbSession,
+      } = settled.value;
+      if (platform === 'youtube' && markUploading && session) {
+        youtubeUploadSession = session;
+        job.platformStatuses.youtube = 'uploading';
+        job.youtubeContent = {
+          ...job.youtubeContent,
+          channelId: session.channelId,
+          channelName: session.channelName,
+        };
+        if (session.scheduledPublishAt) {
+          job.scheduleMode = job.scheduleMode ?? 'scheduled';
+          job.scheduledAt = job.scheduledAt ?? session.scheduledPublishAt;
+          job.scheduleTimezone =
+            job.scheduleTimezone ?? job.youtubeContent.scheduleTimezone ?? 'Asia/Kolkata';
+          job.platformScheduleTypes = {
+            ...(job.platformScheduleTypes ?? {
+              youtube: 'native',
+              facebook: 'none',
+              instagram: 'none',
+            }),
+            youtube: 'native',
+          };
+        }
+        job.retryInformation.youtube = {
+          attempts: prevRetry.attempts + 1,
+          lastError: null,
+          lastErrorCode: null,
+          lastAttemptAt: now,
+        };
+        continue;
+      }
+
+      if (platform === 'facebook' && markUploading && fbSession) {
+        facebookUploadSession = fbSession;
+        job.platformStatuses.facebook = 'uploading';
+        job.facebookContent = {
+          ...job.facebookContent,
+          pageId: fbSession.pageId,
+          pageName: fbSession.pageName,
+        };
+        if (fbSession.scheduledPublishAt) {
+          job.scheduleMode = job.scheduleMode ?? 'scheduled';
+          job.scheduledAt = job.scheduledAt ?? fbSession.scheduledPublishAt;
+          job.scheduleTimezone =
+            job.scheduleTimezone ?? job.facebookContent.scheduleTimezone ?? 'Asia/Kolkata';
+          job.platformScheduleTypes = {
+            ...(job.platformScheduleTypes ?? {
+              youtube: 'none',
+              facebook: 'native',
+              instagram: 'none',
+            }),
+            facebook: 'native',
+          };
+        }
+        job.retryInformation.facebook = {
+          attempts: prevRetry.attempts + 1,
+          lastError: null,
+          lastErrorCode: null,
+          lastAttemptAt: now,
+        };
+        continue;
+      }
+
       job.platformStatuses[platform] = outcome.status;
-      if (outcome.status === 'published') {
+      if (outcome.status === 'published' || outcome.status === 'scheduled') {
         job.platformPostIds[platform] = outcome.postId;
         job.publishedUrls[platform] = outcome.publishedUrl;
         job.retryInformation[platform] = {
@@ -239,18 +463,20 @@ async function executePlatformsConcurrently(
     platformStatuses: job.platformStatuses,
   });
 
-  return job;
+  return {job, youtubeUploadSession, facebookUploadSession};
 }
 
-export async function createAndExecutePublishingJob(
+export async function createAndExecutePublishingJobWithSession(
   input: CreatePublishingJobInput,
-  options: {
-    store?: PublishingStore;
-    adapters?: PlatformPublishAdapters;
-  } = {}
-): Promise<PublishingJobRecord> {
+  options: PublishExecutionOptions = {}
+): Promise<ExecutionWithYouTubeSessionResult> {
   const store = options.store ?? defaultPublishingStore;
   const adapters = options.adapters ?? defaultAdapters;
+  const deferYouTubeClientUpload =
+    options.deferYouTubeClientUpload ?? input.deferYouTubeClientUpload ?? false;
+  const deferFacebookClientUpload =
+    options.deferFacebookClientUpload ?? input.deferFacebookClientUpload ?? false;
+  const frontendOrigin = options.frontendOrigin ?? input.frontendOrigin ?? null;
 
   if (input.idempotencyKey) {
     const existing = await store.findJobByIdempotencyKey(
@@ -258,7 +484,7 @@ export async function createAndExecutePublishingJob(
       input.idempotencyKey
     );
     if (existing) {
-      return existing;
+      return {job: existing, youtubeUploadSession: null, facebookUploadSession: null};
     }
   }
 
@@ -278,14 +504,23 @@ export async function createAndExecutePublishingJob(
 
   const now = new Date().toISOString();
   const initialStatuses = createInitialPlatformStatuses(enabledMap, input.mode);
+  const ytScheduledIso =
+    input.youtubeContent.enabled && input.youtubeContent.publishAt
+      ? input.youtubeContent.publishAt
+      : null;
+  const fbScheduledIso =
+    input.facebookContent.enabled && input.facebookContent.publishAt
+      ? input.facebookContent.publishAt
+      : null;
+  const firstScheduledIso = ytScheduledIso ?? fbScheduledIso;
 
   const job: PublishingJobRecord = {
     jobId: generateJobId(),
     userId: input.userId,
     ...(input.idempotencyKey ? {idempotencyKey: input.idempotencyKey} : {}),
     sourceType: input.sourceType,
-    videoFileReference: input.videoFileReference,
-    thumbnailReference: input.thumbnailReference,
+    videoFileReference: {...input.videoFileReference},
+    thumbnailReference: input.thumbnailReference ? {...input.thumbnailReference} : null,
     youtubeContent: input.youtubeContent,
     facebookContent: input.facebookContent,
     instagramContent: input.instagramContent,
@@ -294,6 +529,21 @@ export async function createAndExecutePublishingJob(
     publishedUrls: {youtube: null, facebook: null, instagram: null},
     retryInformation: createInitialRetryInformation(),
     overallStatus: computeOverallJobStatus(initialStatuses),
+    ...(firstScheduledIso
+      ? {
+          scheduleMode: 'scheduled' as const,
+          scheduledAt: firstScheduledIso,
+          scheduleTimezone:
+            (ytScheduledIso
+              ? input.youtubeContent.scheduleTimezone
+              : input.facebookContent.scheduleTimezone) ?? 'Asia/Kolkata',
+          platformScheduleTypes: {
+            youtube: ytScheduledIso ? ('native' as const) : ('none' as const),
+            facebook: fbScheduledIso ? ('native' as const) : ('none' as const),
+            instagram: 'none' as const,
+          },
+        }
+      : {}),
     createdAt: now,
     updatedAt: now,
     completedAt: null,
@@ -307,22 +557,32 @@ export async function createAndExecutePublishingJob(
       jobId: job.jobId,
       sourceType: job.sourceType,
     });
-    return job;
+    return {job, youtubeUploadSession: null, facebookUploadSession: null};
   }
 
   const enabledPlatforms = ALL_PLATFORMS.filter((platform) => enabledMap[platform]);
-  return executePlatformsConcurrently(job, enabledPlatforms, adapters, store);
+  return executePlatformsConcurrently(job, enabledPlatforms, adapters, store, {
+    ...options,
+    deferYouTubeClientUpload,
+    deferFacebookClientUpload,
+    frontendOrigin,
+  });
 }
 
-export async function retryPublishingJobPlatforms(
+export async function createAndExecutePublishingJob(
+  input: CreatePublishingJobInput,
+  options: PublishExecutionOptions = {}
+): Promise<PublishingJobRecord> {
+  const result = await createAndExecutePublishingJobWithSession(input, options);
+  return result.job;
+}
+
+export async function retryPublishingJobPlatformsWithSession(
   jobId: string,
   userId: string,
   requestedPlatforms?: PlatformId[],
-  options: {
-    store?: PublishingStore;
-    adapters?: PlatformPublishAdapters;
-  } = {}
-): Promise<PublishingJobRecord> {
+  options: PublishExecutionOptions = {}
+): Promise<ExecutionWithYouTubeSessionResult> {
   const store = options.store ?? defaultPublishingStore;
   const adapters = options.adapters ?? defaultAdapters;
 
@@ -336,8 +596,8 @@ export async function retryPublishingJobPlatforms(
       ? requestedPlatforms
       : ALL_PLATFORMS;
 
-  // Retry ONLY failed, integration_pending, draft, or waiting platforms that are enabled.
-  // Never re-publish platforms already marked 'published'.
+  // Retry ONLY failed, integration_pending, draft, waiting, or interrupted uploading platforms.
+  // Never re-publish platforms already marked 'published' or natively 'scheduled' with a postId.
   const platformsToRetry = candidates.filter((platform) => {
     const enabled =
       platform === 'youtube'
@@ -346,19 +606,398 @@ export async function retryPublishingJobPlatforms(
           ? job.facebookContent.enabled
           : job.instagramContent.enabled;
     const status = job.platformStatuses[platform];
+    if (!enabled || isPlatformAlreadyCompleted(job, platform)) {
+      return false;
+    }
     return (
-      enabled &&
-      status !== 'published' &&
-      (status === 'failed' ||
-        status === 'integration_pending' ||
-        status === 'draft' ||
-        status === 'waiting')
+      status === 'failed' ||
+      status === 'integration_pending' ||
+      status === 'draft' ||
+      status === 'waiting' ||
+      ((platform === 'youtube' || platform === 'facebook') && status === 'uploading')
     );
   });
 
   if (platformsToRetry.length === 0) {
+    return {job, youtubeUploadSession: null, facebookUploadSession: null};
+  }
+
+  return executePlatformsConcurrently(job, platformsToRetry, adapters, store, options);
+}
+
+export async function retryPublishingJobPlatforms(
+  jobId: string,
+  userId: string,
+  requestedPlatforms?: PlatformId[],
+  options: PublishExecutionOptions = {}
+): Promise<PublishingJobRecord> {
+  const result = await retryPublishingJobPlatformsWithSession(
+    jobId,
+    userId,
+    requestedPlatforms,
+    options
+  );
+  return result.job;
+}
+
+export async function finalizeYouTubeClientUpload(
+  jobId: string,
+  userId: string,
+  videoId: string,
+  options: {
+    store?: PublishingStore;
+    connectionStore?: YouTubeConnectionStore;
+    fetchFn?: typeof fetch;
+  } = {}
+): Promise<PublishingJobRecord> {
+  const store = options.store ?? defaultPublishingStore;
+  const job = await store.getJobById(jobId);
+  if (!job || job.userId !== userId) {
+    throw new NotFoundError('Publishing job was not found.');
+  }
+
+  if (!job.youtubeContent.enabled) {
+    throw new AppError('YouTube is not enabled on this publishing job.', {
+      statusCode: 400,
+      code: 'YOUTUBE_NOT_ENABLED_ON_JOB',
+      expose: true,
+    });
+  }
+
+  const trimmedVideoId = videoId.trim();
+  if (isPlatformAlreadyCompleted(job, 'youtube')) {
+    if (job.platformPostIds.youtube === trimmedVideoId) {
+      return job;
+    }
+    throw new AppError(
+      'This publishing job already has a published YouTube video.',
+      {
+        statusCode: 409,
+        code: 'YOUTUBE_ALREADY_PUBLISHED',
+        expose: true,
+      }
+    );
+  }
+
+  const verified = await verifyAndCompleteYouTubeUpload(
+    {
+      userId,
+      videoId: trimmedVideoId,
+      sourceType: job.sourceType,
+      scheduledPublishAt: job.youtubeContent.publishAt ?? null,
+    },
+    {
+      connectionStore: options.connectionStore,
+      fetchFn: options.fetchFn,
+    }
+  );
+
+  if (!verified.ok) {
+    throw new AppError(verified.errorMessage, {
+      statusCode: verified.httpStatus,
+      code: verified.errorCode,
+      expose: true,
+    });
+  }
+
+  const now = new Date().toISOString();
+  const nextPlatformStatuses = {
+    ...job.platformStatuses,
+    youtube: verified.status,
+  };
+  const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+  const updatedJob: PublishingJobRecord = {
+    ...job,
+    platformStatuses: nextPlatformStatuses,
+    platformPostIds: {
+      ...job.platformPostIds,
+      youtube: verified.postId,
+    },
+    publishedUrls: {
+      ...job.publishedUrls,
+      youtube: verified.publishedUrl,
+    },
+    retryInformation: {
+      ...job.retryInformation,
+      youtube: {
+        ...job.retryInformation.youtube,
+        lastError: null,
+        lastErrorCode: null,
+        lastAttemptAt: now,
+      },
+    },
+    ...(verified.status === 'scheduled' && verified.scheduledPublishAt
+      ? {
+          scheduleMode: 'scheduled' as const,
+          scheduledAt: job.scheduledAt ?? verified.scheduledPublishAt,
+          scheduleTimezone:
+            job.scheduleTimezone ?? job.youtubeContent.scheduleTimezone ?? 'Asia/Kolkata',
+          platformScheduleTypes: {
+            ...(job.platformScheduleTypes ?? {
+              youtube: 'native',
+              facebook: 'none',
+              instagram: 'none',
+            }),
+            youtube: 'native' as const,
+          },
+        }
+      : {}),
+    overallStatus: nextOverallStatus,
+    updatedAt: now,
+    completedAt: nextOverallStatus === 'published' ? now : job.completedAt,
+  };
+
+  await store.saveJob(updatedJob);
+  await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+  await store.appendAuditLog(
+    userId,
+    verified.status === 'scheduled'
+      ? 'YOUTUBE_VIDEO_SCHEDULED'
+      : 'YOUTUBE_VIDEO_PUBLISHED',
+    {
+      jobId: updatedJob.jobId,
+      videoId: verified.postId,
+      publishedUrl: verified.publishedUrl,
+      scheduledPublishAt: verified.scheduledPublishAt,
+    }
+  );
+
+  return updatedJob;
+}
+
+export async function failYouTubeClientUpload(
+  jobId: string,
+  userId: string,
+  failure: {errorCode?: string; errorMessage: string},
+  options: {store?: PublishingStore} = {}
+): Promise<PublishingJobRecord> {
+  const store = options.store ?? defaultPublishingStore;
+  const job = await store.getJobById(jobId);
+  if (!job || job.userId !== userId) {
+    throw new NotFoundError('Publishing job was not found.');
+  }
+
+  if (isPlatformAlreadyCompleted(job, 'youtube')) {
     return job;
   }
 
-  return executePlatformsConcurrently(job, platformsToRetry, adapters, store);
+  const now = new Date().toISOString();
+  const nextPlatformStatuses = {
+    ...job.platformStatuses,
+    youtube: 'failed' as const,
+  };
+  const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+  const updatedJob: PublishingJobRecord = {
+    ...job,
+    platformStatuses: nextPlatformStatuses,
+    retryInformation: {
+      ...job.retryInformation,
+      youtube: {
+        ...job.retryInformation.youtube,
+        lastError: failure.errorMessage.slice(0, 300),
+        lastErrorCode: failure.errorCode ?? 'YOUTUBE_UPLOAD_FAILED',
+        lastAttemptAt: now,
+      },
+    },
+    overallStatus: nextOverallStatus,
+    updatedAt: now,
+    completedAt: null,
+  };
+
+  await store.saveJob(updatedJob);
+  await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+  await store.appendAuditLog(userId, 'YOUTUBE_VIDEO_UPLOAD_FAILED', {
+    jobId: updatedJob.jobId,
+    errorCode: failure.errorCode ?? 'YOUTUBE_UPLOAD_FAILED',
+  });
+
+  return updatedJob;
+}
+
+export async function finalizeFacebookClientUpload(
+  jobId: string,
+  userId: string,
+  payload: {
+    videoId: string;
+    uploadSessionId?: string | null;
+  },
+  options: {
+    store?: PublishingStore;
+    connectionStore?: FacebookConnectionStore;
+    fetchFn?: typeof fetch;
+  } = {}
+): Promise<PublishingJobRecord> {
+  const store = options.store ?? defaultPublishingStore;
+  const job = await store.getJobById(jobId);
+  if (!job || job.userId !== userId) {
+    throw new NotFoundError('Publishing job was not found.');
+  }
+
+  if (!job.facebookContent.enabled) {
+    throw new AppError('Facebook is not enabled on this publishing job.', {
+      statusCode: 400,
+      code: 'FACEBOOK_NOT_ENABLED_ON_JOB',
+      expose: true,
+    });
+  }
+
+  const trimmedVideoId = payload.videoId.trim();
+  if (isPlatformAlreadyCompleted(job, 'facebook')) {
+    if (job.platformPostIds.facebook === trimmedVideoId) {
+      return job;
+    }
+    throw new AppError(
+      'This publishing job already has a published Facebook video or Reel.',
+      {
+        statusCode: 409,
+        code: 'FACEBOOK_ALREADY_PUBLISHED',
+        expose: true,
+      }
+    );
+  }
+
+  const verified = await verifyAndCompleteFacebookUpload(
+    {
+      userId,
+      videoId: trimmedVideoId,
+      uploadSessionId: payload.uploadSessionId ?? null,
+      sourceType: job.sourceType,
+      content: job.facebookContent,
+    },
+    {
+      connectionStore: options.connectionStore,
+      fetchFn: options.fetchFn,
+    }
+  );
+
+  if (!verified.ok) {
+    throw new AppError(verified.errorMessage, {
+      statusCode: verified.httpStatus,
+      code: verified.errorCode,
+      expose: true,
+    });
+  }
+
+  const now = new Date().toISOString();
+  const nextPlatformStatuses = {
+    ...job.platformStatuses,
+    facebook: verified.status,
+  };
+  const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+  const updatedJob: PublishingJobRecord = {
+    ...job,
+    facebookContent: {
+      ...job.facebookContent,
+      pageId: verified.pageId,
+      pageName: verified.pageName,
+    },
+    platformStatuses: nextPlatformStatuses,
+    platformPostIds: {
+      ...job.platformPostIds,
+      facebook: verified.postId,
+    },
+    publishedUrls: {
+      ...job.publishedUrls,
+      facebook: verified.publishedUrl,
+    },
+    retryInformation: {
+      ...job.retryInformation,
+      facebook: {
+        ...job.retryInformation.facebook,
+        lastError: null,
+        lastErrorCode: null,
+        lastAttemptAt: now,
+      },
+    },
+    ...(verified.status === 'scheduled' && verified.scheduledPublishAt
+      ? {
+          scheduleMode: 'scheduled' as const,
+          scheduledAt: job.scheduledAt ?? verified.scheduledPublishAt,
+          scheduleTimezone:
+            job.scheduleTimezone ?? job.facebookContent.scheduleTimezone ?? 'Asia/Kolkata',
+          platformScheduleTypes: {
+            ...(job.platformScheduleTypes ?? {
+              youtube: 'none',
+              facebook: 'native',
+              instagram: 'none',
+            }),
+            facebook: 'native' as const,
+          },
+        }
+      : {}),
+    overallStatus: nextOverallStatus,
+    updatedAt: now,
+    completedAt: nextOverallStatus === 'published' ? now : job.completedAt,
+  };
+
+  await store.saveJob(updatedJob);
+  await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+  await store.appendAuditLog(
+    userId,
+    verified.status === 'scheduled'
+      ? 'FACEBOOK_VIDEO_SCHEDULED'
+      : 'FACEBOOK_VIDEO_PUBLISHED',
+    {
+      jobId: updatedJob.jobId,
+      videoId: verified.postId,
+      pageId: verified.pageId,
+      publishedUrl: verified.publishedUrl,
+      scheduledPublishAt: verified.scheduledPublishAt,
+    }
+  );
+
+  return updatedJob;
+}
+
+export async function failFacebookClientUpload(
+  jobId: string,
+  userId: string,
+  failure: {errorCode?: string; errorMessage: string},
+  options: {store?: PublishingStore} = {}
+): Promise<PublishingJobRecord> {
+  const store = options.store ?? defaultPublishingStore;
+  const job = await store.getJobById(jobId);
+  if (!job || job.userId !== userId) {
+    throw new NotFoundError('Publishing job was not found.');
+  }
+
+  if (isPlatformAlreadyCompleted(job, 'facebook')) {
+    return job;
+  }
+
+  const now = new Date().toISOString();
+  const nextPlatformStatuses = {
+    ...job.platformStatuses,
+    facebook: 'failed' as const,
+  };
+  const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+  const updatedJob: PublishingJobRecord = {
+    ...job,
+    platformStatuses: nextPlatformStatuses,
+    retryInformation: {
+      ...job.retryInformation,
+      facebook: {
+        ...job.retryInformation.facebook,
+        lastError: failure.errorMessage.slice(0, 300),
+        lastErrorCode: failure.errorCode ?? 'FACEBOOK_UPLOAD_FAILED',
+        lastAttemptAt: now,
+      },
+    },
+    overallStatus: nextOverallStatus,
+    updatedAt: now,
+    completedAt: null,
+  };
+
+  await store.saveJob(updatedJob);
+  await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+  await store.appendAuditLog(userId, 'FACEBOOK_VIDEO_UPLOAD_FAILED', {
+    jobId: updatedJob.jobId,
+    errorCode: failure.errorCode ?? 'FACEBOOK_UPLOAD_FAILED',
+  });
+
+  return updatedJob;
 }

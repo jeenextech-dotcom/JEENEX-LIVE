@@ -242,7 +242,15 @@ export function HomeDashboardScreen({
               >
                 <div>
                   <div className="flex items-center gap-3">
-                    <PlatformIcon platform={item.id} size="md" />
+                    {item.profilePictureUrl && isConnected ? (
+                      <img
+                        src={item.profilePictureUrl}
+                        alt={item.accountHandle}
+                        className="h-10 w-10 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      />
+                    ) : (
+                      <PlatformIcon platform={item.id} size="md" />
+                    )}
                     <div className="min-w-0">
                       <h4 className="font-display text-base font-bold text-slate-900">
                         {item.name}
@@ -270,13 +278,24 @@ export function HomeDashboardScreen({
 
                 <div className="mt-4 border-t border-slate-100 pt-3">
                   {isConnected ? (
-                    <button
-                      type="button"
-                      onClick={() => onDisconnectPlatform(item.id)}
-                      className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-700 transition-colors hover:border-[#E53935]/40 hover:bg-[#E53935]/5 hover:text-[#E53935] cursor-pointer"
-                    >
-                      Disconnect
-                    </button>
+                    <div className="flex items-center gap-2">
+                      {item.id === 'facebook' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenConnectFlow(item)}
+                          className="h-10 flex-1 rounded-xl border border-[#0D47A1]/25 bg-[#0D47A1]/5 px-3 text-xs font-semibold text-[#0D47A1] transition-colors hover:bg-[#0D47A1]/10 cursor-pointer"
+                        >
+                          Switch Page
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDisconnectPlatform(item.id)}
+                        className="h-10 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 transition-colors hover:border-[#E53935]/40 hover:bg-[#E53935]/5 hover:text-[#E53935] cursor-pointer"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

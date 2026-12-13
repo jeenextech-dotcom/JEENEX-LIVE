@@ -8,6 +8,7 @@ import type {
   VideoFileReference,
   YouTubeContentPayload,
 } from '../types/publishing';
+import {validateScheduledPublishTime} from '../utils/scheduleTimezone';
 
 const BLOCKED_HOSTS = new Set([
   'localhost',
@@ -55,6 +56,7 @@ export function computeAspectRatioLabel(
 export async function extractVideoMetadataFromFile(file: File): Promise<{
   reference: VideoFileReference;
   previewObjectUrl: string;
+  file: File;
 }> {
   const previewObjectUrl = URL.createObjectURL(file);
 
@@ -99,6 +101,7 @@ export async function extractVideoMetadataFromFile(file: File): Promise<{
 
   return {
     previewObjectUrl,
+    file,
     reference: {
       fileName: file.name,
       mimeType: file.type || 'video/mp4',
@@ -116,6 +119,7 @@ export async function extractVideoMetadataFromFile(file: File): Promise<{
 export async function extractImageDimensionsFromFile(file: File): Promise<{
   reference: ThumbnailReference;
   previewObjectUrl: string;
+  file: File;
 }> {
   const previewObjectUrl = URL.createObjectURL(file);
   const dims = await new Promise<{width: number | null; height: number | null}>((resolve) => {
@@ -127,6 +131,7 @@ export async function extractImageDimensionsFromFile(file: File): Promise<{
 
   return {
     previewObjectUrl,
+    file,
     reference: {
       fileName: file.name,
       mimeType: file.type || 'image/jpeg',
@@ -180,7 +185,14 @@ export function validatePublishingClient(params: {
   enabledPlatforms: PlatformId[];
   checks: Record<PlatformId, PlatformValidationCheck>;
 } {
-  const {sourceType, video, platforms, youtubeContent, facebookContent, instagramContent} = params;
+  const {
+    sourceType,
+    video,
+    platforms,
+    youtubeContent,
+    facebookContent,
+    instagramContent,
+  } = params;
 
   const isVertical =
     video?.width && video?.height
@@ -218,6 +230,18 @@ export function validatePublishingClient(params: {
     if (youtubeContent.title.trim().length > 100) {
       errs.push('YouTube title must be 100 characters or fewer.');
     }
+    if (youtubeContent.publishAt) {
+      const schedCheck = validateScheduledPublishTime(youtubeContent.publishAt, {
+        hasYouTube: true,
+      });
+      if (!schedCheck.valid) {
+        errs.push(...schedCheck.errors);
+      } else if (youtubeContent.privacy !== 'private') {
+        warns.push(
+          'YouTube requires scheduled uploads to stay Private until the scheduled publishAt time.'
+        );
+      }
+    }
     if (platforms.youtube.status !== 'connected') {
       warns.push('YouTube OAuth channel not yet authorized; publish will mark Integration Pending.');
     }
@@ -235,6 +259,14 @@ export function validatePublishingClient(params: {
       }
       if (video.width && video.height && !isVertical) {
         errs.push('Facebook Reels require a vertical 9:16 aspect ratio.');
+      }
+    }
+    if (facebookContent.publishAt) {
+      const schedCheck = validateScheduledPublishTime(facebookContent.publishAt, {
+        hasFacebook: true,
+      });
+      if (!schedCheck.valid) {
+        errs.push(...schedCheck.errors);
       }
     }
     if (platforms.facebook.status !== 'connected') {
@@ -260,7 +292,9 @@ export function validatePublishingClient(params: {
       }
       const urlCheck = validateTemporaryMediaUrlClient(video.temporaryMediaUrl);
       if (!urlCheck.valid && urlCheck.reason) {
-        errs.push(urlCheck.reason);
+        errs.push(
+          `${urlCheck.reason} Browser IndexedDB storage alone cannot be fetched by Instagram servers.`
+        );
       }
     }
     const fullCaption = [instagramContent.caption.trim(), instagramContent.hashtags.join(' ')]

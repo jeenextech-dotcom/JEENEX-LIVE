@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -12,11 +12,18 @@ import {PlatformContentEditors} from '../components/PlatformContentEditors';
 import {PlatformSelector} from '../components/PlatformSelector';
 import {PublishStatusCard} from '../components/PublishStatusCard';
 import {VideoThumbnailPicker} from '../components/VideoThumbnailPicker';
+import {
+  createFileFromDeviceMediaRecord,
+  getDeviceMediaRecord,
+} from '../services/deviceMediaStorage';
 import {validatePublishingClient} from '../services/mediaValidationService';
 import {
   publishToSelectedPlatforms,
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
+import type {FacebookUploadProgress} from '../services/facebookService';
+import {formatFileSize} from '../services/mediaValidationService';
+import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
 import type {
   FacebookContentPayload,
@@ -58,7 +65,7 @@ export function ShortsUploadScreen({
   const [youtubeContent, setYoutubeContent] = useState<YouTubeContentPayload>(
     initialDraft?.youtubeContent ?? {
       enabled: true,
-      channelId: platforms.youtube.accountHandle,
+      channelId: platforms.youtube.accountId || platforms.youtube.accountHandle,
       channelName: platforms.youtube.accountHandle,
       title: '',
       description: '',
@@ -72,7 +79,7 @@ export function ShortsUploadScreen({
   const [facebookContent, setFacebookContent] = useState<FacebookContentPayload>(
     initialDraft?.facebookContent ?? {
       enabled: true,
-      pageId: platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
       pageName: platforms.facebook.accountHandle,
       title: '',
       caption: '',
@@ -85,7 +92,7 @@ export function ShortsUploadScreen({
   const [instagramContent, setInstagramContent] = useState<InstagramContentPayload>(
     initialDraft?.instagramContent ?? {
       enabled: true,
-      accountId: platforms.instagram.accountHandle,
+      accountId: platforms.instagram.accountId || platforms.instagram.accountHandle,
       accountHandle: platforms.instagram.accountHandle,
       caption: '',
       hashtags: ['#Reels', '#InstagramReels'],
@@ -98,9 +105,83 @@ export function ShortsUploadScreen({
   const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
+  const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
+  const [thumbnailWarning, setThumbnailWarning] = useState<string | null>(null);
+  const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
   const [sessionIdempotencyKey] = useState(
     () => `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
   );
+
+  useEffect(() => {
+    if (initialDraft) return;
+    setYoutubeContent((prev) => ({
+      ...prev,
+      channelId: platforms.youtube.accountId || platforms.youtube.accountHandle,
+      channelName: platforms.youtube.accountHandle,
+    }));
+    setFacebookContent((prev) => ({
+      ...prev,
+      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageName: platforms.facebook.accountHandle,
+    }));
+    setInstagramContent((prev) => ({
+      ...prev,
+      accountId: platforms.instagram.accountId || platforms.instagram.accountHandle,
+      accountHandle: platforms.instagram.accountHandle,
+    }));
+  }, [
+    initialDraft,
+    platforms.youtube.accountId,
+    platforms.youtube.accountHandle,
+    platforms.facebook.accountId,
+    platforms.facebook.accountHandle,
+    platforms.instagram.accountId,
+    platforms.instagram.accountHandle,
+  ]);
+
+  useEffect(() => {
+    let active = true;
+    const videoMediaId = initialDraft?.videoFileReference.deviceMediaId;
+    const thumbMediaId = initialDraft?.thumbnailReference?.deviceMediaId;
+    if (!videoMediaId && !thumbMediaId) {
+      setMissingDeviceMediaNotice(null);
+      return;
+    }
+
+    void Promise.all([
+      videoMediaId ? getDeviceMediaRecord(videoMediaId, userId) : Promise.resolve(null),
+      thumbMediaId ? getDeviceMediaRecord(thumbMediaId, userId) : Promise.resolve(null),
+    ]).then(([videoRec, thumbRec]) => {
+      if (!active) return;
+      if (videoRec && initialDraft) {
+        const restoredFile = createFileFromDeviceMediaRecord(videoRec);
+        setVideo({
+          file: restoredFile,
+          previewObjectUrl: URL.createObjectURL(videoRec.blob),
+          reference: {...initialDraft.videoFileReference},
+        });
+        setMissingDeviceMediaNotice(null);
+      } else if (videoMediaId) {
+        setMissingDeviceMediaNotice(
+          `Saved draft video (${initialDraft?.videoFileReference.fileName ?? 'clip'}) was not found in this browser's IndexedDB storage. Re-select it from your device before publishing.`
+        );
+      }
+
+      if (thumbRec && initialDraft?.thumbnailReference) {
+        const restoredThumb = createFileFromDeviceMediaRecord(thumbRec);
+        setThumbnail({
+          file: restoredThumb,
+          previewObjectUrl: URL.createObjectURL(thumbRec.blob),
+          reference: {...initialDraft.thumbnailReference},
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [initialDraft, userId]);
 
   const effectiveVideoRef = video
     ? {
@@ -200,6 +281,9 @@ export function ShortsUploadScreen({
     }
 
     setIsSubmitting(true);
+    setYoutubeProgress(null);
+    setFacebookProgress(null);
+    setThumbnailWarning(null);
     try {
       const result = await publishToSelectedPlatforms({
         userId,
@@ -208,10 +292,22 @@ export function ShortsUploadScreen({
         sourceType: 'short',
         videoFileReference: effectiveVideoRef,
         thumbnailReference: thumbnail?.reference ?? initialDraft?.thumbnailReference ?? null,
+        localVideoFile: video?.file,
+        localThumbnailFile: thumbnail?.file,
         youtubeContent: nextYoutube,
         facebookContent: nextFacebook,
         instagramContent: nextInstagram,
         platforms,
+        onYouTubeProgress: setYoutubeProgress,
+        onYouTubeThumbnailWarning: (warn) => {
+          setThumbnailWarning(warn);
+          onNotify(warn);
+        },
+        onFacebookProgress: setFacebookProgress,
+        onFacebookThumbnailWarning: (warn) => {
+          setThumbnailWarning(warn);
+          onNotify(warn);
+        },
       });
       setActiveJob(result);
       onJobSaved(result);
@@ -227,8 +323,29 @@ export function ShortsUploadScreen({
 
   const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
     setRetryingPlatform(platform);
+    if (platform === 'youtube') {
+      setYoutubeProgress(null);
+      setThumbnailWarning(null);
+    }
+    if (platform === 'facebook') {
+      setFacebookProgress(null);
+      setThumbnailWarning(null);
+    }
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms);
+      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+        localVideoFile: video?.file,
+        localThumbnailFile: thumbnail?.file,
+        onYouTubeProgress: setYoutubeProgress,
+        onYouTubeThumbnailWarning: (warn) => {
+          setThumbnailWarning(warn);
+          onNotify(warn);
+        },
+        onFacebookProgress: setFacebookProgress,
+        onFacebookThumbnailWarning: (warn) => {
+          setThumbnailWarning(warn);
+          onNotify(warn);
+        },
+      });
       setActiveJob(updated);
       onJobSaved(updated);
       onNotify(`Retried ${platform} Reel upload`);
@@ -328,10 +445,12 @@ export function ShortsUploadScreen({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         <div className="space-y-5 lg:col-span-7">
           <VideoThumbnailPicker
+            userId={userId}
             sourceType="short"
             video={video}
             thumbnail={thumbnail}
             temporaryMediaUrl={temporaryMediaUrl}
+            missingDeviceMediaNotice={missingDeviceMediaNotice}
             onVideoSelected={setVideo}
             onThumbnailSelected={setThumbnail}
             onTemporaryMediaUrlChange={setTemporaryMediaUrl}
@@ -408,13 +527,71 @@ export function ShortsUploadScreen({
                 Save Draft
               </button>
             </div>
+
+            <p
+              role="note"
+              className="rounded-xl border border-amber-400/50 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-[#9A3412]"
+            >
+              IMPORTANT: Your videos are stored in your device&apos;s browser storage, not on JEENEX LIVE servers. Keep your original files backed up. Clearing browser data may delete them.
+            </p>
           </div>
+
+          {youtubeProgress &&
+            youtubeProgress.phase !== 'completed' &&
+            youtubeProgress.phase !== 'failed' && (
+              <div className="rounded-2xl border border-[#FF6A00]/30 bg-white p-4 shadow-xs space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+                  <span>{youtubeProgress.message}</span>
+                  <span>
+                    {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
+                    {formatFileSize(youtubeProgress.totalBytes)})
+                  </span>
+                </div>
+                <progress
+                  value={youtubeProgress.percent}
+                  max={100}
+                  aria-label="YouTube Shorts upload progress"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                />
+              </div>
+            )}
+
+          {facebookProgress &&
+            facebookProgress.phase !== 'completed' &&
+            facebookProgress.phase !== 'failed' && (
+              <div className="rounded-2xl border border-[#0D47A1]/30 bg-white p-4 shadow-xs space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+                  <span>{facebookProgress.message}</span>
+                  <span>
+                    {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
+                    {formatFileSize(facebookProgress.totalBytes)})
+                  </span>
+                </div>
+                <progress
+                  value={facebookProgress.percent}
+                  max={100}
+                  aria-label="Facebook Reels upload progress"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                />
+              </div>
+            )}
+
+          {thumbnailWarning && (
+            <div
+              role="status"
+              className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
+            >
+              {thumbnailWarning}
+            </div>
+          )}
 
           {activeJob && (
             <div className="space-y-3">
               <PublishStatusCard
                 job={activeJob}
                 retryingPlatform={retryingPlatform}
+                youtubeUploadProgress={youtubeProgress}
+                facebookUploadProgress={facebookProgress}
                 onRetryPlatform={handleRetry}
               />
               <button

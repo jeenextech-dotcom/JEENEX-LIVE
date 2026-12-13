@@ -40,16 +40,16 @@ const PLATFORM_IDS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
 
 const FAQ_ITEMS = [
   {
-    q: 'Are streams actually sent to YouTube, Facebook, or Instagram right now?',
-    a: 'No. Version 1.0 is an interactive frontend prototype. Real multi-platform streaming, OAuth login, and native Android camera encoding will be added in future phases.',
+    q: 'Which platform features are live right now vs. simulated?',
+    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), and Instagram Unified Login (Professional account connection & HTTPS-URL Reel publishing) use real APIs. Live Studio real-time RTMP multi-streaming remains a simulated preview because browser-to-RTMP relay requires an external media transcoding server.',
   },
   {
-    q: 'Why does Instagram show eligibility notes?',
-    a: 'Instagram live integration in future production phases is subject to available official Meta/Instagram API access and account eligibility.',
+    q: 'Why does Instagram Reel publishing ask for a public HTTPS video URL?',
+    a: 'Meta’s Instagram Graph API requires a publicly reachable HTTPS video URL to ingest Reels, whereas YouTube and Facebook support direct binary uploads from your browser IndexedDB storage. If no HTTPS URL is provided, Instagram falls back to Reminder Mode.',
   },
   {
-    q: 'Are my schedule and settings saved?',
-    a: 'Yes, prototype state is persisted locally in your browser so you can test flows across screens.',
+    q: 'Where are my videos, schedules, and publishing history stored?',
+    a: 'Selected videos and thumbnails stay in your own device browser storage (IndexedDB) — never stored on JEENEX LIVE servers or Firestore. Publishing history, schedules, and connected account summaries persist in Cloud Firestore when signed in with Google.',
   },
 ];
 
@@ -202,7 +202,15 @@ export function SettingsScreen({
                   className="flex items-center justify-between gap-3 py-3"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    <PlatformIcon platform={id} size="sm" />
+                    {p.profilePictureUrl && isConnected ? (
+                      <img
+                        src={p.profilePictureUrl}
+                        alt={p.accountHandle}
+                        className="h-9 w-9 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      />
+                    ) : (
+                      <PlatformIcon platform={id} size="sm" />
+                    )}
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900">{p.name}</p>
                       <p className="truncate text-xs text-slate-500">
@@ -211,13 +219,24 @@ export function SettingsScreen({
                     </div>
                   </div>
                   {isConnected ? (
-                    <button
-                      type="button"
-                      onClick={() => onDisconnectPlatform(id)}
-                      className="h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/10 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Disconnect
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {id === 'facebook' && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenConnectFlow(p)}
+                          className="h-10 rounded-xl border border-[#0D47A1]/25 bg-[#0D47A1]/5 px-3 text-xs font-semibold text-[#0D47A1] hover:bg-[#0D47A1]/10 whitespace-nowrap cursor-pointer"
+                        >
+                          Switch Page
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDisconnectPlatform(id)}
+                        className="h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/10 whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
                   ) : (
                     <button
                       type="button"

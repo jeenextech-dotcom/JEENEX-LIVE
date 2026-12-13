@@ -2,14 +2,18 @@ import {Router, type Request, type Response} from 'express';
 import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
+import {detectFfmpegRelayCapabilities} from '../../services/live/ffmpegRelayService.js';
+import {isFacebookOAuthConfigured} from '../../services/platforms/facebookOAuthService.js';
 import {isInstagramOAuthConfigured} from '../../services/platforms/instagramOAuthService.js';
+import {isYouTubeOAuthConfigured} from '../../services/platforms/youtubeOAuthService.js';
 import {sendSuccess} from '../../utils/response.js';
 
 const statusRouter = Router();
 
-statusRouter.get('/status', (req: Request, res: Response) => {
+statusRouter.get('/status', async (req: Request, res: Response) => {
   const env = getEnv();
   const firebase = getFirebaseAdminStatus();
+  const relayCaps = await detectFfmpegRelayCapabilities();
 
   sendSuccess(req, res, {
     service: 'jeenex-live-backend',
@@ -24,6 +28,13 @@ statusRouter.get('/status', (req: Request, res: Response) => {
       firestoreConfigured: firebase.firestoreReady,
       tokenEncryptionConfigured: isTokenEncryptionConfigured(env.TOKEN_ENCRYPTION_KEY),
       oauthEnabled: isInstagramOAuthConfigured(),
+      youtubeOAuthEnabled: isYouTubeOAuthConfigured(),
+      facebookOAuthEnabled: isFacebookOAuthConfigured(),
+      deviceBrowserStorageSupported: true,
+      instagramRequiresHttpsUrl: true,
+      liveRelayConfigured: relayCaps.available,
+      liveRelayRtmpsSupported: relayCaps.rtmpsSupported,
+      liveRelayReason: relayCaps.reason,
     },
   });
 });

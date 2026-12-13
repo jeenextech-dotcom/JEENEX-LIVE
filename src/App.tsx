@@ -1,12 +1,16 @@
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {AppShell} from './components/AppShell';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PlatformConnectModal} from './components/PlatformConnectModal';
 import {
+  DEFAULT_PLATFORMS,
   DEFAULT_STUDIO_CONFIG,
   INITIAL_PROTOTYPE_STATE,
 } from './data/seedData';
-import {ActiveBroadcastScreen} from './screens/ActiveBroadcastScreen';
+import {
+  ActiveBroadcastScreen,
+  type WebSocketIngestState,
+} from './screens/ActiveBroadcastScreen';
 import {AuthScreen} from './screens/AuthScreen';
 import {HomeDashboardScreen} from './screens/HomeDashboardScreen';
 import {LiveCompletedScreen} from './screens/LiveCompletedScreen';
@@ -33,17 +37,41 @@ import {
   subscribeToFirebaseAuthState,
 } from './services/googleAuthService';
 import {
+  acquireCameraMicStream,
+  applyStreamTrackStates,
+  createLiveMediaRecorder,
+  stopMediaStreamTracks,
+} from './services/liveMediaCapture';
+import {
+  buildLiveWebSocketUrl,
+  fetchLiveEligibility,
+  fetchRealLiveHistoryFromBackend,
+  mapLiveSessionHistoryToUiItem,
+  pollLiveSessionOnBackend,
+  startLiveSessionOnBackend,
+  stopLiveSessionOnBackend,
+  type LiveEligibilitySnapshot,
+  type LiveSessionPublicSummary,
+} from './services/liveStreamingApiService';
+import {
   loadPrototypeState,
   PrototypePersistedState,
   savePrototypeState,
 } from './services/prototypeStorage';
 import {
   buildContentLibraryFromJob,
+  disconnectFacebookFromBackend,
   disconnectInstagramFromBackend,
+  disconnectYouTubeFromBackend,
+  type FacebookPublicPageItem,
+  fetchFacebookPagesFromBackend,
   fetchPlatformConnectionsFromBackend,
   fetchUserPublishingJobsFromCloud,
   getBackendApiBaseUrl,
+  selectFacebookPageFromBackend,
+  startFacebookOAuthFromBackend,
   startInstagramOAuthFromBackend,
+  startYouTubeOAuthFromBackend,
 } from './services/publishingApiService';
 import {
   AppScreen,
@@ -57,6 +85,50 @@ import {
   UserProfile,
 } from './types/app';
 import type {PublishingJobRecord} from './types/publishing';
+
+const SAMPLE_HISTORY_IDS = new Set(['hist-01', 'hist-02', 'hist-03']);
+
+function sanitizePlatformsForGoogleUser(
+  platforms: Record<PlatformId, PlatformAccount>
+): Record<PlatformId, PlatformAccount> {
+  const clean = (id: PlatformId): PlatformAccount => {
+    const existing = platforms[id] ?? DEFAULT_PLATFORMS[id];
+    if (existing.accountId) return existing;
+    return {
+      ...existing,
+      accountId: null,
+      profilePictureUrl: null,
+      status: 'disconnected',
+      accountHandle: 'Not Connected',
+      note: 'Connect via official OAuth in Connected Platforms.',
+    };
+  };
+  return {
+    youtube: clean('youtube'),
+    facebook: clean('facebook'),
+    instagram: clean('instagram'),
+  };
+}
+
+function filterRealHistoryItems(items: HistorySessionItem[]): HistorySessionItem[] {
+  return items.filter(
+    (item) => item.isSample === false && !SAMPLE_HISTORY_IDS.has(item.id)
+  );
+}
+
+function mergeLiveHistory(
+  localItems: HistorySessionItem[],
+  cloudItems: HistorySessionItem[]
+): HistorySessionItem[] {
+  const map = new Map<string, HistorySessionItem>();
+  for (const item of filterRealHistoryItems(localItems)) {
+    map.set(item.id, item);
+  }
+  for (const item of cloudItems) {
+    map.set(item.id, item);
+  }
+  return Array.from(map.values());
+}
 
 const SCREEN_TITLES: Record<AppScreen, string> = {
   splash: 'JEENEX LIVE',
@@ -104,29 +176,72 @@ export default function App() {
   }));
   const [connectModalPlatform, setConnectModalPlatform] =
     useState<PlatformAccount | null>(null);
+  const [facebookPages, setFacebookPages] = useState<FacebookPublicPageItem[]>([]);
+  const [isLoadingFacebookPages, setIsLoadingFacebookPages] = useState(false);
   const [draftToResume, setDraftToResume] = useState<PublishingJobRecord | null>(
     null
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
+  // Real Live Streaming Runtime State
+  const [liveMediaStream, setLiveMediaStream] = useState<MediaStream | null>(null);
+  const liveMediaStreamRef = useRef<MediaStream | null>(null);
+  const liveRecorderRef = useRef<MediaRecorder | null>(null);
+  const liveWsRef = useRef<WebSocket | null>(null);
+  const [liveCameraError, setLiveCameraError] = useState<string | null>(null);
+  const [isAcquiringCamera, setIsAcquiringCamera] = useState(false);
+  const [liveEligibility, setLiveEligibility] = useState<LiveEligibilitySnapshot | null>(
+    null
+  );
+  const [isCheckingEligibility, setIsCheckingEligibility] = useState(false);
+  const [activeLiveSession, setActiveLiveSession] =
+    useState<LiveSessionPublicSummary | null>(null);
+  const [liveWsState, setLiveWsState] = useState<WebSocketIngestState>('closed');
+  const [liveWsChunksSent, setLiveWsChunksSent] = useState(0);
+  const [liveWsErrorMessage, setLiveWsErrorMessage] = useState<string | null>(null);
+  const [isLiveMutedLocally, setIsLiveMutedLocally] = useState(false);
+
   const currentScreen = screenStack[screenStack.length - 1] ?? 'splash';
 
   const [pendingOAuthReturn, setPendingOAuthReturn] = useState<{
+    platform: 'instagram' | 'youtube' | 'facebook';
     status: 'connected' | 'error';
     handle?: string;
+    pageCount?: number;
     message?: string;
   } | null>(() => {
     if (typeof window === 'undefined') return null;
     const params = new URLSearchParams(window.location.search);
-    const oauthStatus = params.get('instagram_oauth');
-    if (oauthStatus !== 'connected' && oauthStatus !== 'error') {
-      return null;
+    const ytStatus = params.get('youtube_oauth');
+    if (ytStatus === 'connected' || ytStatus === 'error') {
+      return {
+        platform: 'youtube',
+        status: ytStatus,
+        handle: params.get('yt_handle') || undefined,
+        message: params.get('oauth_error') || undefined,
+      };
     }
-    return {
-      status: oauthStatus,
-      handle: params.get('ig_handle') || undefined,
-      message: params.get('oauth_error') || undefined,
-    };
+    const fbStatus = params.get('facebook_oauth');
+    if (fbStatus === 'connected' || fbStatus === 'error') {
+      const rawCount = Number(params.get('fb_pages') || '0');
+      return {
+        platform: 'facebook',
+        status: fbStatus,
+        handle: params.get('fb_page') || undefined,
+        pageCount: Number.isFinite(rawCount) && rawCount > 0 ? rawCount : undefined,
+        message: params.get('oauth_error') || undefined,
+      };
+    }
+    const igStatus = params.get('instagram_oauth');
+    if (igStatus === 'connected' || igStatus === 'error') {
+      return {
+        platform: 'instagram',
+        status: igStatus,
+        handle: params.get('ig_handle') || undefined,
+        message: params.get('oauth_error') || undefined,
+      };
+    }
+    return null;
   });
 
   useEffect(() => {
@@ -138,7 +253,56 @@ export default function App() {
     if (typeof window !== 'undefined' && window.location.search) {
       window.history.replaceState({}, '', window.location.pathname);
     }
-    if (pendingOAuthReturn.status === 'connected') {
+    if (pendingOAuthReturn.platform === 'youtube') {
+      if (pendingOAuthReturn.status === 'connected') {
+        const handleLabel = pendingOAuthReturn.handle || '@youtube';
+        setPersisted((prev) => ({
+          ...prev,
+          platforms: {
+            ...prev.platforms,
+            youtube: {
+              ...prev.platforms.youtube,
+              status: 'connected',
+              accountHandle: handleLabel,
+              note: `YouTube channel connected (${handleLabel}).`,
+            },
+          },
+        }));
+        setToastMessage(`YouTube channel connected (${handleLabel})`);
+      } else {
+        setToastMessage(
+          pendingOAuthReturn.message ||
+            'YouTube authorization did not complete.'
+        );
+      }
+    } else if (pendingOAuthReturn.platform === 'facebook') {
+      if (pendingOAuthReturn.status === 'connected') {
+        const pageLabel = pendingOAuthReturn.handle || 'Facebook Page';
+        const count = pendingOAuthReturn.pageCount ?? 1;
+        setPersisted((prev) => ({
+          ...prev,
+          platforms: {
+            ...prev.platforms,
+            facebook: {
+              ...prev.platforms.facebook,
+              status: 'connected',
+              accountHandle: pageLabel,
+              note: `Facebook Page connected (${pageLabel}).`,
+            },
+          },
+        }));
+        setToastMessage(
+          count > 1
+            ? `Facebook Page connected (${pageLabel}) · ${count} Pages available to switch`
+            : `Facebook Page connected (${pageLabel})`
+        );
+      } else {
+        setToastMessage(
+          pendingOAuthReturn.message ||
+            'Facebook Page authorization did not complete.'
+        );
+      }
+    } else if (pendingOAuthReturn.status === 'connected') {
       const handleLabel = pendingOAuthReturn.handle || '@instagram';
       setPersisted((prev) => ({
         ...prev,
@@ -184,40 +348,80 @@ export default function App() {
             INITIAL_PROTOTYPE_STATE,
             scopedUid
           );
-          const [cloudJobs, backendConnections] = await Promise.all([
+          const [cloudJobs, backendConnections, cloudLiveHistory] = await Promise.all([
             fetchUserPublishingJobsFromCloud(scopedUid),
             fetchPlatformConnectionsFromBackend(),
+            fetchRealLiveHistoryFromBackend(),
           ]);
           const mergedJobs = cloudJobs
             ? mergeJobs(existingOrDefault.publishingJobs, cloudJobs)
             : existingOrDefault.publishingJobs;
-
-          const igBackendConn = backendConnections?.find(
-            (c) => c.platform === 'instagram'
+          const mappedCloudLiveHistory = (cloudLiveHistory ?? []).map(
+            mapLiveSessionHistoryToUiItem
           );
-          const nextInstagramAccount: PlatformAccount = igBackendConn
-            ? {
-                ...existingOrDefault.platforms.instagram,
-                status:
-                  igBackendConn.connectionStatus === 'connected'
-                    ? 'connected'
-                    : 'disconnected',
+          const mergedLiveHistory = mergeLiveHistory(
+            existingOrDefault.history,
+            mappedCloudLiveHistory
+          );
+
+          const mapBackendPlatform = (
+            id: PlatformId,
+            fallbackAccount: PlatformAccount
+          ): PlatformAccount => {
+            const backendConn = backendConnections?.find(
+              (c) => c.platform === id
+            );
+            if (backendConn) {
+              const isConnected = backendConn.connectionStatus === 'connected';
+              return {
+                ...fallbackAccount,
+                accountId: backendConn.accountId,
+                profilePictureUrl: backendConn.profilePictureUrl ?? null,
+                status: isConnected ? 'connected' : 'disconnected',
                 accountHandle:
-                  igBackendConn.connectionStatus === 'connected' &&
-                  igBackendConn.accountName
-                    ? igBackendConn.accountName
+                  isConnected && backendConn.accountName
+                    ? backendConn.accountName
                     : 'Not Connected',
-                note: igBackendConn.note,
-              }
-            : existingOrDefault.platforms.instagram;
+                note: backendConn.note,
+              };
+            }
+            // For real Google-authenticated users, never surface hardcoded prototype seed connections
+            if (!fallbackAccount.accountId) {
+              return {
+                ...fallbackAccount,
+                accountId: null,
+                profilePictureUrl: null,
+                status: 'disconnected',
+                accountHandle: 'Not Connected',
+                note: 'Connect via official OAuth in Connected Platforms.',
+              };
+            }
+            return fallbackAccount;
+          };
+
+          const nextYouTubeAccount = mapBackendPlatform(
+            'youtube',
+            existingOrDefault.platforms.youtube
+          );
+          const nextFacebookAccount = mapBackendPlatform(
+            'facebook',
+            existingOrDefault.platforms.facebook
+          );
+          const nextInstagramAccount = mapBackendPlatform(
+            'instagram',
+            existingOrDefault.platforms.instagram
+          );
 
           setPersisted({
             ...existingOrDefault,
             isAuthenticated: true,
             platforms: {
               ...existingOrDefault.platforms,
+              youtube: nextYouTubeAccount,
+              facebook: nextFacebookAccount,
               instagram: nextInstagramAccount,
             },
+            history: mergedLiveHistory,
             publishingJobs: mergedJobs,
             contentLibrary: mergedJobs.map(buildContentLibraryFromJob),
             user: {
@@ -294,6 +498,8 @@ export default function App() {
     setPersisted({
       ...existingOrDefault,
       isAuthenticated: true,
+      platforms: sanitizePlatformsForGoogleUser(existingOrDefault.platforms),
+      history: filterRealHistoryItems(existingOrDefault.history),
       user: {
         ...existingOrDefault.user,
         uid: scopedUid,
@@ -352,7 +558,170 @@ export default function App() {
     }
   }, []);
 
+  const handleStartYouTubeOAuth = useCallback(async (): Promise<string | null> => {
+    try {
+      const {authorizeUrl} = await startYouTubeOAuthFromBackend();
+      window.location.assign(authorizeUrl);
+      return null;
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : 'Unable to start YouTube channel authorization.';
+    }
+  }, []);
+
+  const handleStartFacebookOAuth = useCallback(async (): Promise<string | null> => {
+    try {
+      const {authorizeUrl} = await startFacebookOAuthFromBackend();
+      window.location.assign(authorizeUrl);
+      return null;
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : 'Unable to start Facebook Page authorization.';
+    }
+  }, []);
+
+  const handleOpenConnectModal = useCallback(
+    (platform: PlatformAccount) => {
+      setConnectModalPlatform(platform);
+      if (
+        platform.id === 'facebook' &&
+        platform.status === 'connected' &&
+        getBackendApiBaseUrl() &&
+        persisted.user.authProvider === 'google'
+      ) {
+        setIsLoadingFacebookPages(true);
+        void fetchFacebookPagesFromBackend()
+          .then((res) => {
+            setFacebookPages(res.pages);
+          })
+          .catch(() => {
+            setFacebookPages([]);
+          })
+          .finally(() => {
+            setIsLoadingFacebookPages(false);
+          });
+      } else if (platform.id === 'facebook') {
+        setFacebookPages([]);
+      }
+    },
+    [persisted.user.authProvider]
+  );
+
+  const handleSelectFacebookPage = useCallback(async (pageId: string) => {
+    const result = await selectFacebookPageFromBackend(pageId);
+    setFacebookPages(result.pages);
+    setPersisted((prev) => {
+      const updatedFacebook: PlatformAccount = {
+        ...prev.platforms.facebook,
+        accountId: result.connection.accountId,
+        profilePictureUrl: result.connection.profilePictureUrl ?? null,
+        status:
+          result.connection.connectionStatus === 'connected'
+            ? 'connected'
+            : 'disconnected',
+        accountHandle: result.connection.accountName || 'Facebook Page',
+        note: result.connection.note,
+      };
+      setConnectModalPlatform((curr) =>
+        curr?.id === 'facebook' ? updatedFacebook : curr
+      );
+      return {
+        ...prev,
+        platforms: {
+          ...prev.platforms,
+          facebook: updatedFacebook,
+        },
+      };
+    });
+    setToastMessage(
+      `Active Facebook Page switched to ${result.connection.accountName || pageId}`
+    );
+  }, []);
+
   const handleDisconnectPlatform = (platformId: PlatformId) => {
+    if (
+      platformId === 'youtube' &&
+      getBackendApiBaseUrl() &&
+      persisted.user.authProvider === 'google'
+    ) {
+      void disconnectYouTubeFromBackend()
+        .then((outcome) => {
+          setPersisted((prev) => ({
+            ...prev,
+            platforms: {
+              ...prev.platforms,
+              youtube: {
+                ...prev.platforms.youtube,
+                accountId: null,
+                profilePictureUrl: null,
+                status: 'disconnected',
+                accountHandle: 'Not Connected',
+                note: outcome.connection.note,
+              },
+            },
+          }));
+          setStudioConfig((prev) => ({
+            ...prev,
+            selectedPlatforms: {
+              ...prev.selectedPlatforms,
+              youtube: false,
+            },
+          }));
+          showToast('YouTube channel disconnected and OAuth tokens cleared');
+        })
+        .catch((error) => {
+          showToast(
+            error instanceof Error
+              ? error.message
+              : 'Failed to disconnect YouTube channel'
+          );
+        });
+      return;
+    }
+
+    if (
+      platformId === 'facebook' &&
+      getBackendApiBaseUrl() &&
+      persisted.user.authProvider === 'google'
+    ) {
+      void disconnectFacebookFromBackend()
+        .then((outcome) => {
+          setFacebookPages([]);
+          setPersisted((prev) => ({
+            ...prev,
+            platforms: {
+              ...prev.platforms,
+              facebook: {
+                ...prev.platforms.facebook,
+                accountId: null,
+                profilePictureUrl: null,
+                status: 'disconnected',
+                accountHandle: 'Not Connected',
+                note: outcome.connection.note,
+              },
+            },
+          }));
+          setStudioConfig((prev) => ({
+            ...prev,
+            selectedPlatforms: {
+              ...prev.selectedPlatforms,
+              facebook: false,
+            },
+          }));
+          showToast('Facebook Page disconnected and OAuth tokens cleared');
+        })
+        .catch((error) => {
+          showToast(
+            error instanceof Error
+              ? error.message
+              : 'Failed to disconnect Facebook Page'
+          );
+        });
+      return;
+    }
+
     if (
       platformId === 'instagram' &&
       getBackendApiBaseUrl() &&
@@ -366,6 +735,8 @@ export default function App() {
               ...prev.platforms,
               instagram: {
                 ...prev.platforms.instagram,
+                accountId: null,
+                profilePictureUrl: null,
                 status: 'disconnected',
                 accountHandle: 'Not Connected',
                 note: outcome.connection.note,
@@ -412,15 +783,317 @@ export default function App() {
     showToast(`${persisted.platforms[platformId].name} disconnected`);
   };
 
-  const handleStopBroadcast = (
-    durationSeconds: number,
-    finalStats: {views: number; likes: number; comments: number}
-  ) => {
-    const activePlatforms = (['youtube', 'facebook', 'instagram'] as PlatformId[]).filter(
-      (id) =>
-        studioConfig.selectedPlatforms[id] &&
-        persisted.platforms[id].status === 'connected'
-    );
+  const teardownLiveMediaTransport = useCallback(() => {
+    if (liveRecorderRef.current) {
+      try {
+        if (liveRecorderRef.current.state !== 'inactive') {
+          liveRecorderRef.current.stop();
+        }
+      } catch {
+        // Ignore recorder stop error
+      }
+      liveRecorderRef.current = null;
+    }
+    if (liveWsRef.current) {
+      try {
+        if (
+          liveWsRef.current.readyState === WebSocket.OPEN ||
+          liveWsRef.current.readyState === WebSocket.CONNECTING
+        ) {
+          liveWsRef.current.close(1000, 'Broadcast finished');
+        }
+      } catch {
+        // Ignore WS close error
+      }
+      liveWsRef.current = null;
+    }
+    if (liveMediaStreamRef.current) {
+      stopMediaStreamTracks(liveMediaStreamRef.current);
+      liveMediaStreamRef.current = null;
+      setLiveMediaStream(null);
+    }
+    setLiveWsState('closed');
+    setIsLiveMutedLocally(false);
+  }, []);
+
+  const acquireStudioCamera = useCallback(async () => {
+    setIsAcquiringCamera(true);
+    setLiveCameraError(null);
+    if (liveMediaStreamRef.current) {
+      stopMediaStreamTracks(liveMediaStreamRef.current);
+      liveMediaStreamRef.current = null;
+      setLiveMediaStream(null);
+    }
+    try {
+      const stream = await acquireCameraMicStream({
+        resolution: studioConfig.resolution,
+        cameraFacing: studioConfig.cameraFacing,
+        micEnabled: studioConfig.micEnabled,
+        cameraEnabled: studioConfig.cameraEnabled,
+      });
+      liveMediaStreamRef.current = stream;
+      setLiveMediaStream(stream);
+    } catch (error) {
+      setLiveCameraError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to access camera and microphone.'
+      );
+    } finally {
+      setIsAcquiringCamera(false);
+    }
+  }, [
+    studioConfig.resolution,
+    studioConfig.cameraFacing,
+    studioConfig.micEnabled,
+    studioConfig.cameraEnabled,
+  ]);
+
+  const refreshLiveEligibility = useCallback(async (forceRelay = false) => {
+    if (persisted.user.authProvider !== 'google' || !getBackendApiBaseUrl()) {
+      setLiveEligibility(null);
+      return;
+    }
+    setIsCheckingEligibility(true);
+    try {
+      const result = await fetchLiveEligibility({
+        facebookPageId: persisted.platforms.facebook.accountId,
+        refreshRelay: forceRelay,
+      });
+      setLiveEligibility(result);
+    } catch {
+      // Keep prior snapshot or allow explicit Start attempt to report exact error
+    } finally {
+      setIsCheckingEligibility(false);
+    }
+  }, [persisted.user.authProvider, persisted.platforms.facebook.accountId]);
+
+  useEffect(() => {
+    if (currentScreen === 'studio') {
+      void acquireStudioCamera();
+      void refreshLiveEligibility(false);
+      return;
+    }
+    if (currentScreen !== 'broadcast' && liveMediaStreamRef.current) {
+      teardownLiveMediaTransport();
+    }
+  }, [
+    currentScreen,
+    acquireStudioCamera,
+    refreshLiveEligibility,
+    teardownLiveMediaTransport,
+  ]);
+
+  useEffect(() => {
+    if (currentScreen !== 'studio' && currentScreen !== 'broadcast') return;
+    applyStreamTrackStates(liveMediaStreamRef.current, {
+      micEnabled: studioConfig.micEnabled && !isLiveMutedLocally,
+      cameraEnabled: studioConfig.cameraEnabled && !isLiveMutedLocally,
+    });
+  }, [
+    currentScreen,
+    studioConfig.micEnabled,
+    studioConfig.cameraEnabled,
+    isLiveMutedLocally,
+  ]);
+
+  useEffect(() => {
+    if (currentScreen !== 'broadcast' || !activeLiveSession?.sessionId) {
+      return;
+    }
+    const sessionId = activeLiveSession.sessionId;
+    const timer = window.setInterval(() => {
+      void pollLiveSessionOnBackend(sessionId)
+        .then((updated) => {
+          setActiveLiveSession(updated);
+        })
+        .catch(() => {
+          // Next poll retries cleanly
+        });
+    }, 4000);
+    return () => window.clearInterval(timer);
+  }, [currentScreen, activeLiveSession?.sessionId]);
+
+  useEffect(() => {
+    return () => {
+      teardownLiveMediaTransport();
+    };
+  }, [teardownLiveMediaTransport]);
+
+  const handleStartLiveConfirmed = useCallback(async (): Promise<string | null> => {
+    const stream = liveMediaStreamRef.current;
+    if (!stream) {
+      return (
+        liveCameraError ||
+        'Camera and microphone must be active before starting live broadcast.'
+      );
+    }
+    const baseUrl = getBackendApiBaseUrl();
+    if (!baseUrl) {
+      return 'Backend API URL (VITE_BACKEND_API_URL) is not configured for live streaming.';
+    }
+
+    const targets: Record<PlatformId, boolean> = {
+      youtube:
+        studioConfig.selectedPlatforms.youtube &&
+        persisted.platforms.youtube.status === 'connected',
+      facebook:
+        studioConfig.selectedPlatforms.facebook &&
+        persisted.platforms.facebook.status === 'connected',
+      instagram:
+        studioConfig.selectedPlatforms.instagram &&
+        persisted.platforms.instagram.status === 'connected' &&
+        Boolean(liveEligibility?.platforms.instagram.eligible),
+    };
+
+    try {
+      const started = await startLiveSessionOnBackend({
+        title: studioConfig.title.trim(),
+        description: studioConfig.description.trim(),
+        resolution: studioConfig.resolution,
+        privacyStatus: 'public',
+        facebookPageId: persisted.platforms.facebook.accountId,
+        platforms: targets,
+      });
+
+      const wsUrl = buildLiveWebSocketUrl({
+        backendBaseUrl: baseUrl,
+        wsPath: started.wsPath,
+        sessionId: started.session.sessionId,
+        wsTicket: started.wsTicket,
+      });
+
+      setLiveWsState('connecting');
+      setLiveWsChunksSent(0);
+      setLiveWsErrorMessage(null);
+      setIsLiveMutedLocally(false);
+
+      await new Promise<void>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl);
+        ws.binaryType = 'arraybuffer';
+        liveWsRef.current = ws;
+        let settled = false;
+
+        const connectTimeout = window.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try {
+              ws.close();
+            } catch {
+              // Ignore
+            }
+            reject(
+              new Error('Timed out connecting live video WebSocket to backend relay.')
+            );
+          }
+        }, 12000);
+
+        ws.onopen = () => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(connectTimeout);
+          setLiveWsState('streaming');
+          try {
+            const recorder = createLiveMediaRecorder({
+              stream,
+              resolution: studioConfig.resolution,
+              timesliceMs: 1000,
+              onChunk: (blob) => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(blob);
+                  setLiveWsChunksSent((c) => c + 1);
+                }
+              },
+              onError: (msg) => {
+                setLiveWsErrorMessage(msg);
+                setLiveWsState('error');
+              },
+            });
+            liveRecorderRef.current = recorder;
+            resolve();
+          } catch (recError) {
+            reject(
+              recError instanceof Error
+                ? recError
+                : new Error('Unable to start browser MediaRecorder.')
+            );
+          }
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const payload = JSON.parse(String(event.data)) as {
+              type?: string;
+              message?: string;
+            };
+            if (payload.type === 'relay_error' && payload.message) {
+              setLiveWsErrorMessage(payload.message);
+              setLiveWsState('error');
+            }
+          } catch {
+            // Ignore non-JSON frames
+          }
+        };
+
+        ws.onerror = () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(connectTimeout);
+            reject(
+              new Error('WebSocket connection to live media relay failed.')
+            );
+          } else {
+            setLiveWsState('error');
+            setLiveWsErrorMessage('Live video relay WebSocket encountered a transport error.');
+          }
+        };
+
+        ws.onclose = (ev) => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(connectTimeout);
+            reject(
+              new Error(
+                ev.reason || `Live relay WebSocket rejected connection (code ${ev.code}).`
+              )
+            );
+          } else {
+            setLiveWsState((curr) => (curr === 'error' ? 'error' : 'closed'));
+          }
+        };
+      }).catch(async (wsError) => {
+        await stopLiveSessionOnBackend(started.session.sessionId).catch(() => undefined);
+        throw wsError;
+      });
+
+      setActiveLiveSession(started.session);
+      navigateTo('broadcast');
+      return null;
+    } catch (error) {
+      return error instanceof Error
+        ? error.message
+        : 'Unable to start live broadcast.';
+    }
+  }, [
+    liveCameraError,
+    studioConfig,
+    persisted.platforms,
+    liveEligibility,
+    navigateTo,
+  ]);
+
+  const handleToggleLocalLiveMute = useCallback(() => {
+    setIsLiveMutedLocally((prev) => !prev);
+  }, []);
+
+  const handleStopBroadcast = async (durationSeconds: number) => {
+    const currentSessionId = activeLiveSession?.sessionId;
+    teardownLiveMediaTransport();
+
+    let stoppedSummary: LiveSessionPublicSummary | null = null;
+    if (currentSessionId) {
+      stoppedSummary = await stopLiveSessionOnBackend(currentSessionId);
+    }
 
     const now = new Date();
     const dateLabel = now.toLocaleDateString('en-GB', {
@@ -433,63 +1106,94 @@ export default function App() {
       minute: '2-digit',
     });
 
-    const sessionId = `hist-${Date.now()}`;
+    const activePlatforms = (['youtube', 'facebook', 'instagram'] as PlatformId[]).filter(
+      (id) =>
+        stoppedSummary
+          ? stoppedSummary.destinations[id].selected
+          : studioConfig.selectedPlatforms[id] &&
+            persisted.platforms[id].status === 'connected'
+    );
+
+    const finalDuration = stoppedSummary?.durationSeconds ?? durationSeconds;
+    const peakViewers = stoppedSummary?.totalConcurrentViewers ?? 0;
+    const sessionId = stoppedSummary?.sessionId ?? `live_${Date.now()}`;
+
     const newHistoryEntry: HistorySessionItem = {
       id: sessionId,
-      title: studioConfig.title || 'Live Studio Session',
+      title: stoppedSummary?.title || studioConfig.title || 'Live Studio Session',
       date: dateLabel,
       startTime: timeLabel,
-      duration: formatDurationClock(durationSeconds),
-      platforms: activePlatforms.length > 0 ? activePlatforms : ['youtube'],
-      thumbnailUrl: '/src/assets/images/broadcast_talk_desk_1796795143829.jpg',
-      description: studioConfig.description,
-      sampleStats: finalStats,
+      duration: formatDurationClock(finalDuration),
+      platforms: activePlatforms,
+      thumbnailUrl: '',
+      description: stoppedSummary?.description ?? studioConfig.description,
+      isSample: false,
+      watchUrls: stoppedSummary
+        ? {
+            youtube: stoppedSummary.destinations.youtube.watchUrl ?? undefined,
+            facebook: stoppedSummary.destinations.facebook.watchUrl ?? undefined,
+            instagram: stoppedSummary.destinations.instagram.watchUrl ?? undefined,
+          }
+        : undefined,
+      sampleStats: {
+        views: peakViewers,
+        likes: 0,
+        comments: 0,
+      },
       platformBreakdown: {
         youtube: {
           enabled: activePlatforms.includes('youtube'),
-          statusLabel: activePlatforms.includes('youtube') ? 'Completed' : 'Not Selected',
-          sampleViews: activePlatforms.includes('youtube')
-            ? Math.round(finalStats.views * 0.5)
-            : 0,
+          statusLabel: stoppedSummary?.destinations.youtube.selected
+            ? stoppedSummary.destinations.youtube.errorMessage
+              ? `Failed · ${stoppedSummary.destinations.youtube.errorMessage}`
+              : 'Ended'
+            : 'Not Selected',
+          sampleViews: stoppedSummary?.destinations.youtube.concurrentViewers ?? 0,
+          watchUrl: stoppedSummary?.destinations.youtube.watchUrl ?? undefined,
         },
         facebook: {
           enabled: activePlatforms.includes('facebook'),
-          statusLabel: activePlatforms.includes('facebook') ? 'Completed' : 'Not Selected',
-          sampleViews: activePlatforms.includes('facebook')
-            ? Math.round(finalStats.views * 0.3)
-            : 0,
+          statusLabel: stoppedSummary?.destinations.facebook.selected
+            ? stoppedSummary.destinations.facebook.errorMessage
+              ? `Failed · ${stoppedSummary.destinations.facebook.errorMessage}`
+              : 'Ended'
+            : 'Not Selected',
+          sampleViews: stoppedSummary?.destinations.facebook.concurrentViewers ?? 0,
+          watchUrl: stoppedSummary?.destinations.facebook.watchUrl ?? undefined,
         },
         instagram: {
           enabled: activePlatforms.includes('instagram'),
-          statusLabel: activePlatforms.includes('instagram') ? 'Completed' : 'Not Selected',
-          sampleViews: activePlatforms.includes('instagram')
-            ? Math.round(finalStats.views * 0.2)
-            : 0,
+          statusLabel: stoppedSummary?.destinations.instagram.selected
+            ? stoppedSummary.destinations.instagram.errorMessage || 'Ended'
+            : 'Not Selected',
+          sampleViews: stoppedSummary?.destinations.instagram.concurrentViewers ?? 0,
+          watchUrl: stoppedSummary?.destinations.instagram.watchUrl ?? undefined,
         },
       },
     };
 
     const completedContext = {
       sessionId,
-      title: studioConfig.title || 'Live Studio Session',
-      description: studioConfig.description,
-      durationSeconds,
+      title: newHistoryEntry.title,
+      description: newHistoryEntry.description,
+      durationSeconds: finalDuration,
       endedAt: now.toISOString(),
       selectedPlatforms: {
-        youtube: studioConfig.selectedPlatforms.youtube,
-        facebook: studioConfig.selectedPlatforms.facebook,
-        instagram: studioConfig.selectedPlatforms.instagram,
+        youtube: activePlatforms.includes('youtube'),
+        facebook: activePlatforms.includes('facebook'),
+        instagram: activePlatforms.includes('instagram'),
       },
-      sampleStats: finalStats,
+      sampleStats: newHistoryEntry.sampleStats,
     };
 
+    setActiveLiveSession(null);
     setPersisted((prev) => ({
       ...prev,
-      history: [newHistoryEntry, ...prev.history],
+      history: [newHistoryEntry, ...prev.history.filter((h) => h.id !== sessionId)],
       latestCompletedLive: completedContext,
     }));
     setScreenStack(['dashboard', 'live_completed']);
-    showToast('Live completed — ready to publish recording or save as draft');
+    showToast('Live broadcast ended and saved to history');
   };
 
   const handlePublishingJobSaved = useCallback((job: PublishingJobRecord) => {
@@ -587,6 +1291,8 @@ export default function App() {
   };
 
   const handleSignOut = () => {
+    teardownLiveMediaTransport();
+    setActiveLiveSession(null);
     if (persisted.user.authProvider === 'google' && isFirebaseConfigured()) {
       void signOutFirebase();
     }
@@ -639,7 +1345,7 @@ export default function App() {
             history={persisted.history}
             publishingJobs={persisted.publishingJobs}
             latestCompletedLive={persisted.latestCompletedLive}
-            onOpenConnectFlow={setConnectModalPlatform}
+            onOpenConnectFlow={handleOpenConnectModal}
             onDisconnectPlatform={handleDisconnectPlatform}
             onNavigate={navigateTo}
           />
@@ -649,9 +1355,17 @@ export default function App() {
           <LiveStudioScreen
             config={studioConfig}
             platforms={persisted.platforms}
+            mediaStream={liveMediaStream}
+            cameraError={liveCameraError}
+            isAcquiringCamera={isAcquiringCamera}
+            eligibility={liveEligibility}
+            isCheckingEligibility={isCheckingEligibility}
+            isGoogleSignedIn={persisted.user.authProvider === 'google'}
+            onRetryCamera={() => void acquireStudioCamera()}
+            onRefreshEligibility={() => void refreshLiveEligibility(true)}
             onUpdateConfig={setStudioConfig}
-            onOpenConnectFlow={setConnectModalPlatform}
-            onStartLiveConfirmed={() => navigateTo('broadcast')}
+            onOpenConnectFlow={handleOpenConnectModal}
+            onStartLiveConfirmed={handleStartLiveConfirmed}
           />
         )}
 
@@ -659,6 +1373,13 @@ export default function App() {
           <ActiveBroadcastScreen
             config={studioConfig}
             platforms={persisted.platforms}
+            mediaStream={liveMediaStream}
+            liveSession={activeLiveSession}
+            wsState={liveWsState}
+            wsChunksSent={liveWsChunksSent}
+            wsErrorMessage={liveWsErrorMessage}
+            isMutedLocally={isLiveMutedLocally}
+            onToggleLocalMute={handleToggleLocalLiveMute}
             onStopConfirmed={handleStopBroadcast}
           />
         )}
@@ -668,7 +1389,7 @@ export default function App() {
             userId={persisted.user.uid}
             context={persisted.latestCompletedLive}
             platforms={persisted.platforms}
-            onOpenConnectFlow={setConnectModalPlatform}
+            onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onSaveForLaterAndExit={() => setScreenStack(['dashboard', 'content'])}
             onNavigate={navigateTo}
@@ -694,7 +1415,7 @@ export default function App() {
             userId={persisted.user.uid}
             platforms={persisted.platforms}
             initialDraft={draftToResume}
-            onOpenConnectFlow={setConnectModalPlatform}
+            onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onNavigate={navigateTo}
             onNotify={showToast}
@@ -707,7 +1428,7 @@ export default function App() {
             userId={persisted.user.uid}
             platforms={persisted.platforms}
             initialDraft={draftToResume}
-            onOpenConnectFlow={setConnectModalPlatform}
+            onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onNavigate={navigateTo}
             onNotify={showToast}
@@ -738,7 +1459,9 @@ export default function App() {
         {currentScreen === 'history' && (
           <LiveHistoryScreen
             sessions={persisted.history}
+            isRealCloudHistory={persisted.user.authProvider === 'google'}
             onReuseInStudio={handleReuseHistoryInStudio}
+            onOpenStudio={() => navigateTo('studio')}
           />
         )}
 
@@ -749,7 +1472,7 @@ export default function App() {
             settings={persisted.settings}
             onUpdateUser={handleUpdateUser}
             onUpdateSettings={handleUpdateSettings}
-            onOpenConnectFlow={setConnectModalPlatform}
+            onOpenConnectFlow={handleOpenConnectModal}
             onDisconnectPlatform={handleDisconnectPlatform}
             onReplaySplash={() => setScreenStack(['splash'])}
             onSignOut={handleSignOut}
@@ -764,6 +1487,11 @@ export default function App() {
         onClose={() => setConnectModalPlatform(null)}
         onConfirmConnect={handleConfirmConnect}
         onStartInstagramOAuth={handleStartInstagramOAuth}
+        onStartYouTubeOAuth={handleStartYouTubeOAuth}
+        onStartFacebookOAuth={handleStartFacebookOAuth}
+        facebookPages={facebookPages}
+        isLoadingFacebookPages={isLoadingFacebookPages}
+        onSelectFacebookPage={handleSelectFacebookPage}
       />
 
       <OfflineIndicator />

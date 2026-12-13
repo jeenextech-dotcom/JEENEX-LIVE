@@ -1,16 +1,19 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {
   CameraOff,
+  ExternalLink,
   Eye,
-  Heart,
-  MessageSquare,
-  Pause,
-  Play,
-  RefreshCw,
+  Mic,
+  MicOff,
+  Radio,
   Square,
   X,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import type {
+  LiveDestinationPublicState,
+  LiveSessionPublicSummary,
+} from '../services/liveStreamingApiService';
 import {
   LivePlatformStatus,
   PlatformAccount,
@@ -18,21 +21,22 @@ import {
   StudioConfig,
 } from '../types/app';
 
+export type WebSocketIngestState = 'connecting' | 'streaming' | 'error' | 'closed';
+
 interface ActiveBroadcastScreenProps {
   config: StudioConfig;
   platforms: Record<PlatformId, PlatformAccount>;
-  onStopConfirmed: (durationSeconds: number, finalStats: {views: number; likes: number; comments: number}) => void;
+  mediaStream: MediaStream | null;
+  liveSession: LiveSessionPublicSummary | null;
+  wsState: WebSocketIngestState;
+  wsChunksSent: number;
+  wsErrorMessage: string | null;
+  isMutedLocally: boolean;
+  onToggleLocalMute: () => void;
+  onStopConfirmed: (durationSeconds: number) => Promise<void>;
 }
 
 const PLATFORM_IDS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
-
-const STATUS_CYCLE: LivePlatformStatus[] = [
-  'Live',
-  'Connected',
-  'Reconnecting',
-  'Disconnected',
-  'Not Available',
-];
 
 function formatDuration(totalSeconds: number): string {
   const hrs = Math.floor(totalSeconds / 3600);
@@ -41,79 +45,105 @@ function formatDuration(totalSeconds: number): string {
   return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
 }
 
+function mapDestinationToUiStatus(
+  dest: LiveDestinationPublicState | undefined,
+  account: PlatformAccount
+): LivePlatformStatus {
+  if (!dest || !dest.selected) {
+    return account.status === 'connected' ? 'Connected' : 'Disconnected';
+  }
+  switch (dest.status) {
+    case 'live':
+      return 'Live';
+    case 'connecting':
+      return 'Connecting';
+    case 'preparing':
+      return 'Preparing';
+    case 'reconnecting':
+      return 'Reconnecting';
+    case 'ended':
+      return 'Ended';
+    case 'not_available':
+      return 'Not Available';
+    case 'failed':
+      return 'Failed';
+    default:
+      return 'Disconnected';
+  }
+}
+
 export function ActiveBroadcastScreen({
   config,
   platforms,
+  mediaStream,
+  liveSession,
+  wsState,
+  wsChunksSent,
+  wsErrorMessage,
+  isMutedLocally,
+  onToggleLocalMute,
   onStopConfirmed,
 }: ActiveBroadcastScreenProps) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
   const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
-
-  const [viewerCount, setViewerCount] = useState(124);
-  const [likeCount, setLikeCount] = useState(38);
-  const [commentCount, setCommentCount] = useState(14);
-
-  const [platformStatuses, setPlatformStatuses] = useState<
-    Record<PlatformId, LivePlatformStatus>
-  >(() => ({
-    youtube:
-      config.selectedPlatforms.youtube && platforms.youtube.status === 'connected'
-        ? 'Live'
-        : platforms.youtube.status === 'connected'
-          ? 'Connected'
-          : 'Disconnected',
-    facebook:
-      config.selectedPlatforms.facebook && platforms.facebook.status === 'connected'
-        ? 'Live'
-        : platforms.facebook.status === 'connected'
-          ? 'Connected'
-          : 'Disconnected',
-    instagram:
-      config.selectedPlatforms.instagram && platforms.instagram.status === 'connected'
-        ? 'Live'
-        : platforms.instagram.status === 'connected'
-          ? 'Not Available'
-          : 'Disconnected',
-  }));
+  const [isStopping, setIsStopping] = useState(false);
+  const [stopError, setStopError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
-    if (isPaused) return;
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    if (videoEl.srcObject !== mediaStream) {
+      videoEl.srcObject = mediaStream;
+    }
+  }, [mediaStream, config.cameraEnabled, isMutedLocally]);
+
+  useEffect(() => {
     const timer = window.setInterval(() => {
       setElapsedSeconds((s) => s + 1);
-      if (Math.random() > 0.45) {
-        setViewerCount((v) => Math.max(10, v + Math.floor(Math.random() * 5) - 1));
-      }
-      if (Math.random() > 0.65) {
-        setLikeCount((l) => l + Math.floor(Math.random() * 3));
-      }
-      if (Math.random() > 0.82) {
-        setCommentCount((c) => c + 1);
-      }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isPaused]);
+  }, []);
 
-  const cyclePlatformStatus = (id: PlatformId) => {
-    setPlatformStatuses((prev) => {
-      const current = prev[id];
-      const nextIndex = (STATUS_CYCLE.indexOf(current) + 1) % STATUS_CYCLE.length;
-      return {...prev, [id]: STATUS_CYCLE[nextIndex]};
-    });
-  };
+  const totalViewers = liveSession?.totalConcurrentViewers ?? 0;
+  const anyPlatformLive = PLATFORM_IDS.some(
+    (id) => liveSession?.destinations[id]?.status === 'live'
+  );
 
   const getStatusStyle = (status: LivePlatformStatus) => {
     switch (status) {
       case 'Live':
         return 'text-[#E53935] font-bold';
+      case 'Connecting':
+      case 'Preparing':
       case 'Connected':
         return 'text-[#0D47A1] font-semibold';
       case 'Reconnecting':
         return 'text-[#FF6A00] font-semibold';
-      case 'Disconnected':
-        return 'text-slate-500 font-medium';
+      case 'Failed':
+        return 'text-[#B71C1C] font-semibold';
       case 'Not Available':
-        return 'text-[#B44500] font-medium';
+        return 'text-[#9A3412] font-medium';
+      case 'Ended':
+      case 'Disconnected':
+      default:
+        return 'text-slate-500 font-medium';
+    }
+  };
+
+  const handleConfirmStop = async () => {
+    if (isStopping) return;
+    setIsStopping(true);
+    setStopError(null);
+    try {
+      await onStopConfirmed(elapsedSeconds);
+      setStopConfirmOpen(false);
+    } catch (error) {
+      setStopError(
+        error instanceof Error ? error.message : 'Unable to stop live broadcast cleanly.'
+      );
+    } finally {
+      setIsStopping(false);
     }
   };
 
@@ -124,10 +154,20 @@ export function ActiveBroadcastScreen({
         <div className="flex items-center gap-3">
           <span
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold tracking-wide ${
-              isPaused ? 'bg-[#FF6A00] text-white' : 'bg-[#E53935] text-white'
+              anyPlatformLive
+                ? 'bg-[#E53935] text-white'
+                : wsState === 'error'
+                  ? 'bg-[#B71C1C] text-white'
+                  : 'bg-[#FF6A00] text-white'
             }`}
           >
-            {isPaused ? 'PAUSED' : 'LIVE'}
+            {anyPlatformLive
+              ? 'LIVE'
+              : wsState === 'streaming'
+                ? 'STREAMING TO RELAY'
+                : wsState === 'connecting'
+                  ? 'CONNECTING'
+                  : 'INGEST ISSUE'}
           </span>
           <span className="font-mono text-xl font-bold tabular-nums tracking-tight">
             {formatDuration(elapsedSeconds)}
@@ -136,64 +176,76 @@ export function ActiveBroadcastScreen({
 
         <div className="text-right">
           <p className="text-sm font-semibold text-white truncate max-w-[260px]">
-            {config.title}
+            {liveSession?.title || config.title}
           </p>
           <p className="text-xs text-slate-300">
-            Simulated broadcast session · {config.resolution}
+            RTMPS Relay · {liveSession?.resolution || config.resolution} ·{' '}
+            {wsChunksSent} chunks sent
           </p>
         </div>
       </div>
 
+      {wsErrorMessage && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#E53935]/30 bg-[#E53935]/10 px-4 py-3 text-xs font-medium text-[#B71C1C]"
+        >
+          {wsErrorMessage}
+        </div>
+      )}
+
+      {liveSession?.relay.lastError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-[#9A3412]/30 bg-[#FFF7ED] px-4 py-3 text-xs font-medium text-[#9A3412]"
+        >
+          Relay warning: {liveSession.relay.lastError}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Camera Preview & Live Engagement */}
+        {/* Live Local Camera Monitor */}
         <div className="space-y-4 lg:col-span-7">
           <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-950 shadow-sm">
             <div className="relative aspect-video w-full">
-              {config.cameraEnabled ? (
-                <img
-                  src="/src/assets/images/broadcast_talk_desk_1796795143829.jpg"
-                  alt="Active prototype broadcast preview"
-                  referrerPolicy="no-referrer"
+              {config.cameraEnabled && mediaStream && !isMutedLocally ? (
+                <video
+                  ref={videoRef}
+                  autoPlay
+                  muted
+                  playsInline
                   className={`h-full w-full object-cover ${
-                    isPaused ? 'opacity-40 grayscale' : ''
+                    config.cameraFacing === 'front' ? '-scale-x-100' : ''
                   }`}
                 />
               ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center bg-[#091536] text-white">
                   <CameraOff className="mb-2 h-9 w-9 text-slate-400" aria-hidden="true" />
-                  <p className="text-sm font-semibold">Camera Off</p>
+                  <p className="text-sm font-semibold">
+                    {isMutedLocally ? 'Mic & Camera Muted Locally' : 'Camera Off'}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-300">
+                    Stream remains active while muted
+                  </p>
                 </div>
               )}
 
               <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
 
-              {isPaused && (
-                <div className="absolute inset-0 flex items-center justify-center">
-                  <div className="rounded-xl bg-black/80 px-5 py-3 text-center text-white">
-                    <p className="font-display text-base font-bold">Broadcast Paused</p>
-                    <p className="text-xs text-slate-300">Tap Resume Live to continue</p>
-                  </div>
-                </div>
-              )}
-
-              {/* Simulated Engagement Overlay */}
+              {/* Real Broadcast Telemetry Overlay */}
               <div className="absolute bottom-3 left-4 right-4 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-white">
                 <div className="flex items-center gap-4 tabular-nums">
                   <span className="inline-flex items-center gap-1.5">
                     <Eye className="h-4 w-4 text-slate-200" aria-hidden="true" />
-                    {viewerCount} viewers
+                    {totalViewers} viewers
                   </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Heart className="h-4 w-4 text-[#E53935]" aria-hidden="true" />
-                    {likeCount}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <MessageSquare className="h-4 w-4 text-slate-200" aria-hidden="true" />
-                    {commentCount}
+                  <span className="inline-flex items-center gap-1.5 text-slate-200">
+                    <Radio className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
+                    Relay chunks: {liveSession?.relay.chunksReceived ?? wsChunksSent}
                   </span>
                 </div>
                 <span className="text-[11px] font-normal text-slate-300">
-                  Simulated Metrics
+                  {isMutedLocally ? 'Muted' : config.micEnabled ? 'Mic Live' : 'Mic Off'}
                 </span>
               </div>
             </div>
@@ -203,25 +255,28 @@ export function ActiveBroadcastScreen({
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => setIsPaused((p) => !p)}
+              onClick={onToggleLocalMute}
               className="flex h-12 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-sm font-bold text-[#0A1E4D] hover:bg-slate-50 cursor-pointer"
             >
-              {isPaused ? (
+              {isMutedLocally ? (
                 <>
-                  <Play className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
-                  Resume Live
+                  <Mic className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
+                  Unmute Feed
                 </>
               ) : (
                 <>
-                  <Pause className="h-4 w-4 text-[#0D47A1]" aria-hidden="true" />
-                  Pause Live
+                  <MicOff className="h-4 w-4 text-[#0D47A1]" aria-hidden="true" />
+                  Mute Feed
                 </>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => setStopConfirmOpen(true)}
+              onClick={() => {
+                setStopError(null);
+                setStopConfirmOpen(true);
+              }}
               className="flex h-12 items-center justify-center gap-2 rounded-xl bg-[#E53935] px-4 text-sm font-bold text-white hover:bg-[#C62828] cursor-pointer"
             >
               <Square className="h-4 w-4" aria-hidden="true" />
@@ -230,79 +285,96 @@ export function ActiveBroadcastScreen({
           </div>
         </div>
 
-        {/* Independent Platform Status Cards */}
+        {/* Real Per-Platform Live Status Cards */}
         <div className="space-y-4 lg:col-span-5">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-            <div className="mb-3 flex items-center justify-between gap-2">
-              <div>
-                <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-                  Platform Stream Status
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Independent simulated status per platform
-                </p>
-              </div>
+            <div className="mb-3">
+              <h2 className="font-display text-base font-bold text-[#0A1E4D]">
+                Platform Stream Status
+              </h2>
+              <p className="text-xs text-slate-500">
+                Real status polled from YouTube, Facebook Page, and Instagram Live APIs
+              </p>
             </div>
 
             <div className="space-y-3">
               {PLATFORM_IDS.map((id) => {
                 const account = platforms[id];
-                const status = isPaused && platformStatuses[id] === 'Live'
-                  ? 'Connected'
-                  : platformStatuses[id];
+                const dest = liveSession?.destinations[id];
+                const status = mapDestinationToUiStatus(dest, account);
 
                 return (
                   <div
                     key={id}
-                    className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3.5"
+                    className="rounded-xl border border-slate-200 bg-slate-50 p-3.5"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <PlatformIcon platform={id} size="md" />
-                      <div className="min-w-0">
-                        <p className="font-display text-sm font-bold text-slate-900">
-                          {account.name}
-                        </p>
-                        <p className={`text-xs ${getStatusStyle(status)}`}>
-                          {status}
-                          {status === 'Live' ? ` · ${formatDuration(elapsedSeconds)}` : ''}
-                        </p>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <PlatformIcon platform={id} size="md" />
+                        <div className="min-w-0">
+                          <p className="font-display text-sm font-bold text-slate-900">
+                            {account.name}
+                          </p>
+                          <p className={`text-xs ${getStatusStyle(status)}`}>
+                            {status}
+                            {status === 'Live'
+                              ? ` · ${dest?.concurrentViewers ?? 0} viewers`
+                              : ''}
+                          </p>
+                        </div>
                       </div>
+
+                      {dest?.watchUrl && (
+                        <a
+                          href={dest.watchUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex h-9 items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-[#0D47A1] hover:bg-slate-100 whitespace-nowrap shrink-0"
+                        >
+                          Open
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                        </a>
+                      )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => cyclePlatformStatus(id)}
-                      title="Simulate status change"
-                      className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-                      Test Status
-                    </button>
+                    {dest?.errorMessage && (
+                      <p className="mt-2 rounded-lg bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#B71C1C] border border-[#E53935]/20">
+                        {dest.errorMessage}
+                      </p>
+                    )}
                   </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Simulated Live Comments Feed */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <h3 className="font-display text-sm font-bold text-[#0A1E4D]">
-              Simulated Audience Activity
+              Broadcast Ingest Details
             </h3>
-            <div className="mt-3 space-y-2.5 text-xs">
-              <div className="rounded-lg bg-slate-50 px-3 py-2">
-                <span className="font-bold text-[#0A1E4D]">YouTube · Aarav:</span>{' '}
-                <span className="text-slate-600">Audio and framing look super clear!</span>
+            <dl className="mt-3 space-y-2 text-xs text-slate-600">
+              <div className="flex justify-between gap-2">
+                <dt className="font-semibold text-slate-800">Session ID</dt>
+                <dd className="font-mono truncate max-w-[180px]">
+                  {liveSession?.sessionId || '—'}
+                </dd>
               </div>
-              <div className="rounded-lg bg-slate-50 px-3 py-2">
-                <span className="font-bold text-[#0D47A1]">Facebook · Priya:</span>{' '}
-                <span className="text-slate-600">Watching live from Mumbai.</span>
+              <div className="flex justify-between gap-2">
+                <dt className="font-semibold text-slate-800">Ingest Transport</dt>
+                <dd className="font-mono">
+                  {wsState === 'streaming'
+                    ? 'Active (WebSocket -> FFmpeg RTMPS)'
+                    : wsState}
+                </dd>
               </div>
-              <div className="rounded-lg bg-slate-50 px-3 py-2">
-                <span className="font-bold text-[#FF6A00]">Instagram · Kabir:</span>{' '}
-                <span className="text-slate-600">Great Q&amp;A session!</span>
+              <div className="flex justify-between gap-2">
+                <dt className="font-semibold text-slate-800">Frames Uploaded</dt>
+                <dd className="font-mono tabular-nums">
+                  {liveSession?.relay.chunksReceived ?? wsChunksSent} chunks (
+                  {Math.round((liveSession?.relay.bytesReceived ?? 0) / 1024)} KB)
+                </dd>
               </div>
-            </div>
+            </dl>
           </div>
         </div>
       </div>
@@ -325,14 +397,15 @@ export function ActiveBroadcastScreen({
                   End Live Broadcast?
                 </h2>
                 <p className="mt-1 text-xs text-slate-500">
-                  Stopping will end the simulated stream and log this session to Live History.
+                  Stopping will close the camera stream, end active platform broadcasts, and save session details.
                 </p>
               </div>
               <button
                 type="button"
+                disabled={isStopping}
                 onClick={() => setStopConfirmOpen(false)}
                 aria-label="Cancel ending broadcast"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -344,32 +417,36 @@ export function ActiveBroadcastScreen({
                 <span className="font-mono tabular-nums">{formatDuration(elapsedSeconds)}</span>
               </p>
               <p>
-                <span className="font-semibold text-[#0A1E4D]">Simulated Engagement:</span>{' '}
-                {viewerCount} peak viewers · {likeCount} likes · {commentCount} comments
+                <span className="font-semibold text-[#0A1E4D]">Reported Viewers:</span>{' '}
+                {totalViewers} current viewers
               </p>
             </div>
+
+            {stopError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-[#E53935]/30 bg-[#E53935]/10 px-3.5 py-2.5 text-xs font-medium text-[#B71C1C]"
+              >
+                {stopError}
+              </div>
+            )}
 
             <div className="mt-5 flex items-center gap-3">
               <button
                 type="button"
+                disabled={isStopping}
                 onClick={() => setStopConfirmOpen(false)}
-                className="h-11 flex-1 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Keep Streaming
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setStopConfirmOpen(false);
-                  onStopConfirmed(elapsedSeconds, {
-                    views: viewerCount,
-                    likes: likeCount,
-                    comments: commentCount,
-                  });
-                }}
-                className="h-11 flex-1 rounded-xl bg-[#E53935] text-sm font-bold text-white hover:bg-[#C62828] cursor-pointer"
+                disabled={isStopping}
+                onClick={() => void handleConfirmStop()}
+                className="h-11 flex-1 rounded-xl bg-[#E53935] text-sm font-bold text-white hover:bg-[#C62828] disabled:opacity-60 cursor-pointer"
               >
-                Stop &amp; Save
+                {isStopping ? 'Stopping...' : 'Stop & Save'}
               </button>
             </div>
           </div>

@@ -139,6 +139,22 @@ const rawEnvSchema = z.object({
     .string()
     .optional()
     .transform((val) => val?.trim() || undefined),
+  YOUTUBE_OAUTH_REDIRECT_URI: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'YOUTUBE_OAUTH_REDIRECT_URI must be a valid http:// or https:// URL.'}
+    ),
   META_APP_ID: z
     .string()
     .optional()
@@ -207,8 +223,28 @@ const rawEnvSchema = z.object({
       },
       {message: 'INSTAGRAM_OAUTH_REDIRECT_URI must be a valid http:// or https:// URL.'}
     ),
+  FACEBOOK_OAUTH_REDIRECT_URI: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'FACEBOOK_OAUTH_REDIRECT_URI must be a valid http:// or https:// URL.'}
+    ),
+  FACEBOOK_LOGIN_CONFIG_ID: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
   MEDIA_STORAGE_PROVIDER: z
-    .enum(['none', 'external_url', 's3_compatible'])
+    .enum(['none', 'external_url'])
     .default('external_url'),
   SCHEDULER_CRON_SECRET: z
     .string()
@@ -221,6 +257,10 @@ const rawEnvSchema = z.object({
       message: 'SCHEDULER_CRON_SECRET must be at least 16 characters long.',
     }),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  FFMPEG_PATH: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
 });
 
 export interface AppEnv {
@@ -236,6 +276,7 @@ export interface AppEnv {
   FIREBASE_PRIVATE_KEY?: string;
   YOUTUBE_CLIENT_ID?: string;
   YOUTUBE_CLIENT_SECRET?: string;
+  YOUTUBE_OAUTH_REDIRECT_URI?: string;
   META_APP_ID?: string;
   META_APP_SECRET?: string;
   META_LOGIN_CONFIG_ID?: string;
@@ -244,9 +285,12 @@ export interface AppEnv {
   BACKEND_URL?: string;
   RENDER_EXTERNAL_URL?: string;
   INSTAGRAM_OAUTH_REDIRECT_URI?: string;
-  MEDIA_STORAGE_PROVIDER: 'none' | 'external_url' | 's3_compatible';
+  FACEBOOK_OAUTH_REDIRECT_URI?: string;
+  FACEBOOK_LOGIN_CONFIG_ID?: string;
+  MEDIA_STORAGE_PROVIDER: 'none' | 'external_url';
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
+  FFMPEG_PATH?: string;
   API_VERSION: 'v1';
 }
 
@@ -278,6 +322,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     FIREBASE_PRIVATE_KEY: parsed.FIREBASE_PRIVATE_KEY,
     YOUTUBE_CLIENT_ID: parsed.YOUTUBE_CLIENT_ID,
     YOUTUBE_CLIENT_SECRET: parsed.YOUTUBE_CLIENT_SECRET,
+    YOUTUBE_OAUTH_REDIRECT_URI: parsed.YOUTUBE_OAUTH_REDIRECT_URI,
     META_APP_ID: parsed.META_APP_ID,
     META_APP_SECRET: parsed.META_APP_SECRET,
     META_LOGIN_CONFIG_ID: parsed.META_LOGIN_CONFIG_ID,
@@ -286,9 +331,12 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     BACKEND_URL: parsed.BACKEND_URL,
     RENDER_EXTERNAL_URL: parsed.RENDER_EXTERNAL_URL,
     INSTAGRAM_OAUTH_REDIRECT_URI: parsed.INSTAGRAM_OAUTH_REDIRECT_URI,
+    FACEBOOK_OAUTH_REDIRECT_URI: parsed.FACEBOOK_OAUTH_REDIRECT_URI,
+    FACEBOOK_LOGIN_CONFIG_ID: parsed.FACEBOOK_LOGIN_CONFIG_ID,
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
+    FFMPEG_PATH: parsed.FFMPEG_PATH,
     API_VERSION: 'v1',
   };
 }

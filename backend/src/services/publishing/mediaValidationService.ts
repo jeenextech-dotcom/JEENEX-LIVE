@@ -116,6 +116,19 @@ export function validateYouTubePublishing(
     errors.push('YouTube description must be 5,000 characters or fewer.');
   }
 
+  if (content.publishAt) {
+    const publishAtMs = Date.parse(content.publishAt);
+    if (Number.isNaN(publishAtMs)) {
+      errors.push('YouTube scheduled publishAt must be a valid ISO-8601 date-time string.');
+    } else if (publishAtMs < Date.now() + 2 * 60 * 1000) {
+      errors.push('YouTube scheduled publish time must be at least 2 minutes in the future.');
+    } else if (content.privacy !== 'private') {
+      warnings.push(
+        'YouTube sets scheduled videos to Private until the scheduled publish time.'
+      );
+    }
+  }
+
   return {
     platform: 'youtube',
     valid: errors.length === 0,
@@ -169,6 +182,18 @@ export function validateFacebookPublishing(
 
   if (content.caption.length > 63206) {
     errors.push('Facebook caption exceeds the 63,206 character limit.');
+  }
+
+  if (content.publishAt) {
+    const publishAtMs = Date.parse(content.publishAt);
+    const nowMs = Date.now();
+    if (Number.isNaN(publishAtMs)) {
+      errors.push('Facebook scheduled publishAt must be a valid ISO-8601 date-time string.');
+    } else if (publishAtMs < nowMs + 10 * 60 * 1000) {
+      errors.push('Facebook scheduled publish time must be at least 10 minutes in the future.');
+    } else if (publishAtMs > nowMs + 29 * 24 * 60 * 60 * 1000) {
+      errors.push('Facebook scheduled publish time must be within 29 days.');
+    }
   }
 
   if (!content.caption.trim() && !content.title?.trim()) {

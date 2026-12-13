@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
-import {Router, type NextFunction, type Request, type Response} from 'express';
+import {Readable} from 'node:stream';
+import express, {Router, type NextFunction, type Request, type Response} from 'express';
 import {z} from 'zod';
 import {getEnv} from '../../config/env.js';
 import {
@@ -12,10 +13,22 @@ import {
   checkHttpsMediaUrlAccessibility,
   getMediaStorageCapabilities,
 } from '../../services/media/mediaStorageService.js';
+import type {FacebookConnectionStore} from '../../services/platforms/facebookOAuthService.js';
+import {
+  streamFacebookReelBinary,
+  transferFacebookVideoChunk,
+  uploadFacebookThumbnailToVideo,
+} from '../../services/platforms/facebookPublishingService.js';
+import type {YouTubeConnectionStore} from '../../services/platforms/youtubeOAuthService.js';
+import {uploadYouTubeThumbnailToVideo} from '../../services/platforms/youtubePublishingService.js';
 import {validateMultiPlatformPublishing} from '../../services/publishing/mediaValidationService.js';
 import {
-  createAndExecutePublishingJob,
-  retryPublishingJobPlatforms,
+  createAndExecutePublishingJobWithSession,
+  failFacebookClientUpload,
+  failYouTubeClientUpload,
+  finalizeFacebookClientUpload,
+  finalizeYouTubeClientUpload,
+  retryPublishingJobPlatformsWithSession,
   type PlatformPublishAdapters,
 } from '../../services/publishing/multiPlatformPublishService.js';
 import {
@@ -49,8 +62,9 @@ const videoFileReferenceSchema = z
     height: z.number().int().min(1).max(16384).nullable().optional(),
     aspectRatio: z.string().trim().max(24).nullable().optional(),
     storageProvider: z
-      .enum(['local_device_reference', 'external_url', 's3_compatible'])
+      .enum(['local_device_reference', 'external_url'])
       .default('local_device_reference'),
+    deviceMediaId: z.string().trim().max(160).nullable().optional(),
     temporaryMediaUrl: z.string().trim().max(2000).nullable().optional(),
   })
   .strict();
@@ -61,6 +75,7 @@ const thumbnailReferenceSchema = z
     mimeType: z.string().trim().max(100),
     width: z.number().int().min(1).max(16384).nullable().optional(),
     height: z.number().int().min(1).max(16384).nullable().optional(),
+    deviceMediaId: z.string().trim().max(160).nullable().optional(),
   })
   .strict()
   .nullable();
@@ -76,6 +91,8 @@ const youtubeContentSchema = z
     tags: z.array(z.string().trim().max(80)).max(60),
     privacy: z.enum(['public', 'private', 'unlisted']),
     thumbnailName: z.string().trim().max(300).nullable().optional(),
+    publishAt: z.string().trim().max(64).nullable().optional(),
+    scheduleTimezone: z.string().trim().max(80).nullable().optional(),
   })
   .strict();
 
@@ -89,6 +106,8 @@ const facebookContentSchema = z
     hashtags: z.array(z.string().trim().max(80)).max(50),
     publishingType: z.enum(['video', 'reel']),
     coverImageName: z.string().trim().max(300).nullable().optional(),
+    publishAt: z.string().trim().max(64).nullable().optional(),
+    scheduleTimezone: z.string().trim().max(80).nullable().optional(),
   })
   .strict();
 
@@ -131,6 +150,8 @@ const createJobPayloadSchema = z
     youtubeContent: youtubeContentSchema,
     facebookContent: facebookContentSchema,
     instagramContent: instagramContentSchema,
+    deferYouTubeClientUpload: z.boolean().optional(),
+    deferFacebookClientUpload: z.boolean().optional(),
   })
   .strict();
 
@@ -196,6 +217,56 @@ const jobParamsSchema = z
 const retryPayloadSchema = z
   .object({
     platforms: z.array(platformEnum).min(1).max(3).optional(),
+    deferYouTubeClientUpload: z.boolean().optional(),
+    deferFacebookClientUpload: z.boolean().optional(),
+  })
+  .strict();
+
+const youtubeCompletePayloadSchema = z
+  .object({
+    videoId: z.string().trim().regex(/^[A-Za-z0-9_-]{6,32}$/),
+  })
+  .strict();
+
+const youtubeFailPayloadSchema = z
+  .object({
+    errorCode: z.string().trim().max(80).optional(),
+    errorMessage: z.string().trim().min(1).max(400),
+  })
+  .strict();
+
+const youtubeThumbnailQuerySchema = z
+  .object({
+    videoId: z.string().trim().regex(/^[A-Za-z0-9_-]{6,32}$/),
+  })
+  .strict();
+
+const facebookChunkQuerySchema = z
+  .object({
+    uploadSessionId: z.string().trim().min(3).max(200),
+    startOffset: z.coerce.number().int().min(0),
+    pageId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const facebookReelUploadQuerySchema = z
+  .object({
+    videoId: z.string().trim().regex(/^\d{5,40}$/),
+    pageId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const facebookThumbnailQuerySchema = z
+  .object({
+    videoId: z.string().trim().regex(/^\d{5,40}$/),
+    pageId: z.string().trim().max(120).optional(),
+  })
+  .strict();
+
+const facebookCompletePayloadSchema = z
+  .object({
+    videoId: z.string().trim().regex(/^\d{5,40}$/),
+    uploadSessionId: z.string().trim().max(200).nullable().optional(),
   })
   .strict();
 
@@ -205,6 +276,9 @@ export interface PublishRouterDependencies {
   adapters?: PlatformPublishAdapters;
   instagramAdapter?: InstagramPublishAdapter;
   verifyMediaUrlAccessibility?: MediaUrlAccessibilityChecker;
+  youtubeConnectionStore?: YouTubeConnectionStore;
+  facebookConnectionStore?: FacebookConnectionStore;
+  fetchFn?: typeof fetch;
   schedulerSecret?: string;
 }
 
@@ -260,6 +334,14 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     () => deps.schedulerSecret ?? getEnv().SCHEDULER_CRON_SECRET
   );
 
+  router.get(
+    '/media/capabilities',
+    authMiddleware,
+    (req: Request, res: Response) => {
+      sendSuccess(req, res, getMediaStorageCapabilities());
+    }
+  );
+
   router.post(
     '/validate',
     authMiddleware,
@@ -298,7 +380,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = req.body as z.infer<typeof createJobPayloadSchema>;
-        const job = await createAndExecutePublishingJob(
+        const result = await createAndExecutePublishingJobWithSession(
           {
             userId: req.authUser!.uid,
             idempotencyKey: body.idempotencyKey,
@@ -309,14 +391,36 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             youtubeContent: body.youtubeContent,
             facebookContent: body.facebookContent,
             instagramContent: body.instagramContent,
+            deferYouTubeClientUpload: body.deferYouTubeClientUpload,
+            deferFacebookClientUpload: body.deferFacebookClientUpload,
+            frontendOrigin: req.header('origin') ?? null,
           },
           {
             store,
             adapters: deps.adapters,
+            deferYouTubeClientUpload: body.deferYouTubeClientUpload,
+            deferFacebookClientUpload: body.deferFacebookClientUpload,
+            frontendOrigin: req.header('origin') ?? null,
+            youtubeConnectionStore: deps.youtubeConnectionStore,
+            facebookConnectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
           }
         );
 
-        sendSuccess(req, res, {job}, body.mode === 'draft' ? 201 : 200);
+        sendSuccess(
+          req,
+          res,
+          {
+            job: result.job,
+            ...(result.youtubeUploadSession
+              ? {youtubeUploadSession: result.youtubeUploadSession}
+              : {}),
+            ...(result.facebookUploadSession
+              ? {facebookUploadSession: result.facebookUploadSession}
+              : {}),
+          },
+          body.mode === 'draft' ? 201 : 200
+        );
       } catch (error) {
         next(error);
       }
@@ -456,14 +560,396 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
       try {
         const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
         const body = req.body as z.infer<typeof retryPayloadSchema>;
-        const job = await retryPublishingJobPlatforms(
+        const result = await retryPublishingJobPlatformsWithSession(
           jobId,
           req.authUser!.uid,
           body.platforms,
           {
             store,
             adapters: deps.adapters,
+            deferYouTubeClientUpload: body.deferYouTubeClientUpload,
+            deferFacebookClientUpload: body.deferFacebookClientUpload,
+            frontendOrigin: req.header('origin') ?? null,
+            youtubeConnectionStore: deps.youtubeConnectionStore,
+            facebookConnectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
           }
+        );
+        sendSuccess(req, res, {
+          job: result.job,
+          ...(result.youtubeUploadSession
+            ? {youtubeUploadSession: result.youtubeUploadSession}
+            : {}),
+          ...(result.facebookUploadSession
+            ? {facebookUploadSession: result.facebookUploadSession}
+            : {}),
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/youtube/thumbnail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: youtubeThumbnailQuerySchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp'],
+      limit: '2mb',
+    }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const {videoId} = req.query as z.infer<typeof youtubeThumbnailQuerySchema>;
+
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = req.header('content-type') ?? '';
+        if (rawBody.length === 0) {
+          throw new AppError(
+            'Upload a JPEG, PNG, or WebP thumbnail image (<= 2 MB).',
+            {
+              statusCode: 400,
+              code: 'YOUTUBE_THUMBNAIL_EMPTY',
+              expose: true,
+            }
+          );
+        }
+
+        const outcome = await uploadYouTubeThumbnailToVideo(
+          {
+            userId: req.authUser!.uid,
+            videoId,
+            imageBuffer: rawBody,
+            mimeType: contentType,
+          },
+          {
+            connectionStore: deps.youtubeConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+
+        sendSuccess(req, res, outcome);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/youtube/complete',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: youtubeCompletePayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof youtubeCompletePayloadSchema>;
+        const job = await finalizeYouTubeClientUpload(
+          jobId,
+          req.authUser!.uid,
+          body.videoId,
+          {
+            store,
+            connectionStore: deps.youtubeConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/youtube/fail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: youtubeFailPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof youtubeFailPayloadSchema>;
+        const job = await failYouTubeClientUpload(
+          jobId,
+          req.authUser!.uid,
+          body,
+          {store}
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/facebook/chunk',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: facebookChunkQuerySchema}),
+    express.raw({
+      type: 'application/octet-stream',
+      limit: '6mb',
+    }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const {uploadSessionId, startOffset, pageId} =
+          req.query as unknown as z.infer<typeof facebookChunkQuerySchema>;
+
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+        if (!job.facebookContent.enabled) {
+          throw new AppError('Facebook is not enabled on this publishing job.', {
+            statusCode: 400,
+            code: 'FACEBOOK_NOT_ENABLED_ON_JOB',
+            expose: true,
+          });
+        }
+        if (
+          (job.platformStatuses.facebook === 'published' ||
+            job.platformStatuses.facebook === 'scheduled') &&
+          job.platformPostIds.facebook
+        ) {
+          throw new AppError(
+            'This publishing job already has a completed Facebook upload.',
+            {
+              statusCode: 409,
+              code: 'FACEBOOK_ALREADY_PUBLISHED',
+              expose: true,
+            }
+          );
+        }
+
+        const chunkBuffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const transferred = await transferFacebookVideoChunk(
+          {
+            userId: req.authUser!.uid,
+            pageId: pageId ?? job.facebookContent.pageId,
+            uploadSessionId,
+            startOffset: Number(startOffset),
+            chunkBuffer,
+          },
+          {
+            connectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+
+        if (!transferred.ok) {
+          next(
+            new AppError(transferred.errorMessage, {
+              statusCode: transferred.httpStatus,
+              code: transferred.errorCode,
+              expose: true,
+            })
+          );
+          return;
+        }
+
+        sendSuccess(req, res, {
+          startOffset: transferred.startOffset,
+          endOffset: transferred.endOffset,
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/facebook/reel-upload',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: facebookReelUploadQuerySchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const {videoId, pageId} = req.query as z.infer<
+          typeof facebookReelUploadQuerySchema
+        >;
+
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+        if (!job.facebookContent.enabled) {
+          throw new AppError('Facebook is not enabled on this publishing job.', {
+            statusCode: 400,
+            code: 'FACEBOOK_NOT_ENABLED_ON_JOB',
+            expose: true,
+          });
+        }
+        if (
+          (job.platformStatuses.facebook === 'published' ||
+            job.platformStatuses.facebook === 'scheduled') &&
+          job.platformPostIds.facebook
+        ) {
+          throw new AppError(
+            'This publishing job already has a completed Facebook upload.',
+            {
+              statusCode: 409,
+              code: 'FACEBOOK_ALREADY_PUBLISHED',
+              expose: true,
+            }
+          );
+        }
+
+        const rawBuf = Buffer.isBuffer(req.body) ? req.body : null;
+        const headerLength = Number(req.header('content-length') ?? 0);
+        const fileSizeBytes =
+          rawBuf && rawBuf.length > 0
+            ? rawBuf.length
+            : Number.isFinite(headerLength) && headerLength > 0
+              ? Math.floor(headerLength)
+              : Math.floor(job.videoFileReference.fileSizeBytes ?? 0);
+
+        if (!Number.isFinite(fileSizeBytes) || fileSizeBytes <= 0) {
+          throw new AppError(
+            'A valid positive Content-Length is required for Facebook Reel streaming upload.',
+            {
+              statusCode: 400,
+              code: 'FACEBOOK_INVALID_FILE_SIZE',
+              expose: true,
+            }
+          );
+        }
+
+        const streamed = await streamFacebookReelBinary(
+          {
+            userId: req.authUser!.uid,
+            pageId: pageId ?? job.facebookContent.pageId,
+            videoId,
+            fileSizeBytes,
+            bodyStream: rawBuf
+              ? new Uint8Array(rawBuf)
+              : (Readable.toWeb(req) as unknown as BodyInit),
+            isReadableStream: !rawBuf,
+          },
+          {
+            connectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+
+        if (!streamed.ok) {
+          next(
+            new AppError(streamed.errorMessage, {
+              statusCode: streamed.httpStatus,
+              code: streamed.errorCode,
+              expose: true,
+            })
+          );
+          return;
+        }
+
+        sendSuccess(req, res, {videoId: streamed.videoId});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/facebook/thumbnail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: facebookThumbnailQuerySchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp'],
+      limit: '4mb',
+    }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const {videoId, pageId} = req.query as z.infer<
+          typeof facebookThumbnailQuerySchema
+        >;
+
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = req.header('content-type') ?? '';
+        if (rawBody.length === 0) {
+          throw new AppError(
+            'Upload a JPEG, PNG, or WebP thumbnail image (<= 4 MB).',
+            {
+              statusCode: 400,
+              code: 'FACEBOOK_THUMBNAIL_EMPTY',
+              expose: true,
+            }
+          );
+        }
+
+        const outcome = await uploadFacebookThumbnailToVideo(
+          {
+            userId: req.authUser!.uid,
+            pageId: pageId ?? job.facebookContent.pageId,
+            videoId,
+            imageBuffer: rawBody,
+            mimeType: contentType,
+          },
+          {
+            connectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+
+        sendSuccess(req, res, outcome);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/facebook/complete',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: facebookCompletePayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof facebookCompletePayloadSchema>;
+        const job = await finalizeFacebookClientUpload(
+          jobId,
+          req.authUser!.uid,
+          {
+            videoId: body.videoId,
+            uploadSessionId: body.uploadSessionId ?? null,
+          },
+          {
+            store,
+            connectionStore: deps.facebookConnectionStore,
+            fetchFn: deps.fetchFn,
+          }
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/facebook/fail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: youtubeFailPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof youtubeFailPayloadSchema>;
+        const job = await failFacebookClientUpload(
+          jobId,
+          req.authUser!.uid,
+          body,
+          {store}
         );
         sendSuccess(req, res, {job});
       } catch (error) {

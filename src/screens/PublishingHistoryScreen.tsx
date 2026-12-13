@@ -1,8 +1,9 @@
-import {useMemo, useState} from 'react';
+import {useEffect, useMemo, useState} from 'react';
 import {
   Clapperboard,
   ExternalLink,
   Film,
+  HardDrive,
   Radio,
   RefreshCw,
   UploadCloud,
@@ -10,8 +11,12 @@ import {
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import {PublishStatusCard} from '../components/PublishStatusCard';
+import {getDeviceMediaRecord} from '../services/deviceMediaStorage';
 import {formatDurationLabel} from '../services/mediaValidationService';
+import type {FacebookUploadProgress} from '../services/facebookService';
 import {retryFailedPlatformsOnJob} from '../services/multiPlatformPublishService';
+import {cancelPublishingJobViaBackend} from '../services/publishingApiService';
+import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {
   AppScreen,
   HistorySessionItem,
@@ -61,6 +66,50 @@ export function PublishingHistoryScreen({
   const [filter, setFilter] = useState<ContentFilter>('all');
   const [selectedJob, setSelectedJob] = useState<PublishingJobRecord | null>(null);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
+  const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
+  const [devicePreviewUrl, setDevicePreviewUrl] = useState<string | null>(null);
+  const [deviceMediaState, setDeviceMediaState] = useState<'idle' | 'found' | 'missing'>('idle');
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+
+    const mediaId = selectedJob?.videoFileReference.deviceMediaId;
+    const ownerId = selectedJob?.userId;
+
+    if (!selectedJob) {
+      setDevicePreviewUrl(null);
+      setDeviceMediaState('idle');
+      return;
+    }
+
+    if (!mediaId) {
+      setDevicePreviewUrl(null);
+      setDeviceMediaState('missing');
+      return;
+    }
+
+    setDeviceMediaState('idle');
+    void getDeviceMediaRecord(mediaId, ownerId).then((record) => {
+      if (!active) return;
+      if (record) {
+        objectUrl = URL.createObjectURL(record.blob);
+        setDevicePreviewUrl(objectUrl);
+        setDeviceMediaState('found');
+      } else {
+        setDevicePreviewUrl(null);
+        setDeviceMediaState('missing');
+      }
+    });
+
+    return () => {
+      active = false;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [selectedJob]);
 
   const filteredJobs = useMemo(() => {
     return jobs.filter((job) => {
@@ -81,18 +130,52 @@ export function PublishingHistoryScreen({
     });
   }, [filter, jobs]);
 
+  const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+
   const handleRetryPlatform = async (
     job: PublishingJobRecord,
     platform: PlatformId
   ) => {
     setRetryingPlatform(platform);
+    if (platform === 'youtube') {
+      setYoutubeProgress(null);
+    }
+    if (platform === 'facebook') {
+      setFacebookProgress(null);
+    }
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms);
+      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+        onYouTubeProgress: setYoutubeProgress,
+        onYouTubeThumbnailWarning: onNotify,
+        onFacebookProgress: setFacebookProgress,
+        onFacebookThumbnailWarning: onNotify,
+      });
       onJobUpdated(updated);
       setSelectedJob(updated);
       onNotify(`Retried ${platform} publishing`);
     } finally {
       setRetryingPlatform(null);
+    }
+  };
+
+  const handleCancelJob = async (job: PublishingJobRecord) => {
+    if (cancellingJobId) return;
+    setCancellingJobId(job.jobId);
+    try {
+      const cancelled = await cancelPublishingJobViaBackend(job.jobId);
+      if (cancelled) {
+        onJobUpdated(cancelled);
+        if (selectedJob?.jobId === cancelled.jobId) {
+          setSelectedJob(cancelled);
+        }
+        onNotify('Scheduled publishing job cancelled. Publishing history preserved.');
+      }
+    } catch (error) {
+      onNotify(
+        error instanceof Error ? error.message : 'Unable to cancel publishing job.'
+      );
+    } finally {
+      setCancellingJobId(null);
     }
   };
 
@@ -170,6 +253,13 @@ export function PublishingHistoryScreen({
               job.instagramContent.caption.slice(0, 50) ||
               job.videoFileReference.fileName;
 
+            const displayCaption =
+              job.instagramContent.caption.trim() ||
+              job.facebookContent.caption.trim() ||
+              job.youtubeContent.description.trim();
+            const displayDateIso = job.completedAt ?? job.createdAt;
+            const hasDeviceStorageRef = Boolean(job.videoFileReference.deviceMediaId);
+
             return (
               <article
                 key={job.jobId}
@@ -183,15 +273,26 @@ export function PublishingHistoryScreen({
                       </span>
                       <span className="text-[11px] text-slate-500 tabular-nums">
                         {formatDurationLabel(job.videoFileReference.durationSeconds)} ·{' '}
-                        {new Date(job.createdAt).toLocaleDateString()}
+                        {new Date(displayDateIso).toLocaleString()}
                       </span>
                     </div>
                     <h3 className="mt-1.5 truncate font-display text-base font-bold text-[#0A1E4D]">
                       {displayTitle}
                     </h3>
-                    <p className="truncate text-xs text-slate-500">
+                    {displayCaption && (
+                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">
+                        {displayCaption}
+                      </p>
+                    )}
+                    <p className="mt-0.5 truncate text-[11px] text-slate-500">
                       File: {job.videoFileReference.fileName}
                     </p>
+                    {hasDeviceStorageRef && (
+                      <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-slate-500">
+                        <HardDrive className="h-3 w-3 text-[#0D47A1]" aria-hidden="true" />
+                        Device browser storage reference
+                      </p>
+                    )}
                   </div>
 
                   <span
@@ -276,6 +377,19 @@ export function PublishingHistoryScreen({
                       Retry Platforms
                     </button>
                   )}
+
+                  {(job.overallStatus === 'scheduled' ||
+                    job.overallStatus === 'reminder_pending' ||
+                    job.overallStatus === 'failed') && (
+                    <button
+                      type="button"
+                      disabled={cancellingJobId === job.jobId}
+                      onClick={() => handleCancelJob(job)}
+                      className="h-9 rounded-xl border border-[#E53935]/40 bg-white px-3 text-xs font-bold text-[#C62828] hover:bg-[#E53935]/5 disabled:opacity-50 cursor-pointer"
+                    >
+                      {cancellingJobId === job.jobId ? 'Cancelling...' : 'Cancel'}
+                    </button>
+                  )}
                 </div>
               </article>
             );
@@ -357,9 +471,30 @@ export function PublishingHistoryScreen({
               </button>
             </div>
 
+            {deviceMediaState === 'found' && devicePreviewUrl ? (
+              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#0D47A1]">
+                  <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+                  Stored on this device (Browser IndexedDB)
+                </p>
+                <video
+                  src={devicePreviewUrl}
+                  controls
+                  playsInline
+                  className="max-h-56 w-full rounded-xl bg-black object-contain"
+                />
+              </div>
+            ) : deviceMediaState === 'missing' ? (
+              <p className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+                Video binary is not stored on JEENEX LIVE servers (device browser storage only). Publishing history and post links remain preserved.
+              </p>
+            ) : null}
+
             <PublishStatusCard
               job={selectedJob}
               retryingPlatform={retryingPlatform}
+              youtubeUploadProgress={youtubeProgress}
+              facebookUploadProgress={facebookProgress}
               onRetryPlatform={handleRetryPlatform}
             />
           </div>

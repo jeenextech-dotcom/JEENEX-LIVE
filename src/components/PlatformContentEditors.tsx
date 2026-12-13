@@ -1,11 +1,19 @@
 import {useState} from 'react';
-import {ChevronDown, ChevronUp, Copy} from 'lucide-react';
+import {CalendarClock, ChevronDown, ChevronUp, Copy} from 'lucide-react';
 import type {PlatformAccount, PlatformId} from '../types/app';
 import type {
   FacebookContentPayload,
   InstagramContentPayload,
   YouTubeContentPayload,
 } from '../types/publishing';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  getDefaultScheduleInputs,
+  localDateTimeToUtcIso,
+  SUPPORTED_TIMEZONES,
+  utcIsoToLocalInputs,
+  validateScheduledPublishTime,
+} from '../utils/scheduleTimezone';
 import {PlatformIcon} from './BrandLogo';
 
 interface PlatformContentEditorsProps {
@@ -50,6 +58,78 @@ export function PlatformContentEditors({
 
   const toggleSection = (id: PlatformId) => {
     setOpenSection((prev) => ({...prev, [id]: !prev[id]}));
+  };
+
+  const ytScheduleTz = youtube.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
+  const ytScheduleInputs = (() => {
+    if (youtube.publishAt) {
+      try {
+        return utcIsoToLocalInputs(youtube.publishAt, ytScheduleTz);
+      } catch {
+        // fallback below
+      }
+    }
+    const def = getDefaultScheduleInputs(ytScheduleTz, 60);
+    return {date: def.date, time: def.time};
+  })();
+  const ytScheduleValidation = youtube.publishAt
+    ? validateScheduledPublishTime(youtube.publishAt, {hasYouTube: true})
+    : null;
+
+  const updateYouTubeScheduleInputs = (
+    nextDate: string,
+    nextTime: string,
+    nextTz: string
+  ) => {
+    try {
+      const iso = localDateTimeToUtcIso(nextDate, nextTime, nextTz);
+      onYouTubeChange({
+        ...youtube,
+        publishAt: iso,
+        scheduleTimezone: nextTz,
+      });
+    } catch {
+      onYouTubeChange({
+        ...youtube,
+        scheduleTimezone: nextTz,
+      });
+    }
+  };
+
+  const fbScheduleTz = facebook.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
+  const fbScheduleInputs = (() => {
+    if (facebook.publishAt) {
+      try {
+        return utcIsoToLocalInputs(facebook.publishAt, fbScheduleTz);
+      } catch {
+        // fallback below
+      }
+    }
+    const def = getDefaultScheduleInputs(fbScheduleTz, 60);
+    return {date: def.date, time: def.time};
+  })();
+  const fbScheduleValidation = facebook.publishAt
+    ? validateScheduledPublishTime(facebook.publishAt, {hasFacebook: true})
+    : null;
+
+  const updateFacebookScheduleInputs = (
+    nextDate: string,
+    nextTime: string,
+    nextTz: string
+  ) => {
+    try {
+      const iso = localDateTimeToUtcIso(nextDate, nextTime, nextTz);
+      onFacebookChange({
+        ...facebook,
+        publishAt: iso,
+        scheduleTimezone: nextTz,
+      });
+    } catch {
+      onFacebookChange({
+        ...facebook,
+        scheduleTimezone: nextTz,
+      });
+    }
   };
 
   return (
@@ -204,6 +284,107 @@ export function PlatformContentEditors({
                 />
               </div>
             </div>
+
+            {/* Optional YouTube Native Scheduling */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0A1E4D] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(youtube.publishAt)}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        const def = getDefaultScheduleInputs(ytScheduleTz, 60);
+                        updateYouTubeScheduleInputs(def.date, def.time, def.timeZone);
+                      } else {
+                        onYouTubeChange({
+                          ...youtube,
+                          publishAt: null,
+                        });
+                      }
+                    }}
+                    className="h-4 w-4 accent-[#FF6A00]"
+                  />
+                  <CalendarClock className="h-4 w-4 text-[#0D47A1]" aria-hidden="true" />
+                  Schedule YouTube Publish Date &amp; Time
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  {youtube.publishAt ? 'Scheduled (Private until publish time)' : 'Publish immediately'}
+                </span>
+              </div>
+
+              {youtube.publishAt && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Date
+                      </label>
+                      <input
+                        type="date"
+                        value={ytScheduleInputs.date}
+                        onChange={(e) =>
+                          updateYouTubeScheduleInputs(
+                            e.target.value,
+                            ytScheduleInputs.time,
+                            ytScheduleTz
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Time
+                      </label>
+                      <input
+                        type="time"
+                        value={ytScheduleInputs.time}
+                        onChange={(e) =>
+                          updateYouTubeScheduleInputs(
+                            ytScheduleInputs.date,
+                            e.target.value,
+                            ytScheduleTz
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Time Zone
+                      </label>
+                      <select
+                        value={ytScheduleTz}
+                        onChange={(e) =>
+                          updateYouTubeScheduleInputs(
+                            ytScheduleInputs.date,
+                            ytScheduleInputs.time,
+                            e.target.value
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      >
+                        {SUPPORTED_TIMEZONES.map((tz) => (
+                          <option key={tz.value} value={tz.value}>
+                            {tz.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {ytScheduleValidation && !ytScheduleValidation.valid ? (
+                    <p className="text-[11px] font-semibold text-[#B71C1C]">
+                      {ytScheduleValidation.errors[0]}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-600">
+                      YouTube will keep this video Private and automatically publish it at the scheduled time.
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -308,6 +489,109 @@ export function PlatformContentEditors({
                 placeholder="#JeenexTech #LiveCreator"
                 className="mt-1 h-10 w-full rounded-xl border border-slate-300 px-3 text-sm focus:border-[#0D47A1] focus:outline-none"
               />
+            </div>
+
+            {/* Optional Facebook Page Native Scheduling (10 min – 29 days) */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0A1E4D] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(facebook.publishAt)}
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        const def = getDefaultScheduleInputs(fbScheduleTz, 60);
+                        updateFacebookScheduleInputs(def.date, def.time, def.timeZone);
+                      } else {
+                        onFacebookChange({
+                          ...facebook,
+                          publishAt: null,
+                        });
+                      }
+                    }}
+                    className="h-4 w-4 accent-[#FF6A00]"
+                  />
+                  <CalendarClock className="h-4 w-4 text-[#0D47A1]" aria-hidden="true" />
+                  Schedule Facebook Page Publish Date &amp; Time
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  {facebook.publishAt
+                    ? 'Scheduled on Facebook Page'
+                    : 'Publish immediately'}
+                </span>
+              </div>
+
+              {facebook.publishAt && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Date
+                      </label>
+                      <input
+                        type="date"
+                        value={fbScheduleInputs.date}
+                        onChange={(e) =>
+                          updateFacebookScheduleInputs(
+                            e.target.value,
+                            fbScheduleInputs.time,
+                            fbScheduleTz
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Time
+                      </label>
+                      <input
+                        type="time"
+                        value={fbScheduleInputs.time}
+                        onChange={(e) =>
+                          updateFacebookScheduleInputs(
+                            fbScheduleInputs.date,
+                            e.target.value,
+                            fbScheduleTz
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600">
+                        Time Zone
+                      </label>
+                      <select
+                        value={fbScheduleTz}
+                        onChange={(e) =>
+                          updateFacebookScheduleInputs(
+                            fbScheduleInputs.date,
+                            fbScheduleInputs.time,
+                            e.target.value
+                          )
+                        }
+                        className="mt-1 h-9 w-full rounded-lg border border-slate-300 bg-white px-2.5 text-xs text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                      >
+                        {SUPPORTED_TIMEZONES.map((tz) => (
+                          <option key={tz.value} value={tz.value}>
+                            {tz.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {fbScheduleValidation && !fbScheduleValidation.valid ? (
+                    <p className="text-[11px] font-semibold text-[#B71C1C]">
+                      {fbScheduleValidation.errors[0]}
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-600">
+                      Meta supports native Facebook Page Video &amp; Reels scheduling between 10 minutes and 29 days ahead.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

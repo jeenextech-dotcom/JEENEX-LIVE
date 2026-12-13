@@ -1,0 +1,416 @@
+import type {HistorySessionItem, PlatformId, VideoResolutionOption} from '../types/app';
+import {getCurrentFirebaseIdToken} from './googleAuthService';
+import {getBackendApiBaseUrl} from './publishingApiService';
+
+export interface FfmpegRelayCapabilitiesClient {
+  available: boolean;
+  binaryPath: string | null;
+  rtmpsSupported: boolean;
+  rtmpSupported: boolean;
+  flvSupported: boolean;
+  teeSupported: boolean;
+  libx264Supported: boolean;
+  aacSupported: boolean;
+  reason: string | null;
+}
+
+export interface LivePlatformEligibilityClient {
+  connected: boolean;
+  eligible: boolean;
+  errorCode: string | null;
+  message: string;
+  channelId?: string | null;
+  channelName?: string | null;
+  pageId?: string | null;
+  pageName?: string | null;
+  accountId?: string | null;
+  accountName?: string | null;
+  reelsAvailable?: boolean;
+  detail?: string | null;
+}
+
+export interface LiveEligibilitySnapshot {
+  checkedAt: string;
+  relay: FfmpegRelayCapabilitiesClient;
+  platforms: {
+    youtube: LivePlatformEligibilityClient;
+    facebook: LivePlatformEligibilityClient;
+    instagram: LivePlatformEligibilityClient;
+  };
+}
+
+export type LiveDestinationRuntimeStatus =
+  | 'not_selected'
+  | 'preparing'
+  | 'connecting'
+  | 'live'
+  | 'reconnecting'
+  | 'ended'
+  | 'failed'
+  | 'not_available';
+
+export interface LiveDestinationPublicState {
+  platform: PlatformId;
+  selected: boolean;
+  status: LiveDestinationRuntimeStatus;
+  externalBroadcastId: string | null;
+  watchUrl: string | null;
+  concurrentViewers: number;
+  platformStatusRaw: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface LiveSessionPublicSummary {
+  sessionId: string;
+  userId: string;
+  title: string;
+  description: string;
+  resolution: VideoResolutionOption;
+  privacyStatus: 'public' | 'unlisted' | 'private';
+  status: 'preparing' | 'live' | 'ended' | 'failed';
+  totalConcurrentViewers: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  durationSeconds: number;
+  createdAt: string;
+  updatedAt: string;
+  relay: {
+    active: boolean;
+    chunksReceived: number;
+    bytesReceived: number;
+    lastChunkAt: string | null;
+    lastError: string | null;
+  };
+  destinations: Record<PlatformId, LiveDestinationPublicState>;
+}
+
+export interface StartLiveSessionResponse {
+  session: LiveSessionPublicSummary;
+  wsTicket: string;
+  wsPath: string;
+  wsTicketExpiresAt: string;
+}
+
+export interface LiveSessionHistoryRecord {
+  sessionId: string;
+  userId: string;
+  title: string;
+  description: string;
+  resolution: VideoResolutionOption;
+  privacyStatus: 'public' | 'unlisted' | 'private';
+  status: 'preparing' | 'live' | 'ended' | 'failed';
+  durationSeconds: number;
+  peakViewers: number;
+  startedAt: string | null;
+  endedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  destinations: Record<PlatformId, LiveDestinationPublicState>;
+}
+
+async function parseLiveBackendError(
+  response: Response,
+  fallbackMessage: string
+): Promise<string> {
+  try {
+    const json = (await response.json()) as {
+      error?: {message?: string};
+      message?: string;
+    };
+    return json.error?.message || json.message || `${fallbackMessage} (HTTP ${response.status})`;
+  } catch {
+    return `${fallbackMessage} (HTTP ${response.status})`;
+  }
+}
+
+export function buildLiveWebSocketUrl(params: {
+  backendBaseUrl: string;
+  wsPath: string;
+  sessionId: string;
+  wsTicket: string;
+}): string {
+  const parsed = new URL(params.backendBaseUrl);
+  parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  const cleanPath = params.wsPath.startsWith('/') ? params.wsPath : `/${params.wsPath}`;
+  parsed.pathname = cleanPath;
+  parsed.search = '';
+  parsed.searchParams.set('sessionId', params.sessionId);
+  parsed.searchParams.set('ticket', params.wsTicket);
+  return parsed.toString();
+}
+
+export async function fetchLiveEligibility(options?: {
+  facebookPageId?: string | null;
+  refreshRelay?: boolean;
+}): Promise<LiveEligibilitySnapshot> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured for real live streaming.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with your Google account to check live streaming readiness.');
+  }
+
+  const url = new URL(`${baseUrl}/api/v1/live/eligibility`);
+  if (options?.facebookPageId) {
+    url.searchParams.set('facebookPageId', options.facebookPageId);
+  }
+  if (options?.refreshRelay) {
+    url.searchParams.set('refreshRelay', 'true');
+  }
+
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      await parseLiveBackendError(res, 'Failed to check live streaming eligibility')
+    );
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: LiveEligibilitySnapshot;
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Invalid eligibility response from backend.');
+  }
+  return json.data;
+}
+
+export async function startLiveSessionOnBackend(input: {
+  title: string;
+  description: string;
+  resolution: VideoResolutionOption;
+  privacyStatus?: 'public' | 'unlisted' | 'private';
+  facebookPageId?: string | null;
+  platforms: Record<PlatformId, boolean>;
+}): Promise<StartLiveSessionResponse> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error(
+      'Backend API URL (VITE_BACKEND_API_URL) is not configured for live streaming.'
+    );
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with your Google account before starting a real live broadcast.');
+  }
+
+  const res = await fetch(`${baseUrl}/api/v1/live/sessions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(input),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      await parseLiveBackendError(res, 'Unable to start live broadcast')
+    );
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: StartLiveSessionResponse;
+  };
+  if (!json.success || !json.data?.session || !json.data.wsTicket) {
+    throw new Error('Backend did not return a valid live ingest session.');
+  }
+  return json.data;
+}
+
+export async function pollLiveSessionOnBackend(
+  sessionId: string
+): Promise<LiveSessionPublicSummary> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error('Backend API URL is not configured.');
+  }
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Authentication session required.');
+  }
+
+  const res = await fetch(
+    `${baseUrl}/api/v1/live/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await parseLiveBackendError(res, 'Unable to fetch live broadcast status')
+    );
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: {session?: LiveSessionPublicSummary};
+  };
+  if (!json.success || !json.data?.session) {
+    throw new Error('Invalid live broadcast status payload.');
+  }
+  return json.data.session;
+}
+
+export async function stopLiveSessionOnBackend(
+  sessionId: string
+): Promise<LiveSessionPublicSummary> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error('Backend API URL is not configured.');
+  }
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Authentication session required.');
+  }
+
+  const res = await fetch(
+    `${baseUrl}/api/v1/live/sessions/${encodeURIComponent(sessionId)}/stop`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await parseLiveBackendError(res, 'Failed to stop live broadcast cleanly')
+    );
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: {session?: LiveSessionPublicSummary};
+  };
+  if (!json.success || !json.data?.session) {
+    throw new Error('Invalid stop-live response payload.');
+  }
+  return json.data.session;
+}
+
+export async function fetchRealLiveHistoryFromBackend(): Promise<
+  LiveSessionHistoryRecord[] | null
+> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(`${baseUrl}/api/v1/live/history`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!res.ok) {
+      return null;
+    }
+    const json = (await res.json()) as {
+      success: boolean;
+      data?: {sessions?: LiveSessionHistoryRecord[]};
+    };
+    if (!json.success || !Array.isArray(json.data?.sessions)) {
+      return null;
+    }
+    return json.data.sessions;
+  } catch {
+    return null;
+  }
+}
+
+function formatClockDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  return [hrs, mins, secs].map((n) => String(n).padStart(2, '0')).join(':');
+}
+
+function mapDestStatusLabel(dest: LiveDestinationPublicState): string {
+  if (!dest.selected) return 'Not Selected';
+  if (dest.status === 'not_available') return 'Not Available';
+  if (dest.status === 'failed') return dest.errorMessage ? `Failed · ${dest.errorMessage}` : 'Failed';
+  if (dest.status === 'ended') return 'Ended';
+  if (dest.status === 'live') return 'Live';
+  return 'Completed';
+}
+
+export function mapLiveSessionHistoryToUiItem(
+  record: LiveSessionHistoryRecord
+): HistorySessionItem {
+  const refDate = new Date(record.startedAt ?? record.createdAt);
+  const selectedPlatforms = (['youtube', 'facebook', 'instagram'] as PlatformId[]).filter(
+    (p) => record.destinations[p]?.selected
+  );
+
+  return {
+    id: record.sessionId,
+    title: record.title,
+    date: refDate.toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    }),
+    startTime: refDate.toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+    }),
+    duration: formatClockDuration(record.durationSeconds),
+    platforms: selectedPlatforms,
+    thumbnailUrl: '',
+    description: record.description,
+    isSample: false,
+    watchUrls: {
+      youtube: record.destinations.youtube?.watchUrl ?? undefined,
+      facebook: record.destinations.facebook?.watchUrl ?? undefined,
+      instagram: record.destinations.instagram?.watchUrl ?? undefined,
+    },
+    sampleStats: {
+      views: record.peakViewers,
+      likes: 0,
+      comments: 0,
+    },
+    platformBreakdown: {
+      youtube: {
+        enabled: Boolean(record.destinations.youtube?.selected),
+        statusLabel: mapDestStatusLabel(record.destinations.youtube),
+        sampleViews: record.destinations.youtube?.concurrentViewers ?? 0,
+        watchUrl: record.destinations.youtube?.watchUrl ?? undefined,
+      },
+      facebook: {
+        enabled: Boolean(record.destinations.facebook?.selected),
+        statusLabel: mapDestStatusLabel(record.destinations.facebook),
+        sampleViews: record.destinations.facebook?.concurrentViewers ?? 0,
+        watchUrl: record.destinations.facebook?.watchUrl ?? undefined,
+      },
+      instagram: {
+        enabled: Boolean(record.destinations.instagram?.selected),
+        statusLabel: mapDestStatusLabel(record.destinations.instagram),
+        sampleViews: record.destinations.instagram?.concurrentViewers ?? 0,
+        watchUrl: record.destinations.instagram?.watchUrl ?? undefined,
+      },
+    },
+  };
+}

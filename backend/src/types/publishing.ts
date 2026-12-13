@@ -56,7 +56,8 @@ export interface VideoFileReference {
   width?: number | null;
   height?: number | null;
   aspectRatio?: string | null;
-  storageProvider: 'local_device_reference' | 'external_url' | 's3_compatible';
+  storageProvider: 'local_device_reference' | 'external_url';
+  deviceMediaId?: string | null;
   temporaryMediaUrl?: string | null;
 }
 
@@ -65,6 +66,7 @@ export interface ThumbnailReference {
   mimeType: string;
   width?: number | null;
   height?: number | null;
+  deviceMediaId?: string | null;
 }
 
 export interface YouTubeContentPayload {
@@ -77,6 +79,17 @@ export interface YouTubeContentPayload {
   tags: string[];
   privacy: 'public' | 'private' | 'unlisted';
   thumbnailName?: string | null;
+  publishAt?: string | null;
+  scheduleTimezone?: string | null;
+}
+
+export interface YouTubeUploadSessionPayload {
+  jobId: string;
+  uploadUrl: string;
+  channelId: string;
+  channelName: string;
+  scheduledPublishAt: string | null;
+  effectivePrivacy: 'public' | 'private' | 'unlisted';
 }
 
 export interface FacebookContentPayload {
@@ -88,6 +101,19 @@ export interface FacebookContentPayload {
   hashtags: string[];
   publishingType: 'video' | 'reel';
   coverImageName?: string | null;
+  publishAt?: string | null;
+  scheduleTimezone?: string | null;
+}
+
+export interface FacebookUploadSessionPayload {
+  jobId: string;
+  pageId: string;
+  pageName: string;
+  publishingType: 'video' | 'reel';
+  uploadSessionId: string | null;
+  videoId: string;
+  recommendedChunkSizeBytes: number;
+  scheduledPublishAt: string | null;
 }
 
 export interface InstagramContentPayload {
@@ -165,6 +191,8 @@ export interface PlatformConnectionSummary {
   platform: PlatformId;
   accountId: string | null;
   accountName: string | null;
+  profilePictureUrl?: string | null;
+  pageCount?: number;
   connectionStatus: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error' | 'integration_pending';
   apiConfigured: boolean;
   requiredScopes: string[];

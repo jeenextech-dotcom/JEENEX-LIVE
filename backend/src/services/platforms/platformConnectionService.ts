@@ -1,16 +1,20 @@
 import {getFirebaseAdminDb} from '../../config/firebaseAdmin.js';
 import type {PlatformConnectionSummary, PlatformId} from '../../types/publishing.js';
-import {FACEBOOK_REQUIRED_SCOPES, isMetaApiConfigured} from './facebookPublishingService.js';
+import {buildFacebookConnectionSummary} from './facebookOAuthService.js';
 import {isInstagramOAuthConfigured} from './instagramOAuthService.js';
 import {INSTAGRAM_REQUIRED_SCOPES} from './instagramPublishingService.js';
 import {isYouTubeApiConfigured, YOUTUBE_REQUIRED_SCOPES} from './youtubePublishingService.js';
+import {buildYouTubeConnectionSummary} from './youtubeOAuthService.js';
 
 interface RawConnectionDoc {
   platform?: PlatformId;
   accountId?: string | null;
   accountName?: string | null;
+  profilePictureUrl?: string | null;
+  pages?: Array<{pageId?: string}> | null;
   connectionStatus?: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error';
   encryptedAccessToken?: string | null;
+  encryptedRefreshToken?: string | null;
   tokenExpiry?: string | null;
 }
 
@@ -21,13 +25,23 @@ export async function listUserPlatformConnections(
 
   try {
     const db = getFirebaseAdminDb();
-    const deterministicIgSnap = await db
-      .collection('platform_connections')
-      .doc(`${userId}_instagram`)
-      .get();
+    const [deterministicIgSnap, deterministicYtSnap, deterministicFbSnap] =
+      await Promise.all([
+        db.collection('platform_connections').doc(`${userId}_instagram`).get(),
+        db.collection('platform_connections').doc(`${userId}_youtube`).get(),
+        db.collection('platform_connections').doc(`${userId}_facebook`).get(),
+      ]);
     if (deterministicIgSnap.exists) {
       const igData = deterministicIgSnap.data() as RawConnectionDoc;
       docsByPlatform.set('instagram', {...igData, platform: 'instagram'});
+    }
+    if (deterministicYtSnap.exists) {
+      const ytData = deterministicYtSnap.data() as RawConnectionDoc;
+      docsByPlatform.set('youtube', {...ytData, platform: 'youtube'});
+    }
+    if (deterministicFbSnap.exists) {
+      const fbData = deterministicFbSnap.data() as RawConnectionDoc;
+      docsByPlatform.set('facebook', {...fbData, platform: 'facebook'});
     }
 
     const snap = await db
@@ -48,47 +62,17 @@ export async function listUserPlatformConnections(
   const facebookDoc = docsByPlatform.get('facebook');
   const instagramDoc = docsByPlatform.get('instagram');
 
-  const ytConfigured = isYouTubeApiConfigured();
-  const metaConfigured = isMetaApiConfigured();
   const igConfigured = isInstagramOAuthConfigured();
 
+  const ytSummary = buildYouTubeConnectionSummary(youtubeDoc);
   const youtubeSummary: PlatformConnectionSummary = {
-    platform: 'youtube',
-    accountId: youtubeDoc?.accountId ?? null,
-    accountName: youtubeDoc?.accountName ?? null,
-    connectionStatus:
-      youtubeDoc?.connectionStatus === 'connected' && youtubeDoc.encryptedAccessToken
-        ? 'connected'
-        : ytConfigured
-          ? 'disconnected'
-          : 'integration_pending',
-    apiConfigured: ytConfigured,
+    ...ytSummary,
+    apiConfigured: isYouTubeApiConfigured(),
     requiredScopes: YOUTUBE_REQUIRED_SCOPES,
-    note: ytConfigured
-      ? youtubeDoc?.connectionStatus === 'connected'
-        ? 'YouTube channel connected.'
-        : 'YouTube Data API v3 is configured; authorize a YouTube channel via Google OAuth.'
-      : 'Configure YOUTUBE_CLIENT_ID and YOUTUBE_CLIENT_SECRET on the backend to enable live/video uploads.',
   };
 
-  const facebookSummary: PlatformConnectionSummary = {
-    platform: 'facebook',
-    accountId: facebookDoc?.accountId ?? null,
-    accountName: facebookDoc?.accountName ?? null,
-    connectionStatus:
-      facebookDoc?.connectionStatus === 'connected' && facebookDoc.encryptedAccessToken
-        ? 'connected'
-        : metaConfigured
-          ? 'disconnected'
-          : 'integration_pending',
-    apiConfigured: metaConfigured,
-    requiredScopes: FACEBOOK_REQUIRED_SCOPES,
-    note: metaConfigured
-      ? facebookDoc?.connectionStatus === 'connected'
-        ? 'Facebook Page connected.'
-        : 'Meta Graph API is configured; authorize a Facebook Page via Meta Login.'
-      : 'Configure META_APP_ID and META_APP_SECRET on the backend to enable Facebook Page publishing.',
-  };
+  const facebookSummary: PlatformConnectionSummary =
+    buildFacebookConnectionSummary(facebookDoc);
 
   const igTokenExpiryMs = instagramDoc?.tokenExpiry
     ? Date.parse(instagramDoc.tokenExpiry)

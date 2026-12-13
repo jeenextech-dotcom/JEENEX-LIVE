@@ -18,8 +18,12 @@ export type PlatformConnectionState = 'connected' | 'disconnected';
 
 export type LivePlatformStatus =
   | 'Connected'
+  | 'Preparing'
+  | 'Connecting'
   | 'Live'
   | 'Reconnecting'
+  | 'Ended'
+  | 'Failed'
   | 'Disconnected'
   | 'Not Available';
 
@@ -53,7 +57,9 @@ export interface PlatformAccount {
   id: PlatformId;
   name: string;
   status: PlatformConnectionState;
+  accountId?: string | null;
   accountHandle: string;
+  profilePictureUrl?: string | null;
   note?: string;
 }
 
@@ -86,6 +92,8 @@ export interface HistorySessionItem {
   platforms: PlatformId[];
   thumbnailUrl: string;
   description: string;
+  isSample?: boolean;
+  watchUrls?: Partial<Record<PlatformId, string>>;
   sampleStats: {
     views: number;
     likes: number;
@@ -97,6 +105,7 @@ export interface HistorySessionItem {
       enabled: boolean;
       statusLabel: string;
       sampleViews: number;
+      watchUrl?: string;
     }
   >;
 }
