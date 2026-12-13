@@ -5,6 +5,7 @@ import {
   Clapperboard,
   FolderKanban,
   Radio,
+  RefreshCw,
   UploadCloud,
   XCircle,
 } from 'lucide-react';
@@ -28,6 +29,8 @@ interface HomeDashboardScreenProps {
   history: HistorySessionItem[];
   publishingJobs: PublishingJobRecord[];
   latestCompletedLive: CompletedLiveDraftContext | null;
+  isRefreshingConnections?: boolean;
+  onRefreshConnections?: () => void;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
   onDisconnectPlatform: (platformId: PlatformId) => void;
   onNavigate: (screen: AppScreen) => void;
@@ -42,6 +45,8 @@ export function HomeDashboardScreen({
   history,
   publishingJobs,
   latestCompletedLive,
+  isRefreshingConnections = false,
+  onRefreshConnections,
   onOpenConnectFlow,
   onDisconnectPlatform,
   onNavigate,
@@ -219,22 +224,44 @@ export function HomeDashboardScreen({
 
       {/* Connected Platforms (YouTube, Facebook Page, Instagram Professional) */}
       <section aria-labelledby="platforms-heading">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3
             id="platforms-heading"
             className="font-display text-base font-bold text-[#0A1E4D]"
           >
             Connected Platforms
           </h3>
-          <span className="text-xs font-medium text-slate-500">
-            YouTube · Facebook Page · Instagram Pro
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="hidden text-xs font-medium text-slate-500 sm:inline">
+              YouTube · Facebook Page · Instagram Pro
+            </span>
+            {onRefreshConnections && (
+              <button
+                type="button"
+                onClick={onRefreshConnections}
+                disabled={isRefreshingConnections}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-[#0D47A1] shadow-2xs hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshingConnections ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {PLATFORM_ORDER.map((id) => {
             const item = platforms[id];
             const isConnected = item.status === 'connected';
+            const showCardNote =
+              Boolean(item.note) &&
+              !item.note?.startsWith('Connect via official') &&
+              (!isConnected ||
+                item.note?.toLowerCase().includes('missing') ||
+                item.note?.toLowerCase().includes('without'));
             return (
               <div
                 key={item.id}
@@ -274,6 +301,18 @@ export function HomeDashboardScreen({
                       </>
                     )}
                   </div>
+
+                  {showCardNote && (
+                    <p
+                      className={`mt-2 rounded-lg border px-2.5 py-1.5 text-[11px] leading-snug ${
+                        isConnected
+                          ? 'border-amber-200 bg-amber-50 text-amber-900'
+                          : 'border-rose-200 bg-rose-50 text-rose-800'
+                      }`}
+                    >
+                      {item.note}
+                    </p>
+                  )}
                 </div>
 
                 <div className="mt-4 border-t border-slate-100 pt-3">

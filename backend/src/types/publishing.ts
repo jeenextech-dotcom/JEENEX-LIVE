@@ -196,6 +196,7 @@ export interface PlatformConnectionSummary {
   connectionStatus: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error' | 'integration_pending';
   apiConfigured: boolean;
   requiredScopes: string[];
+  grantedScopes?: string[];
   note: string;
 }
 

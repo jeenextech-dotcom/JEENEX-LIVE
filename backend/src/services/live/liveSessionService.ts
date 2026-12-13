@@ -1,10 +1,11 @@
 import crypto from 'node:crypto';
-import {FieldValue, Timestamp} from 'firebase-admin/firestore';
+import {FieldValue, Timestamp, type Firestore} from 'firebase-admin/firestore';
 import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import type {PlatformId} from '../../types/publishing.js';
 import {AppError, NotFoundError, ValidationError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
+import {isFirestoreMissingIndexError} from '../publishing/publishingJobService.js';
 import {
   checkFacebookLiveEligibility,
   createFacebookLiveBroadcast,
@@ -178,11 +179,17 @@ function buildDestinationRecord(
 }
 
 export class FirestoreLiveSessionStore implements LiveSessionStore {
+  constructor(
+    private readonly getDb: () => Firestore = getFirebaseAdminDb,
+    private readonly isFirestoreReady: () => boolean = () =>
+      getFirebaseAdminStatus().firestoreReady
+  ) {}
+
   async saveSession(record: LiveSessionHistoryRecord): Promise<void> {
-    if (!getFirebaseAdminStatus().firestoreReady) {
+    if (!this.isFirestoreReady()) {
       return;
     }
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     const docRef = db.collection('live_sessions').doc(record.sessionId);
 
     const payload = {
@@ -232,70 +239,100 @@ export class FirestoreLiveSessionStore implements LiveSessionStore {
     await batch.commit();
   }
 
+  private mapSessionDoc(
+    docId: string,
+    data: Record<string, unknown>,
+    fallbackUserId: string
+  ): LiveSessionHistoryRecord {
+    const rawDest = (data.destinations ?? {}) as Partial<
+      Record<PlatformId, LiveDestinationPublicState>
+    >;
+    return {
+      sessionId: typeof data.sessionId === 'string' ? data.sessionId : docId,
+      userId: String(data.userId ?? fallbackUserId),
+      title: String(data.title ?? 'Live Session'),
+      description: typeof data.description === 'string' ? data.description : '',
+      resolution:
+        data.resolution === '480p' ||
+        data.resolution === '720p' ||
+        data.resolution === '1080p'
+          ? data.resolution
+          : '720p',
+      privacyStatus:
+        data.privacyStatus === 'unlisted' || data.privacyStatus === 'private'
+          ? data.privacyStatus
+          : 'public',
+      status:
+        data.status === 'preparing' ||
+        data.status === 'live' ||
+        data.status === 'ended' ||
+        data.status === 'failed'
+          ? data.status
+          : 'ended',
+      durationSeconds:
+        typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
+          ? data.durationSeconds
+          : 0,
+      peakViewers:
+        typeof data.peakViewers === 'number' && Number.isFinite(data.peakViewers)
+          ? data.peakViewers
+          : 0,
+      startedAt: data.startedAt ? toIsoStringSafe(data.startedAt) : null,
+      endedAt: data.endedAt ? toIsoStringSafe(data.endedAt) : null,
+      createdAt: toIsoStringSafe(data.createdAt),
+      updatedAt:
+        typeof data.updatedAt === 'string'
+          ? data.updatedAt
+          : toIsoStringSafe(data.createdAt),
+      destinations: {
+        youtube: rawDest.youtube ?? buildDestinationRecord('youtube', false),
+        facebook: rawDest.facebook ?? buildDestinationRecord('facebook', false),
+        instagram: rawDest.instagram ?? buildDestinationRecord('instagram', false),
+      },
+    };
+  }
+
   async listSessionsByUser(
     userId: string,
     limitCount = 30
   ): Promise<LiveSessionHistoryRecord[]> {
-    if (!getFirebaseAdminStatus().firestoreReady) {
+    if (!this.isFirestoreReady()) {
       return [];
     }
-    const db = getFirebaseAdminDb();
-    const snap = await db
-      .collection('live_sessions')
-      .where('userId', '==', userId)
-      .orderBy('createdAt', 'desc')
-      .limit(limitCount)
-      .get();
+    const db = this.getDb();
+    try {
+      const snap = await db
+        .collection('live_sessions')
+        .where('userId', '==', userId)
+        .orderBy('createdAt', 'desc')
+        .limit(limitCount)
+        .get();
 
-    return snap.docs.map((doc) => {
-      const data = doc.data() as Record<string, unknown>;
-      const rawDest = (data.destinations ?? {}) as Partial<
-        Record<PlatformId, LiveDestinationPublicState>
-      >;
-      return {
-        sessionId: typeof data.sessionId === 'string' ? data.sessionId : doc.id,
-        userId: String(data.userId ?? userId),
-        title: String(data.title ?? 'Live Session'),
-        description: typeof data.description === 'string' ? data.description : '',
-        resolution:
-          data.resolution === '480p' ||
-          data.resolution === '720p' ||
-          data.resolution === '1080p'
-            ? data.resolution
-            : '720p',
-        privacyStatus:
-          data.privacyStatus === 'unlisted' || data.privacyStatus === 'private'
-            ? data.privacyStatus
-            : 'public',
-        status:
-          data.status === 'preparing' ||
-          data.status === 'live' ||
-          data.status === 'ended' ||
-          data.status === 'failed'
-            ? data.status
-            : 'ended',
-        durationSeconds:
-          typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
-            ? data.durationSeconds
-            : 0,
-        peakViewers:
-          typeof data.peakViewers === 'number' && Number.isFinite(data.peakViewers)
-            ? data.peakViewers
-            : 0,
-        startedAt: data.startedAt ? toIsoStringSafe(data.startedAt) : null,
-        endedAt: data.endedAt ? toIsoStringSafe(data.endedAt) : null,
-        createdAt: toIsoStringSafe(data.createdAt),
-        updatedAt:
-          typeof data.updatedAt === 'string'
-            ? data.updatedAt
-            : toIsoStringSafe(data.createdAt),
-        destinations: {
-          youtube: rawDest.youtube ?? buildDestinationRecord('youtube', false),
-          facebook: rawDest.facebook ?? buildDestinationRecord('facebook', false),
-          instagram: rawDest.instagram ?? buildDestinationRecord('instagram', false),
-        },
-      };
-    });
+      return snap.docs.map((doc) =>
+        this.mapSessionDoc(doc.id, doc.data() as Record<string, unknown>, userId)
+      );
+    } catch (error) {
+      if (!isFirestoreMissingIndexError(error)) {
+        throw error;
+      }
+      logger.warn(
+        'Firestore composite index missing or building for live_sessions (userId ASC, createdAt DESC); using single-field fallback query',
+        {
+          collection: 'live_sessions',
+          requiredIndex: 'userId ASC, createdAt DESC',
+        }
+      );
+      const userSnap = await db
+        .collection('live_sessions')
+        .where('userId', '==', userId)
+        .get();
+      return userSnap.docs
+        .map((doc) =>
+          this.mapSessionDoc(doc.id, doc.data() as Record<string, unknown>, userId)
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        .slice(0, limitCount);
+    }
   }
 
   async getSessionById(sessionId: string): Promise<LiveSessionHistoryRecord | null> {

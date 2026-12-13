@@ -1114,4 +1114,25 @@ describe('YouTube Complete OAuth, Offline Refresh Token, Resumable Upload & Sche
       'https://www.youtube.com/watch?v=ytStdVid_1122'
     );
   });
+
+  it('7. Surfaces OAUTH_PERSISTENCE_FAILED (503) instead of network error when Firestore persistence fails during OAuth callback', async () => {
+    const failingStore: InMemoryYouTubeConnectionStore =
+      new InMemoryYouTubeConnectionStore();
+    failingStore.upsertYouTubeConnection = async () => {
+      throw new Error('PERMISSION_DENIED: Cloud Firestore API unavailable.');
+    };
+
+    const flow = await startYouTubeOAuthFlow({userId: 'yt-user-1'}, {stateStore});
+    const cbRes = await handleYouTubeOAuthCallback(
+      {code: 'google_code_persist_fail', state: flow.state},
+      {stateStore, connectionStore: failingStore, fetchFn: mockFetch}
+    );
+
+    assert.equal(cbRes.ok, false);
+    if (!cbRes.ok) {
+      assert.equal(cbRes.errorCode, 'OAUTH_PERSISTENCE_FAILED');
+      assert.equal(cbRes.httpStatus, 503);
+      assert.match(cbRes.userMessage, /Firestore/i);
+    }
+  });
 });

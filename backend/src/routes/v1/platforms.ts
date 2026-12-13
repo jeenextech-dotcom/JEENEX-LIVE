@@ -15,6 +15,7 @@ import {
   selectFacebookPage,
   startFacebookOAuthFlow,
   type FacebookConnectionStore,
+  type FacebookOAuthScopeMode,
 } from '../../services/platforms/facebookOAuthService.js';
 import {
   disconnectInstagramAccount,
@@ -45,6 +46,13 @@ export interface PlatformsRouterDependencies {
 const oauthStartBodySchema = z
   .object({
     origin: z.string().trim().url().optional(),
+  })
+  .optional();
+
+const facebookOAuthStartBodySchema = z
+  .object({
+    origin: z.string().trim().url().optional(),
+    scopeMode: z.enum(['full', 'publishing', 'discovery']).optional(),
   })
   .optional();
 
@@ -344,10 +352,13 @@ export function createPlatformsRouter(
   router.post(
     '/facebook/oauth/start',
     authMiddleware,
-    validateRequest({body: oauthStartBodySchema}),
+    validateRequest({body: facebookOAuthStartBodySchema}),
     async (req: Request, res: Response, next: NextFunction) => {
       try {
-        const body = (req.body ?? {}) as {origin?: string};
+        const body = (req.body ?? {}) as {
+          origin?: string;
+          scopeMode?: FacebookOAuthScopeMode;
+        };
         const host = req.get('host');
         const fallbackRequestOrigin = host ? `${req.protocol}://${host}` : undefined;
 
@@ -356,6 +367,7 @@ export function createPlatformsRouter(
             userId: req.authUser!.uid,
             requestedFrontendOrigin: body.origin ?? req.header('origin'),
             fallbackRequestOrigin,
+            scopeMode: body.scopeMode,
           },
           {
             stateStore: deps.stateStore,
@@ -367,6 +379,7 @@ export function createPlatformsRouter(
           redirectUri: started.redirectUri,
           expiresAt: started.expiresAt,
           scopes: started.scopes,
+          usingConfigId: started.usingConfigId,
         });
       } catch (error) {
         next(error);

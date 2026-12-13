@@ -6,6 +6,7 @@ import {
   HelpCircle,
   Info,
   LogOut,
+  RefreshCw,
   Sliders,
   User,
 } from 'lucide-react';
@@ -27,6 +28,8 @@ interface SettingsScreenProps {
   user: UserProfile;
   platforms: Record<PlatformId, PlatformAccount>;
   settings: AppSettingsState;
+  isRefreshingConnections?: boolean;
+  onRefreshConnections?: () => void;
   onUpdateUser: (next: UserProfile) => void;
   onUpdateSettings: (next: AppSettingsState) => void;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
@@ -40,8 +43,8 @@ const PLATFORM_IDS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
 
 const FAQ_ITEMS = [
   {
-    q: 'Which platform features are live right now vs. simulated?',
-    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), and Instagram Unified Login (Professional account connection & HTTPS-URL Reel publishing) use real APIs. Live Studio real-time RTMP multi-streaming remains a simulated preview because browser-to-RTMP relay requires an external media transcoding server.',
+    q: 'Which platform features are connected to real APIs?',
+    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), Instagram Unified Login (Professional account connection & HTTPS-URL Reel publishing), and Live Studio real-time WebSocket + FFmpeg RTMPS multi-streaming all use live backend integrations.',
   },
   {
     q: 'Why does Instagram Reel publishing ask for a public HTTPS video URL?',
@@ -57,6 +60,8 @@ export function SettingsScreen({
   user,
   platforms,
   settings,
+  isRefreshingConnections = false,
+  onRefreshConnections,
   onUpdateUser,
   onUpdateSettings,
   onOpenConnectFlow,
@@ -189,13 +194,35 @@ export function SettingsScreen({
 
         {/* 2. Platform Connections */}
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h2 className="mb-3 font-display text-base font-bold text-[#0A1E4D]">
-            2. Platform Connections
-          </h2>
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
+              2. Platform Connections
+            </h2>
+            {onRefreshConnections && (
+              <button
+                type="button"
+                onClick={onRefreshConnections}
+                disabled={isRefreshingConnections}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-[#0D47A1] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshingConnections ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
+              </button>
+            )}
+          </div>
           <div className="divide-y divide-slate-100">
             {PLATFORM_IDS.map((id) => {
               const p = platforms[id];
               const isConnected = p.status === 'connected';
+              const showStatusNote =
+                Boolean(p.note) &&
+                !p.note?.startsWith('Connect via official') &&
+                (!isConnected ||
+                  p.note?.toLowerCase().includes('missing') ||
+                  p.note?.toLowerCase().includes('without'));
               return (
                 <div
                   key={id}
@@ -216,6 +243,15 @@ export function SettingsScreen({
                       <p className="truncate text-xs text-slate-500">
                         {isConnected ? p.accountHandle : 'Disconnected'}
                       </p>
+                      {showStatusNote && (
+                        <p
+                          className={`mt-0.5 text-[11px] leading-snug ${
+                            isConnected ? 'text-amber-700' : 'text-rose-700'
+                          }`}
+                        >
+                          {p.note}
+                        </p>
+                      )}
                     </div>
                   </div>
                   {isConnected ? (
@@ -264,7 +300,7 @@ export function SettingsScreen({
           <div className="divide-y divide-slate-100">
             <ToggleRow
               label="3. Auto-Record Local Copy"
-              description="Save a local prototype recording toggle preference"
+              description="Save a local stream recording preference for Studio sessions"
               checked={settings.autoRecordLocalCopy}
               onChange={(val) =>
                 onUpdateSettings({...settings, autoRecordLocalCopy: val})
@@ -280,7 +316,7 @@ export function SettingsScreen({
             />
             <ToggleRow
               label="Stream Chat Overlay"
-              description="Display simulated audience chat in Active Broadcast"
+              description="Display broadcast activity panel during Active Broadcast"
               checked={settings.streamChatOverlay}
               onChange={(val) =>
                 onUpdateSettings({...settings, streamChatOverlay: val})
@@ -390,7 +426,7 @@ export function SettingsScreen({
           <div className="divide-y divide-slate-100">
             <ToggleRow
               label="8. Confirm Before Going Live"
-              description="Show pre-flight confirmation modal before simulated broadcast"
+              description="Show pre-flight confirmation modal before starting RTMPS broadcast"
               checked={settings.confirmBeforeGoingLive}
               onChange={(val) =>
                 onUpdateSettings({...settings, confirmBeforeGoingLive: val})
@@ -398,7 +434,7 @@ export function SettingsScreen({
             />
             <ToggleRow
               label="9. Scheduled Stream Reminders"
-              description="Notify 15 minutes before scheduled prototype broadcasts"
+              description="Notify 15 minutes before scheduled live broadcasts"
               checked={settings.scheduledReminders}
               onChange={(val) =>
                 onUpdateSettings({...settings, scheduledReminders: val})
@@ -406,7 +442,7 @@ export function SettingsScreen({
             />
             <ToggleRow
               label="Platform Connection Alerts"
-              description="Alert if a simulated platform stream drops to Reconnecting"
+              description="Alert if a live destination reports a relay error or drops"
               checked={settings.connectionAlerts}
               onChange={(val) =>
                 onUpdateSettings({...settings, connectionAlerts: val})

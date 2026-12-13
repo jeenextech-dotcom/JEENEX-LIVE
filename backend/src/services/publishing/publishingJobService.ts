@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import {FieldValue} from 'firebase-admin/firestore';
+import {FieldValue, type Firestore} from 'firebase-admin/firestore';
 import {getFirebaseAdminDb} from '../../config/firebaseAdmin.js';
 import type {
   ContentLibraryRecord,
@@ -8,7 +8,37 @@ import type {
   PlatformRetryEntry,
   PublishingJobRecord,
 } from '../../types/publishing.js';
+import {logger} from '../../utils/logger.js';
 import {ALL_PLATFORMS, computeOverallJobStatus} from './publishingStatusService.js';
+
+export function isFirestoreMissingIndexError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false;
+  }
+  const code = (error as {code?: unknown}).code;
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof (error as {message?: unknown}).message === 'string'
+        ? String((error as {message?: unknown}).message)
+        : '';
+  const upperMsg = message.toUpperCase();
+  if (
+    code === 9 ||
+    code === 'failed-precondition' ||
+    code === 'FAILED_PRECONDITION'
+  ) {
+    return (
+      upperMsg.includes('INDEX') ||
+      upperMsg.includes('FAILED_PRECONDITION') ||
+      code === 9
+    );
+  }
+  return (
+    upperMsg.includes('FAILED_PRECONDITION') &&
+    (upperMsg.includes('INDEX') || upperMsg.includes('REQUIRES AN INDEX'))
+  );
+}
 
 export interface PublishingStore {
   getJobById(jobId: string): Promise<PublishingJobRecord | null>;
@@ -71,8 +101,10 @@ export function buildContentLibraryRecord(job: PublishingJobRecord): ContentLibr
 }
 
 export class FirestorePublishingStore implements PublishingStore {
+  constructor(private readonly getDb: () => Firestore = getFirebaseAdminDb) {}
+
   async getJobById(jobId: string): Promise<PublishingJobRecord | null> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     const doc = await db.collection('publishing_jobs').doc(jobId).get();
     if (!doc.exists) {
       return null;
@@ -84,65 +116,139 @@ export class FirestorePublishingStore implements PublishingStore {
     userId: string,
     idempotencyKey: string
   ): Promise<PublishingJobRecord | null> {
-    const db = getFirebaseAdminDb();
-    const snap = await db
-      .collection('publishing_jobs')
-      .where('userId', '==', userId)
-      .where('idempotencyKey', '==', idempotencyKey)
-      .limit(1)
-      .get();
-    const firstDoc = snap.docs[0];
-    if (!firstDoc) {
-      return null;
+    const db = this.getDb();
+    try {
+      const snap = await db
+        .collection('publishing_jobs')
+        .where('userId', '==', userId)
+        .where('idempotencyKey', '==', idempotencyKey)
+        .limit(1)
+        .get();
+      const firstDoc = snap.docs[0];
+      if (!firstDoc) {
+        return null;
+      }
+      return (firstDoc.data() as PublishingJobRecord) ?? null;
+    } catch (error) {
+      if (!isFirestoreMissingIndexError(error)) {
+        throw error;
+      }
+      logger.warn(
+        'Firestore composite index missing or building for publishing_jobs (userId ASC, idempotencyKey ASC); using single-field fallback query',
+        {
+          collection: 'publishing_jobs',
+          requiredIndex: 'userId ASC, idempotencyKey ASC',
+        }
+      );
+      const userSnap = await db
+        .collection('publishing_jobs')
+        .where('userId', '==', userId)
+        .get();
+      const matched = userSnap.docs
+        .map((doc) => doc.data() as PublishingJobRecord)
+        .find((job) => job.idempotencyKey === idempotencyKey);
+      return matched ?? null;
     }
-    return (firstDoc.data() as PublishingJobRecord) ?? null;
   }
 
   async listJobsByUser(userId: string, limitCount = 50): Promise<PublishingJobRecord[]> {
-    const db = getFirebaseAdminDb();
-    const snap = await db
-      .collection('publishing_jobs')
-      .where('userId', '==', userId)
-      .orderBy('createdAt', 'desc')
-      .limit(limitCount)
-      .get();
-    return snap.docs.map((doc) => doc.data() as PublishingJobRecord);
+    const db = this.getDb();
+    try {
+      const snap = await db
+        .collection('publishing_jobs')
+        .where('userId', '==', userId)
+        .orderBy('createdAt', 'desc')
+        .limit(limitCount)
+        .get();
+      return snap.docs.map((doc) => doc.data() as PublishingJobRecord);
+    } catch (error) {
+      if (!isFirestoreMissingIndexError(error)) {
+        throw error;
+      }
+      logger.warn(
+        'Firestore composite index missing or building for publishing_jobs (userId ASC, createdAt DESC); using single-field fallback query',
+        {
+          collection: 'publishing_jobs',
+          requiredIndex: 'userId ASC, createdAt DESC',
+        }
+      );
+      const userSnap = await db
+        .collection('publishing_jobs')
+        .where('userId', '==', userId)
+        .get();
+      return userSnap.docs
+        .map((doc) => doc.data() as PublishingJobRecord)
+        .sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+        .slice(0, limitCount);
+    }
   }
 
   async listDueScheduledJobs(nowIso: string, limitCount = 20): Promise<PublishingJobRecord[]> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     const nowMs = Date.parse(nowIso);
     const staleCutoffIso = new Date(
       (Number.isNaN(nowMs) ? Date.now() : nowMs) - 10 * 60 * 1000
     ).toISOString();
 
-    const [dueSnap, staleSnap] = await Promise.all([
-      db
-        .collection('publishing_jobs')
-        .where('overallStatus', '==', 'scheduled')
-        .where('scheduledAt', '<=', nowIso)
-        .orderBy('scheduledAt', 'asc')
-        .limit(limitCount)
-        .get(),
-      db
-        .collection('publishing_jobs')
-        .where('overallStatus', '==', 'publishing')
-        .where('scheduledAt', '<=', nowIso)
-        .orderBy('scheduledAt', 'asc')
-        .limit(limitCount)
-        .get(),
-    ]);
+    let dueDocs: PublishingJobRecord[] = [];
+    let staleDocs: PublishingJobRecord[] = [];
+
+    try {
+      const [dueSnap, staleSnap] = await Promise.all([
+        db
+          .collection('publishing_jobs')
+          .where('overallStatus', '==', 'scheduled')
+          .where('scheduledAt', '<=', nowIso)
+          .orderBy('scheduledAt', 'asc')
+          .limit(limitCount)
+          .get(),
+        db
+          .collection('publishing_jobs')
+          .where('overallStatus', '==', 'publishing')
+          .where('scheduledAt', '<=', nowIso)
+          .orderBy('scheduledAt', 'asc')
+          .limit(limitCount)
+          .get(),
+      ]);
+      dueDocs = dueSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+      staleDocs = staleSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+    } catch (error) {
+      if (!isFirestoreMissingIndexError(error)) {
+        throw error;
+      }
+      logger.warn(
+        'Firestore composite index missing or building for publishing_jobs (overallStatus ASC, scheduledAt ASC); using single-field fallback query',
+        {
+          collection: 'publishing_jobs',
+          requiredIndex: 'overallStatus ASC, scheduledAt ASC',
+        }
+      );
+      const [dueFallbackSnap, staleFallbackSnap] = await Promise.all([
+        db
+          .collection('publishing_jobs')
+          .where('overallStatus', '==', 'scheduled')
+          .get(),
+        db
+          .collection('publishing_jobs')
+          .where('overallStatus', '==', 'publishing')
+          .get(),
+      ]);
+      dueDocs = dueFallbackSnap.docs
+        .map((doc) => doc.data() as PublishingJobRecord)
+        .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+      staleDocs = staleFallbackSnap.docs
+        .map((doc) => doc.data() as PublishingJobRecord)
+        .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+    }
 
     const byId = new Map<string, PublishingJobRecord>();
-    for (const doc of dueSnap.docs) {
-      const job = doc.data() as PublishingJobRecord;
+    for (const job of dueDocs) {
       if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) {
         continue;
       }
       byId.set(job.jobId, job);
     }
-    for (const doc of staleSnap.docs) {
-      const job = doc.data() as PublishingJobRecord;
+    for (const job of staleDocs) {
       if (job.lockedAt && job.lockedAt > staleCutoffIso) {
         continue;
       }

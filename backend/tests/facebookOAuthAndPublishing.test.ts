@@ -10,12 +10,15 @@ import {createPlatformsRouter} from '../src/routes/v1/platforms.js';
 import {createPublishRouter} from '../src/routes/v1/publish.js';
 import {decryptToken} from '../src/security/tokenEncryption.js';
 import {
+  FACEBOOK_DISCOVERY_SCOPES,
   FACEBOOK_OAUTH_CALLBACK_PATH,
   FACEBOOK_OAUTH_SCOPES,
+  FACEBOOK_PUBLISHING_SCOPES,
   handleFacebookOAuthCallback,
   InMemoryFacebookConnectionStore,
   startFacebookOAuthFlow,
 } from '../src/services/platforms/facebookOAuthService.js';
+import {checkFacebookLiveEligibility} from '../src/services/live/facebookLiveService.js';
 import {InMemoryOAuthStateStore} from '../src/services/platforms/instagramOAuthService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
 import type {ContentLibraryRecord, PublishingJobRecord} from '../src/types/publishing.js';
@@ -91,6 +94,7 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
   let oauthScenario:
     | 'success_two_pages'
     | 'declined_permission'
+    | 'declined_live_only'
     | 'no_pages'
     | 'token_error' = 'success_two_pages';
 
@@ -163,7 +167,21 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         return new Response(
           JSON.stringify({
             data: [
+              {permission: 'pages_show_list', status: 'declined'},
+              {permission: 'pages_manage_posts', status: 'granted'},
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (oauthScenario === 'declined_live_only') {
+        return new Response(
+          JSON.stringify({
+            data: [
               {permission: 'pages_show_list', status: 'granted'},
+              {permission: 'pages_read_engagement', status: 'granted'},
+              {permission: 'pages_manage_posts', status: 'granted'},
               {permission: 'publish_video', status: 'declined'},
             ],
           }),
@@ -1104,5 +1122,126 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     assert.equal(clearedRec?.encryptedAccessToken, null);
     assert.equal(clearedRec?.encryptedUserAccessToken, null);
     assert.deepEqual(clearedRec?.pages, []);
+
+    // Reconnect restores encrypted Page + User tokens cleanly
+    oauthScenario = 'success_two_pages';
+    const reconnectStart = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/oauth/start`, {
+      method: 'POST',
+      headers: {Authorization: 'Bearer valid-fb-user-1', 'Content-Type': 'application/json'},
+      body: JSON.stringify({origin: 'https://jeenex-live.onrender.com'}),
+    });
+    const reconnectJson = (await reconnectStart.json()) as {data: {authorizeUrl: string}};
+    const reconnectState = new URL(reconnectJson.data.authorizeUrl).searchParams.get('state')!;
+    const reconnectCb = await fetch(
+      `${baseUrl}/api/v1/test-platforms/facebook/oauth/callback?code=fb_reconnect&state=${encodeURIComponent(reconnectState)}`,
+      {redirect: 'manual'}
+    );
+    assert.equal(reconnectCb.status, 302);
+    const reconnectedRec = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-1');
+    assert.equal(reconnectedRec?.connectionStatus, 'connected');
+    assert.ok(reconnectedRec?.encryptedAccessToken);
+    assert.ok(reconnectedRec?.encryptedUserAccessToken);
+    assert.equal(reconnectedRec?.pages.length, 2);
+  });
+
+  it('6. Handles Invalid Scopes error, scopeMode fallbacks, FACEBOOK_OAUTH_SCOPES override, and partial publish_video decline', async () => {
+    // 1. Meta "Invalid Scopes" callback error maps to FACEBOOK_INVALID_SCOPES
+    const invalidScopeFlow = await startFacebookOAuthFlow(
+      {userId: 'fb-user-2'},
+      {stateStore}
+    );
+    const invalidScopeRes = await handleFacebookOAuthCallback(
+      {
+        error: 'invalid_scope',
+        errorDescription: 'Invalid Scopes: publish_video, pages_manage_posts.',
+        state: invalidScopeFlow.state,
+      },
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(invalidScopeRes.ok, false);
+    if (!invalidScopeRes.ok) {
+      assert.equal(invalidScopeRes.errorCode, 'FACEBOOK_INVALID_SCOPES');
+      assert.match(invalidScopeRes.userMessage, /Invalid Scopes/i);
+    }
+
+    // 2. scopeMode: 'publishing' and 'discovery' request exact Meta scopes & bypass config_id
+    process.env.FACEBOOK_LOGIN_CONFIG_ID = 'meta_cfg_12345';
+    resetEnvCacheForTests();
+    try {
+      const statusRes = await fetch(`${baseUrl}/api/v1/status`);
+      const statusJson = (await statusRes.json()) as {
+        data: {
+          capabilities: {
+            facebookLoginConfigIdEnabled: boolean;
+            effectiveFacebookScopes: string[];
+          };
+        };
+      };
+      assert.equal(statusJson.data.capabilities.facebookLoginConfigIdEnabled, true);
+      assert.deepEqual(
+        statusJson.data.capabilities.effectiveFacebookScopes,
+        [...FACEBOOK_OAUTH_SCOPES]
+      );
+
+      const pubStart = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/oauth/start`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-2',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({scopeMode: 'publishing'}),
+      });
+      assert.equal(pubStart.status, 200);
+      const pubJson = (await pubStart.json()) as {
+        data: {authorizeUrl: string; scopes: string[]; usingConfigId: boolean};
+      };
+      assert.deepEqual(pubJson.data.scopes, [...FACEBOOK_PUBLISHING_SCOPES]);
+      assert.equal(pubJson.data.usingConfigId, false);
+
+      const discStart = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/oauth/start`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer valid-fb-user-2',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({scopeMode: 'discovery'}),
+      });
+      assert.equal(discStart.status, 200);
+      const discJson = (await discStart.json()) as {
+        data: {scopes: string[]; usingConfigId: boolean};
+      };
+      assert.deepEqual(discJson.data.scopes, [...FACEBOOK_DISCOVERY_SCOPES]);
+      assert.equal(discJson.data.usingConfigId, false);
+    } finally {
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+    }
+
+    // 3. Declining ONLY publish_video still connects Pages for VOD/Reels, while Live eligibility honestly flags missing publish_video
+    oauthScenario = 'declined_live_only';
+    const partialFlow = await startFacebookOAuthFlow({userId: 'fb-user-2'}, {stateStore});
+    const partialRes = await handleFacebookOAuthCallback(
+      {code: 'fb_partial_ok', state: partialFlow.state},
+      {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+    );
+    assert.equal(partialRes.ok, true);
+
+    const partialSummary = await facebookConnectionStore.getFacebookConnectionSummary('fb-user-2');
+    assert.equal(partialSummary.connectionStatus, 'connected');
+    assert.deepEqual(partialSummary.grantedScopes, [
+      'pages_show_list',
+      'pages_read_engagement',
+      'pages_manage_posts',
+    ]);
+    assert.match(partialSummary.note, /publish_video/i);
+
+    const liveElig = await checkFacebookLiveEligibility('fb-user-2', {
+      connectionStore: facebookConnectionStore,
+      fetchFn: mockFetch,
+    });
+    assert.equal(liveElig.eligible, false);
+    assert.equal(liveElig.errorCode, 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR');
+
+    oauthScenario = 'success_two_pages';
   });
 });

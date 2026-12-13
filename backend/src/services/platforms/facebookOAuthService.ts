@@ -15,12 +15,38 @@ import {
   type OAuthStateStore,
 } from './instagramOAuthService.js';
 
+export const FACEBOOK_DISCOVERY_SCOPES = ['pages_show_list'] as const;
+
+export const FACEBOOK_PUBLISHING_SCOPES = [
+  'pages_show_list',
+  'pages_read_engagement',
+  'pages_manage_posts',
+] as const;
+
 export const FACEBOOK_OAUTH_SCOPES = [
   'pages_show_list',
   'pages_read_engagement',
   'pages_manage_posts',
   'publish_video',
 ] as const;
+
+export type FacebookOAuthScopeMode = 'full' | 'publishing' | 'discovery';
+
+export function resolveRequestedFacebookScopes(
+  scopeMode?: FacebookOAuthScopeMode
+): string[] {
+  if (scopeMode === 'discovery') {
+    return [...FACEBOOK_DISCOVERY_SCOPES];
+  }
+  if (scopeMode === 'publishing') {
+    return [...FACEBOOK_PUBLISHING_SCOPES];
+  }
+  const envScopes = getEnv().FACEBOOK_OAUTH_SCOPES;
+  if (envScopes && envScopes.length > 0) {
+    return [...envScopes];
+  }
+  return [...FACEBOOK_OAUTH_SCOPES];
+}
 
 export const FACEBOOK_OAUTH_CALLBACK_PATH =
   '/api/v1/platforms/facebook/oauth/callback';
@@ -241,6 +267,7 @@ export interface FacebookConnectionSummaryInput {
   connectionStatus?: string;
   encryptedAccessToken?: string | null;
   tokenExpiry?: string | null;
+  grantedScopes?: string[];
 }
 
 export function buildFacebookConnectionSummary(
@@ -263,6 +290,39 @@ export function buildFacebookConnectionSummary(
     isConnected && typeof data?.accountName === 'string'
       ? data.accountName
       : null;
+  const grantedScopes =
+    isConnected && Array.isArray(data?.grantedScopes)
+      ? data.grantedScopes.filter(
+          (s): s is string => typeof s === 'string' && s.trim().length > 0
+        )
+      : [];
+  const missingPublishPosts =
+    isConnected &&
+    grantedScopes.length > 0 &&
+    !grantedScopes.includes('pages_manage_posts');
+  const missingLiveScope =
+    isConnected &&
+    grantedScopes.length > 0 &&
+    !grantedScopes.includes('publish_video');
+
+  let note: string;
+  if (isConnected) {
+    if (missingPublishPosts) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}) for discovery only — grant pages_manage_posts or enable FACEBOOK_LOGIN_CONFIG_ID to publish videos.`;
+    } else if (missingLiveScope) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}) for Video & Reels. Facebook Live requires publish_video.`;
+    } else {
+      note = `Facebook Page connected (${accountName ?? 'Page'}).`;
+    }
+  } else if (isExpired) {
+    note =
+      'Facebook Page OAuth session expired or was revoked. Reconnect your Facebook Page.';
+  } else if (configured) {
+    note = 'Meta Graph API is configured; authorize a Facebook Page via Meta OAuth.';
+  } else {
+    note =
+      'Configure META_APP_ID and META_APP_SECRET on the backend to enable Facebook Page connection and publishing.';
+  }
 
   return {
     platform: 'facebook',
@@ -282,14 +342,9 @@ export function buildFacebookConnectionSummary(
           ? 'disconnected'
           : 'integration_pending',
     apiConfigured: configured,
-    requiredScopes: [...FACEBOOK_OAUTH_SCOPES],
-    note: isConnected
-      ? `Facebook Page connected (${accountName ?? 'Page'}).`
-      : isExpired
-        ? 'Facebook Page OAuth session expired or was revoked. Reconnect your Facebook Page.'
-        : configured
-          ? 'Meta Graph API is configured; authorize a Facebook Page via Meta OAuth.'
-          : 'Configure META_APP_ID and META_APP_SECRET on the backend to enable Facebook Page connection and publishing.',
+    requiredScopes: resolveRequestedFacebookScopes(),
+    ...(grantedScopes.length > 0 ? {grantedScopes} : {}),
+    note,
   };
 }
 
@@ -613,6 +668,7 @@ export interface StartFacebookOAuthInput {
   userId: string;
   requestedFrontendOrigin?: string | null;
   fallbackRequestOrigin?: string;
+  scopeMode?: FacebookOAuthScopeMode;
 }
 
 export interface StartFacebookOAuthOptions {
@@ -626,6 +682,7 @@ export interface StartFacebookOAuthResult {
   expiresAt: string;
   scopes: string[];
   state: string;
+  usingConfigId: boolean;
 }
 
 export async function startFacebookOAuthFlow(
@@ -677,16 +734,18 @@ export async function startFacebookOAuthFlow(
     createdAt: new Date(nowMs).toISOString(),
   });
 
+  const requestedScopes = resolveRequestedFacebookScopes(input.scopeMode);
   const authorizeUrl = new URL(META_DIALOG_OAUTH_URL);
   authorizeUrl.searchParams.set('client_id', creds.appId);
   authorizeUrl.searchParams.set('redirect_uri', redirectUri);
   authorizeUrl.searchParams.set('response_type', 'code');
   authorizeUrl.searchParams.set('state', state);
 
-  if (creds.configId) {
+  const useConfigId = Boolean(creds.configId && !input.scopeMode);
+  if (useConfigId && creds.configId) {
     authorizeUrl.searchParams.set('config_id', creds.configId);
   } else {
-    authorizeUrl.searchParams.set('scope', FACEBOOK_OAUTH_SCOPES.join(','));
+    authorizeUrl.searchParams.set('scope', requestedScopes.join(','));
     authorizeUrl.searchParams.set('auth_type', 'rerequest');
   }
 
@@ -694,8 +753,9 @@ export async function startFacebookOAuthFlow(
     authorizeUrl: authorizeUrl.toString(),
     redirectUri,
     expiresAt: expiresAtIso,
-    scopes: [...FACEBOOK_OAUTH_SCOPES],
+    scopes: requestedScopes,
     state,
+    usingConfigId: useConfigId,
   };
 }
 
@@ -862,10 +922,21 @@ export async function handleFacebookOAuthCallback(
       }
     }
     const rawErrCode = input.error.trim().toLowerCase();
-    const errorCode =
-      rawErrCode === 'access_denied'
+    const combinedDesc = `${input.errorDescription ?? ''} ${input.errorReason ?? ''} ${input.error}`.toLowerCase();
+    const isInvalidScope =
+      combinedDesc.includes('invalid scope') || combinedDesc.includes('invalid_scope');
+    const errorCode = isInvalidScope
+      ? 'FACEBOOK_INVALID_SCOPES'
+      : rawErrCode === 'access_denied'
         ? 'OAUTH_ACCESS_DENIED'
         : 'OAUTH_AUTHORIZATION_ERROR';
+    const userMessage = isInvalidScope
+      ? `Meta rejected requested Facebook scopes (${sanitizeMetaErrorReason(
+          input.errorDescription ?? input.errorReason ?? input.error
+        )}). Try connecting with Video & Reels or Page Discovery scopes, or set FACEBOOK_LOGIN_CONFIG_ID and enable Manage Everything on Your Page / Live Video API in Meta App Dashboard.`
+      : sanitizeMetaErrorReason(
+          input.errorDescription ?? input.errorReason ?? input.error
+        );
     logger.warn('Facebook OAuth callback returned provider error', {
       errorCode,
       reason: input.errorReason?.trim() || rawErrCode,
@@ -874,9 +945,7 @@ export async function handleFacebookOAuthCallback(
       ok: false,
       httpStatus: 400,
       errorCode,
-      userMessage: sanitizeMetaErrorReason(
-        input.errorDescription ?? input.errorReason ?? input.error
-      ),
+      userMessage,
       frontendOrigin: returnOrigin,
     };
   }
@@ -1011,15 +1080,21 @@ export async function handleFacebookOAuthCallback(
     );
 
     const perms = await fetchFacebookPermissions(fetchFn, userAccessToken, timeoutMs);
-    const declinedCritical = perms.declined.filter((p) =>
-      FACEBOOK_OAUTH_SCOPES.includes(p as (typeof FACEBOOK_OAUTH_SCOPES)[number])
-    );
-    if (declinedCritical.length > 0) {
+    const declinedPageDiscovery = perms.declined.includes('pages_show_list');
+    const declinedAllPublishing =
+      !perms.granted.includes('pages_show_list') &&
+      perms.declined.some((p) =>
+        ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].includes(p)
+      );
+    if (declinedPageDiscovery || declinedAllPublishing) {
+      const declinedList = perms.declined.filter((p) =>
+        ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'].includes(p)
+      );
       return {
         ok: false,
         httpStatus: 400,
         errorCode: 'FACEBOOK_PERMISSIONS_DECLINED',
-        userMessage: `Required Facebook Page permissions were declined (${declinedCritical.join(', ')}). Approve Page access and try connecting again.`,
+        userMessage: `Required Facebook Page permissions were declined (${declinedList.join(', ')}). Approve Page access and try connecting again.`,
         frontendOrigin: returnOrigin,
       };
     }
@@ -1111,29 +1186,45 @@ export async function handleFacebookOAuthCallback(
     });
 
     const grantedScopes =
-      perms.granted.length > 0 ? perms.granted : [...FACEBOOK_OAUTH_SCOPES];
+      perms.granted.length > 0 ? perms.granted : resolveRequestedFacebookScopes();
 
-    await connectionStore.upsertFacebookConnection({
-      userId: stateRecord.userId,
-      platform: 'facebook',
-      accountId: activePage.pageId,
-      accountName: activePage.pageName,
-      accountDisplayName: activePage.pageName,
-      pageUrl: activePage.link,
-      profilePictureUrl: activePage.pictureUrl,
-      connectionStatus: 'connected',
-      encryptedAccessToken: encryptedActivePageToken,
-      encryptedUserAccessToken,
-      pages: discoveredPages,
-      tokenType: 'bearer',
-      tokenExpiry: null,
-      grantedScopes,
-      oauthProvider: 'facebook_page_oauth',
-      connectedAt: nowIso,
-      disconnectedAt: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    try {
+      await connectionStore.upsertFacebookConnection({
+        userId: stateRecord.userId,
+        platform: 'facebook',
+        accountId: activePage.pageId,
+        accountName: activePage.pageName,
+        accountDisplayName: activePage.pageName,
+        pageUrl: activePage.link,
+        profilePictureUrl: activePage.pictureUrl,
+        connectionStatus: 'connected',
+        encryptedAccessToken: encryptedActivePageToken,
+        encryptedUserAccessToken,
+        pages: discoveredPages,
+        tokenType: 'bearer',
+        tokenExpiry: null,
+        grantedScopes,
+        oauthProvider: 'facebook_page_oauth',
+        connectedAt: nowIso,
+        disconnectedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+    } catch (persistError) {
+      logger.error('Facebook OAuth failed persisting connection record', {
+        userId: stateRecord.userId,
+        message:
+          persistError instanceof Error ? persistError.message : 'Unknown DB error',
+      });
+      return {
+        ok: false,
+        httpStatus: 503,
+        errorCode: 'OAUTH_PERSISTENCE_FAILED',
+        userMessage:
+          'Facebook authorization succeeded, but the backend could not save your Page connection to Firestore. Verify Firebase Admin credentials and Firestore permissions.',
+        frontendOrigin: returnOrigin,
+      };
+    }
 
     logger.info('Facebook Page OAuth connected', {
       userId: stateRecord.userId,

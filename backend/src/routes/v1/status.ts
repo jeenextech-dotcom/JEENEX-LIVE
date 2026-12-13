@@ -3,7 +3,10 @@ import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
 import {detectFfmpegRelayCapabilities} from '../../services/live/ffmpegRelayService.js';
-import {isFacebookOAuthConfigured} from '../../services/platforms/facebookOAuthService.js';
+import {
+  isFacebookOAuthConfigured,
+  resolveRequestedFacebookScopes,
+} from '../../services/platforms/facebookOAuthService.js';
 import {isInstagramOAuthConfigured} from '../../services/platforms/instagramOAuthService.js';
 import {isYouTubeOAuthConfigured} from '../../services/platforms/youtubeOAuthService.js';
 import {sendSuccess} from '../../utils/response.js';
@@ -30,6 +33,8 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
       oauthEnabled: isInstagramOAuthConfigured(),
       youtubeOAuthEnabled: isYouTubeOAuthConfigured(),
       facebookOAuthEnabled: isFacebookOAuthConfigured(),
+      facebookLoginConfigIdEnabled: Boolean(env.FACEBOOK_LOGIN_CONFIG_ID),
+      effectiveFacebookScopes: resolveRequestedFacebookScopes(),
       deviceBrowserStorageSupported: true,
       instagramRequiresHttpsUrl: true,
       liveRelayConfigured: relayCaps.available,

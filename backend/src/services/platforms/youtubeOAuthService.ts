@@ -968,35 +968,52 @@ export async function handleYouTubeOAuthCallback(
         })
       : null;
 
-    await connectionStore.upsertYouTubeConnection({
-      userId: stateRecord.userId,
-      platform: 'youtube',
-      accountId: channelId,
-      accountName: formattedHandle,
-      accountDisplayName: channelTitle,
-      channelUrl,
-      profilePictureUrl: thumbnailUrl,
-      subscriberCount,
-      connectionStatus: 'connected',
-      encryptedAccessToken,
-      encryptedRefreshToken,
-      tokenType: 'bearer',
-      tokenExpiry: tokenExpiryIso,
-      grantedScopes:
-        grantedScopes.length > 0 ? grantedScopes : [...YOUTUBE_OAUTH_SCOPES],
-      oauthProvider: 'google_youtube_oauth',
-      connectedAt: nowIso,
-      disconnectedAt: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-    });
+    let hasRefreshToken = Boolean(encryptedRefreshToken);
+    try {
+      await connectionStore.upsertYouTubeConnection({
+        userId: stateRecord.userId,
+        platform: 'youtube',
+        accountId: channelId,
+        accountName: formattedHandle,
+        accountDisplayName: channelTitle,
+        channelUrl,
+        profilePictureUrl: thumbnailUrl,
+        subscriberCount,
+        connectionStatus: 'connected',
+        encryptedAccessToken,
+        encryptedRefreshToken,
+        tokenType: 'bearer',
+        tokenExpiry: tokenExpiryIso,
+        grantedScopes:
+          grantedScopes.length > 0 ? grantedScopes : [...YOUTUBE_OAUTH_SCOPES],
+        oauthProvider: 'google_youtube_oauth',
+        connectedAt: nowIso,
+        disconnectedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
 
-    const storedRecord = await connectionStore.getYouTubeConnectionRecord(
-      stateRecord.userId
-    );
-    const hasRefreshToken = Boolean(
-      storedRecord?.encryptedRefreshToken ?? encryptedRefreshToken
-    );
+      const storedRecord = await connectionStore.getYouTubeConnectionRecord(
+        stateRecord.userId
+      );
+      hasRefreshToken = Boolean(
+        storedRecord?.encryptedRefreshToken ?? encryptedRefreshToken
+      );
+    } catch (persistError) {
+      logger.error('YouTube OAuth failed persisting connection record', {
+        userId: stateRecord.userId,
+        message:
+          persistError instanceof Error ? persistError.message : 'Unknown DB error',
+      });
+      return {
+        ok: false,
+        httpStatus: 503,
+        errorCode: 'OAUTH_PERSISTENCE_FAILED',
+        userMessage:
+          'Google authorization succeeded, but the backend could not save your YouTube channel to Firestore. Verify Firebase Admin credentials and Firestore permissions.',
+        frontendOrigin: returnOrigin,
+      };
+    }
 
     logger.info('YouTube OAuth channel connected', {
       userId: stateRecord.userId,

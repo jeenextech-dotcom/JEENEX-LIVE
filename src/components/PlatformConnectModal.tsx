@@ -8,7 +8,10 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import type {FacebookPublicPageItem} from '../services/publishingApiService';
+import type {
+  FacebookOAuthScopeMode,
+  FacebookPublicPageItem,
+} from '../services/publishingApiService';
 import {PlatformAccount, PlatformId} from '../types/app';
 import {PlatformIcon} from './BrandLogo';
 
@@ -18,16 +21,16 @@ interface PlatformConnectModalProps {
   onConfirmConnect: (platformId: PlatformId, accountHandle: string) => void;
   onStartInstagramOAuth?: () => Promise<string | null>;
   onStartYouTubeOAuth?: () => Promise<string | null>;
-  onStartFacebookOAuth?: () => Promise<string | null>;
+  onStartFacebookOAuth?: (scopeMode?: FacebookOAuthScopeMode) => Promise<string | null>;
   facebookPages?: FacebookPublicPageItem[];
   isLoadingFacebookPages?: boolean;
   onSelectFacebookPage?: (pageId: string) => Promise<void>;
 }
 
-const DEFAULT_HANDLES: Record<PlatformId, string> = {
-  youtube: '@JeenexStudio',
-  facebook: 'JEENEX Official Page',
-  instagram: '@jeenex.live',
+const DEFAULT_HANDLE_PLACEHOLDERS: Record<PlatformId, string> = {
+  youtube: '@yourchannel',
+  facebook: 'Your Facebook Page',
+  instagram: '@youraccount',
 };
 
 export function PlatformConnectModal({
@@ -41,9 +44,7 @@ export function PlatformConnectModal({
   isLoadingFacebookPages = false,
   onSelectFacebookPage,
 }: PlatformConnectModalProps) {
-  const [handleInput, setHandleInput] = useState(
-    platform ? DEFAULT_HANDLES[platform.id] : ''
-  );
+  const [handleInput, setHandleInput] = useState('');
   const [isStartingOAuth, setIsStartingOAuth] = useState(false);
   const [selectingPageId, setSelectingPageId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
@@ -54,14 +55,25 @@ export function PlatformConnectModal({
   const isYouTubeOAuth = platform.id === 'youtube';
   const isFacebookOAuth = platform.id === 'facebook';
 
+  const platformStatusNote =
+    platform.note &&
+    !platform.note.startsWith('Connect via official') &&
+    (platform.status !== 'connected' ||
+      platform.note.toLowerCase().includes('missing') ||
+      platform.note.toLowerCase().includes('without'))
+      ? platform.note
+      : null;
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    const cleaned = handleInput.trim() || DEFAULT_HANDLES[platform.id];
+    const cleaned = handleInput.trim();
+    if (!cleaned) return;
     onConfirmConnect(platform.id, cleaned);
   };
 
   const handleStartOAuth = async (
-    target: 'instagram' | 'youtube' | 'facebook'
+    target: 'instagram' | 'youtube' | 'facebook',
+    facebookScopeMode?: FacebookOAuthScopeMode
   ) => {
     const starter =
       target === 'youtube'
@@ -82,7 +94,14 @@ export function PlatformConnectModal({
     setOauthError(null);
     setIsStartingOAuth(true);
     try {
-      const errorMessage = await starter();
+      const errorMessage =
+        target === 'facebook'
+          ? await (
+              starter as (
+                scopeMode?: FacebookOAuthScopeMode
+              ) => Promise<string | null>
+            )(facebookScopeMode)
+          : await (starter as () => Promise<string | null>)();
       if (errorMessage) {
         setOauthError(errorMessage);
         setIsStartingOAuth(false);
@@ -141,7 +160,7 @@ export function PlatformConnectModal({
                     ? 'Official Meta OAuth · Facebook Pages & Reels API'
                     : isInstagramOAuth
                       ? 'Official Meta Instagram API with Unified Login'
-                      : 'Simulated prototype connection flow'}
+                      : 'Official OAuth connection flow'}
               </p>
             </div>
           </div>
@@ -209,6 +228,16 @@ export function PlatformConnectModal({
                 </span>
               </div>
             </div>
+
+            {platformStatusNote && !oauthError && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>{platformStatusNote}</span>
+              </div>
+            )}
 
             {oauthError && (
               <div
@@ -362,6 +391,16 @@ export function PlatformConnectModal({
               </div>
             </div>
 
+            {platformStatusNote && !oauthError && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>{platformStatusNote}</span>
+              </div>
+            )}
+
             {oauthError && (
               <div
                 role="alert"
@@ -404,6 +443,30 @@ export function PlatformConnectModal({
                   </>
                 )}
               </button>
+            </div>
+
+            <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <p className="text-[11px] font-semibold text-slate-700">
+                Scope Fallback Options (if Meta reports Invalid Scopes):
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={isStartingOAuth}
+                  onClick={() => handleStartOAuth('facebook', 'publishing')}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-[#0A1E4D] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                >
+                  Video &amp; Reels Only (No Live Scope)
+                </button>
+                <button
+                  type="button"
+                  disabled={isStartingOAuth}
+                  onClick={() => handleStartOAuth('facebook', 'discovery')}
+                  className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-[#0A1E4D] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                >
+                  Page Discovery Only (pages_show_list)
+                </button>
+              </div>
             </div>
           </div>
         ) : isInstagramOAuth ? (
@@ -450,6 +513,16 @@ export function PlatformConnectModal({
                 </span>
               </div>
             </div>
+
+            {platformStatusNote && !oauthError && (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900"
+              >
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                <span>{platformStatusNote}</span>
+              </div>
+            )}
 
             {oauthError && (
               <div
@@ -514,7 +587,7 @@ export function PlatformConnectModal({
                 type="text"
                 value={handleInput}
                 onChange={(e) => setHandleInput(e.target.value)}
-                placeholder={DEFAULT_HANDLES[platform.id]}
+                placeholder={DEFAULT_HANDLE_PLACEHOLDERS[platform.id]}
                 maxLength={48}
                 className="mt-1.5 h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
               />

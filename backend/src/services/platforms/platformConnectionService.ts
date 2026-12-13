@@ -1,10 +1,21 @@
-import {getFirebaseAdminDb} from '../../config/firebaseAdmin.js';
+import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import type {PlatformConnectionSummary, PlatformId} from '../../types/publishing.js';
-import {buildFacebookConnectionSummary} from './facebookOAuthService.js';
-import {isInstagramOAuthConfigured} from './instagramOAuthService.js';
+import {AppError} from '../../utils/errors.js';
+import {logger} from '../../utils/logger.js';
+import {
+  buildFacebookConnectionSummary,
+  getDefaultFacebookConnectionStore,
+} from './facebookOAuthService.js';
+import {
+  getDefaultInstagramConnectionStore,
+  isInstagramOAuthConfigured,
+} from './instagramOAuthService.js';
 import {INSTAGRAM_REQUIRED_SCOPES} from './instagramPublishingService.js';
 import {isYouTubeApiConfigured, YOUTUBE_REQUIRED_SCOPES} from './youtubePublishingService.js';
-import {buildYouTubeConnectionSummary} from './youtubeOAuthService.js';
+import {
+  buildYouTubeConnectionSummary,
+  getDefaultYouTubeConnectionStore,
+} from './youtubeOAuthService.js';
 
 interface RawConnectionDoc {
   platform?: PlatformId;
@@ -21,6 +32,26 @@ interface RawConnectionDoc {
 export async function listUserPlatformConnections(
   userId: string
 ): Promise<PlatformConnectionSummary[]> {
+  if (!getFirebaseAdminStatus().firestoreReady) {
+    const [ytSummary, fbSummary, igSummary] = await Promise.all([
+      getDefaultYouTubeConnectionStore().getYouTubeConnectionSummary(userId),
+      getDefaultFacebookConnectionStore().getFacebookConnectionSummary(userId),
+      getDefaultInstagramConnectionStore().getInstagramConnectionSummary(userId),
+    ]);
+    return [
+      {
+        ...ytSummary,
+        apiConfigured: isYouTubeApiConfigured(),
+        requiredScopes: YOUTUBE_REQUIRED_SCOPES,
+      },
+      fbSummary,
+      {
+        ...igSummary,
+        requiredScopes: INSTAGRAM_REQUIRED_SCOPES,
+      },
+    ];
+  }
+
   const docsByPlatform = new Map<PlatformId, RawConnectionDoc>();
 
   try {
@@ -44,18 +75,41 @@ export async function listUserPlatformConnections(
       docsByPlatform.set('facebook', {...fbData, platform: 'facebook'});
     }
 
-    const snap = await db
-      .collection('platform_connections')
-      .where('userId', '==', userId)
-      .get();
-    for (const doc of snap.docs) {
-      const data = doc.data() as RawConnectionDoc;
-      if (data.platform && !docsByPlatform.has(data.platform)) {
-        docsByPlatform.set(data.platform, data);
+    if (docsByPlatform.size < 3) {
+      try {
+        const snap = await db
+          .collection('platform_connections')
+          .where('userId', '==', userId)
+          .get();
+        for (const doc of snap.docs) {
+          const data = doc.data() as RawConnectionDoc;
+          if (data.platform && !docsByPlatform.has(data.platform)) {
+            docsByPlatform.set(data.platform, data);
+          }
+        }
+      } catch (legacyQueryError) {
+        logger.warn('Legacy platform_connections query failed; using deterministic records', {
+          userId,
+          message:
+            legacyQueryError instanceof Error
+              ? legacyQueryError.message
+              : 'Unknown Firestore error',
+        });
       }
     }
-  } catch {
-    // Firebase Admin may not be initialized in unit/local preview mode; fall back honestly to disconnected/integration_pending
+  } catch (error) {
+    logger.error('Failed to read platform_connections from Firestore', {
+      userId,
+      message: error instanceof Error ? error.message : 'Unknown Firestore error',
+    });
+    throw new AppError(
+      'Unable to read connected platform status from Firestore.',
+      {
+        statusCode: 503,
+        code: 'PLATFORM_CONNECTIONS_READ_FAILED',
+        expose: true,
+      }
+    );
   }
 
   const youtubeDoc = docsByPlatform.get('youtube');

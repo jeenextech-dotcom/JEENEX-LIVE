@@ -1,0 +1,213 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  parseOAuthReturnSearch,
+  reconcilePlatformAccountAfterSync,
+} from '../src/services/platformConnectionSync.ts';
+import type {PlatformAccount} from '../src/types/app.ts';
+
+const DISCONNECTED_YT: PlatformAccount = {
+  id: 'youtube',
+  name: 'YouTube',
+  status: 'disconnected',
+  accountHandle: 'Not Connected',
+  accountId: null,
+  profilePictureUrl: null,
+};
+
+test('parseOAuthReturnSearch extracts YouTube, Facebook, and Instagram OAuth return hints', () => {
+  assert.deepEqual(
+    parseOAuthReturnSearch('?youtube_oauth=connected&yt_handle=%40JeenexTech'),
+    {
+      platform: 'youtube',
+      status: 'connected',
+      handle: '@JeenexTech',
+      message: undefined,
+    }
+  );
+
+  assert.deepEqual(
+    parseOAuthReturnSearch('?youtube_oauth=error&oauth_error=Access+denied'),
+    {
+      platform: 'youtube',
+      status: 'error',
+      handle: undefined,
+      message: 'Access denied',
+    }
+  );
+
+  assert.deepEqual(
+    parseOAuthReturnSearch('?facebook_oauth=connected&fb_page=Jeenex+Live&fb_pages=2'),
+    {
+      platform: 'facebook',
+      status: 'connected',
+      handle: 'Jeenex Live',
+      pageCount: 2,
+      message: undefined,
+    }
+  );
+});
+
+test('reconcilePlatformAccountAfterSync preserves connected YouTube state across transient backend sync errors', () => {
+  const oauthReturn = parseOAuthReturnSearch(
+    '?youtube_oauth=connected&yt_handle=%40JeenexLive'
+  );
+
+  const reconciled = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: DISCONNECTED_YT,
+    backendConnections: null,
+    backendFetchError: 'HTTP 503 Service Unavailable',
+    recentOAuthReturn: oauthReturn,
+  });
+
+  assert.equal(reconciled.status, 'connected');
+  assert.equal(reconciled.accountHandle, '@JeenexLive');
+  assert.ok(reconciled.note?.includes('HTTP 503 Service Unavailable'));
+});
+
+test('reconcilePlatformAccountAfterSync updates to full backend channel details once backend sync succeeds', () => {
+  const oauthReturn = parseOAuthReturnSearch(
+    '?youtube_oauth=connected&yt_handle=%40JeenexLive'
+  );
+
+  const reconciled = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: {
+      ...DISCONNECTED_YT,
+      status: 'connected',
+      accountHandle: '@JeenexLive',
+    },
+    backendConnections: [
+      {
+        platform: 'youtube',
+        accountId: 'UCjeenexReal123',
+        accountName: '@JeenexLive',
+        profilePictureUrl: 'https://yt3.ggpht.com/avatar.jpg',
+        connectionStatus: 'connected',
+        apiConfigured: true,
+        requiredScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+        note: 'Connected to YouTube channel.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: oauthReturn,
+  });
+
+  assert.equal(reconciled.status, 'connected');
+  assert.equal(reconciled.accountId, 'UCjeenexReal123');
+  assert.equal(reconciled.accountHandle, '@JeenexLive');
+  assert.equal(reconciled.profilePictureUrl, 'https://yt3.ggpht.com/avatar.jpg');
+});
+
+test('reconcilePlatformAccountAfterSync sets disconnected when backend genuinely reports disconnected or OAuth returned error', () => {
+  const genuinelyDisconnected = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: {
+      ...DISCONNECTED_YT,
+      status: 'connected',
+      accountHandle: '@OldChannel',
+      accountId: 'UCold',
+    },
+    backendConnections: [
+      {
+        platform: 'youtube',
+        accountId: null,
+        accountName: null,
+        connectionStatus: 'disconnected',
+        apiConfigured: true,
+        requiredScopes: [],
+        note: 'YouTube account not connected.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: null,
+  });
+
+  assert.equal(genuinelyDisconnected.status, 'disconnected');
+  assert.equal(genuinelyDisconnected.accountId, null);
+  assert.equal(genuinelyDisconnected.accountHandle, 'Not Connected');
+
+  const errorReturn = parseOAuthReturnSearch(
+    '?youtube_oauth=error&oauth_error=Channel+not+found'
+  );
+  const failedOAuth = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: DISCONNECTED_YT,
+    backendConnections: null,
+    backendFetchError: null,
+    recentOAuthReturn: errorReturn,
+  });
+
+  assert.equal(failedOAuth.status, 'disconnected');
+  assert.equal(failedOAuth.note, 'Channel not found');
+});
+
+test('reconcilePlatformAccountAfterSync propagates grantedScopes and enriches post-OAuth backend disconnected mismatch', () => {
+  const oauthReturn = parseOAuthReturnSearch(
+    '?youtube_oauth=connected&yt_handle=%40JeenexLive'
+  );
+
+  const mismatched = reconcilePlatformAccountAfterSync({
+    platformId: 'youtube',
+    fallbackAccount: DISCONNECTED_YT,
+    backendConnections: [
+      {
+        platform: 'youtube',
+        accountId: null,
+        accountName: null,
+        connectionStatus: 'disconnected',
+        apiConfigured: true,
+        requiredScopes: ['https://www.googleapis.com/auth/youtube.upload'],
+        grantedScopes: [],
+        note: 'No YouTube channel connected.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: oauthReturn,
+  });
+
+  assert.equal(mismatched.status, 'disconnected');
+  assert.ok(mismatched.note?.includes('OAuth completed, but the backend could not verify'));
+
+  const fbConnected = reconcilePlatformAccountAfterSync({
+    platformId: 'facebook',
+    fallbackAccount: {
+      ...DISCONNECTED_YT,
+      id: 'facebook',
+      name: 'Facebook',
+    },
+    backendConnections: [
+      {
+        platform: 'facebook',
+        accountId: 'page_999',
+        accountName: 'JEENEX Official',
+        connectionStatus: 'connected',
+        apiConfigured: true,
+        requiredScopes: [
+          'pages_show_list',
+          'pages_read_engagement',
+          'pages_manage_posts',
+          'publish_video',
+        ],
+        grantedScopes: ['pages_show_list', 'pages_manage_posts'],
+        note: 'Connected without publish_video.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: null,
+  });
+
+  assert.equal(fbConnected.status, 'connected');
+  assert.deepEqual(fbConnected.scopes, ['pages_show_list', 'pages_manage_posts']);
+});
+
+test('DEFAULT_PLATFORMS defaults YouTube, Facebook, and Instagram to disconnected (no fake linked accounts)', async () => {
+  const {DEFAULT_PLATFORMS} = await import('../src/data/seedData.ts');
+  assert.equal(DEFAULT_PLATFORMS.youtube.status, 'disconnected');
+  assert.equal(DEFAULT_PLATFORMS.youtube.accountId, null);
+  assert.equal(DEFAULT_PLATFORMS.facebook.status, 'disconnected');
+  assert.equal(DEFAULT_PLATFORMS.facebook.accountId, null);
+  assert.equal(DEFAULT_PLATFORMS.instagram.status, 'disconnected');
+  assert.equal(DEFAULT_PLATFORMS.instagram.accountId, null);
+});

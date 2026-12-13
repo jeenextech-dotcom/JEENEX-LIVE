@@ -37,6 +37,14 @@
       "queryScope": "COLLECTION",
       "fields": [
         {"fieldPath": "userId", "order": "ASCENDING"},
+        {"fieldPath": "idempotencyKey", "order": "ASCENDING"}
+      ]
+    },
+    {
+      "collectionGroup": "publishing_jobs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        {"fieldPath": "userId", "order": "ASCENDING"},
         {"fieldPath": "overallStatus", "order": "ASCENDING"},
         {"fieldPath": "createdAt", "order": "DESCENDING"}
       ]

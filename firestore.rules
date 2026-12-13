@@ -198,6 +198,11 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // 2b. oauth_states: Strictly backend-managed (Admin SDK only) CSRF OAuth state tokens.
+    match /oauth_states/{stateHash} {
+      allow read, write: if false;
+    }
+
     // 3. live_sessions: Owner-scoped reads & validated lifecycle writes
     match /live_sessions/{sessionId} {
       allow get: if isValidId(sessionId) && isSignedIn() && existing().userId == request.auth.uid;

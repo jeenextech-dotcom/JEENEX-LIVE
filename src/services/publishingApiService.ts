@@ -1436,6 +1436,7 @@ export interface BackendPlatformConnectionSummary {
     | 'integration_pending';
   apiConfigured: boolean;
   requiredScopes: string[];
+  grantedScopes?: string[];
   note: string;
 }
 
@@ -1471,13 +1472,27 @@ async function parseBackendErrorMessage(
   return `${fallback} (HTTP ${response.status})`;
 }
 
-export async function fetchPlatformConnectionsFromBackend(): Promise<
-  BackendPlatformConnectionSummary[] | null
-> {
+export type FetchPlatformConnectionsResult =
+  | {ok: true; connections: BackendPlatformConnectionSummary[]}
+  | {ok: false; reason: string; statusCode?: number};
+
+export async function fetchPlatformConnectionsWithStatusFromBackend(
+  explicitIdToken?: string
+): Promise<FetchPlatformConnectionsResult> {
   const baseUrl = getBackendApiBaseUrl();
-  const idToken = await getCurrentFirebaseIdToken();
-  if (!baseUrl || !idToken) {
-    return null;
+  if (!baseUrl) {
+    return {
+      ok: false,
+      reason: 'Backend API URL (VITE_BACKEND_API_URL) is not configured.',
+    };
+  }
+
+  const idToken = explicitIdToken ?? (await getCurrentFirebaseIdToken());
+  if (!idToken) {
+    return {
+      ok: false,
+      reason: 'Firebase authentication session is not ready.',
+    };
   }
 
   try {
@@ -1487,18 +1502,42 @@ export async function fetchPlatformConnectionsFromBackend(): Promise<
       },
     });
     if (!response.ok) {
-      return null;
+      return {
+        ok: false,
+        statusCode: response.status,
+        reason: await parseBackendErrorMessage(
+          response,
+          'Unable to verify connected platforms'
+        ),
+      };
     }
     const json = (await response.json()) as {
       success: boolean;
       data?: {connections?: BackendPlatformConnectionSummary[]};
     };
-    return json.success && Array.isArray(json.data?.connections)
-      ? json.data.connections
-      : null;
-  } catch {
-    return null;
+    if (json.success && Array.isArray(json.data?.connections)) {
+      return {ok: true, connections: json.data.connections};
+    }
+    return {
+      ok: false,
+      reason: 'Backend returned an invalid platform connections payload.',
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      reason:
+        error instanceof Error
+          ? error.message
+          : 'Network error communicating with backend API.',
+    };
   }
+}
+
+export async function fetchPlatformConnectionsFromBackend(): Promise<
+  BackendPlatformConnectionSummary[] | null
+> {
+  const result = await fetchPlatformConnectionsWithStatusFromBackend();
+  return result.ok ? result.connections : null;
 }
 
 export async function startInstagramOAuthFromBackend(): Promise<{
@@ -1725,7 +1764,11 @@ export async function disconnectYouTubeFromBackend(): Promise<{
   };
 }
 
-export async function startFacebookOAuthFromBackend(): Promise<{
+export type FacebookOAuthScopeMode = 'full' | 'publishing' | 'discovery';
+
+export async function startFacebookOAuthFromBackend(
+  scopeMode?: FacebookOAuthScopeMode
+): Promise<{
   authorizeUrl: string;
   redirectUri: string;
   expiresAt: string;
@@ -1753,6 +1796,7 @@ export async function startFacebookOAuthFromBackend(): Promise<{
     },
     body: JSON.stringify({
       origin: window.location.origin,
+      ...(scopeMode ? {scopeMode} : {}),
     }),
   });
 

@@ -60,6 +60,7 @@ export interface PlatformAccount {
   accountId?: string | null;
   accountHandle: string;
   profilePictureUrl?: string | null;
+  scopes?: string[];
   note?: string;
 }
 

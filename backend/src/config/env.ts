@@ -243,6 +243,25 @@ const rawEnvSchema = z.object({
     .string()
     .optional()
     .transform((val) => val?.trim() || undefined),
+  FACEBOOK_OAUTH_SCOPES: z
+    .string()
+    .optional()
+    .transform((val) => {
+      const trimmed = val?.trim();
+      if (!trimmed) return undefined;
+      const items = trimmed
+        .split(/[\s,]+/)
+        .map((item) => item.trim())
+        .filter(Boolean);
+      return items.length > 0 ? Array.from(new Set(items)) : undefined;
+    })
+    .refine(
+      (items) => !items || items.every((item) => /^[a-z0-9_]+$/i.test(item)),
+      {
+        message:
+          'FACEBOOK_OAUTH_SCOPES must contain valid comma-separated Meta permission names.',
+      }
+    ),
   MEDIA_STORAGE_PROVIDER: z
     .enum(['none', 'external_url'])
     .default('external_url'),
@@ -287,6 +306,7 @@ export interface AppEnv {
   INSTAGRAM_OAUTH_REDIRECT_URI?: string;
   FACEBOOK_OAUTH_REDIRECT_URI?: string;
   FACEBOOK_LOGIN_CONFIG_ID?: string;
+  FACEBOOK_OAUTH_SCOPES?: string[];
   MEDIA_STORAGE_PROVIDER: 'none' | 'external_url';
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
@@ -333,6 +353,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     INSTAGRAM_OAUTH_REDIRECT_URI: parsed.INSTAGRAM_OAUTH_REDIRECT_URI,
     FACEBOOK_OAUTH_REDIRECT_URI: parsed.FACEBOOK_OAUTH_REDIRECT_URI,
     FACEBOOK_LOGIN_CONFIG_ID: parsed.FACEBOOK_LOGIN_CONFIG_ID,
+    FACEBOOK_OAUTH_SCOPES: parsed.FACEBOOK_OAUTH_SCOPES,
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
