@@ -184,6 +184,8 @@ export interface OAuthStateRecord {
   nonceHash: string | null;
   expiresAtMs: number;
   createdAt: string;
+  scopeMode?: string | null;
+  usingConfigId?: boolean | null;
 }
 
 export type ConsumeOAuthStateResult =

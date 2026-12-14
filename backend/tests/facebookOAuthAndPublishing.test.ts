@@ -99,6 +99,10 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     | 'discovery_minimal'
     | 'empty_permissions'
     | 'no_pages'
+    | 'profile_only_missing_pages_show_list'
+    | 'paginated_accounts'
+    | 'granular_target_ids_fallback'
+    | 'business_owned_pages_fallback'
     | 'token_error' = 'success_two_pages';
 
   let uploadErrorScenario:
@@ -201,6 +205,27 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         );
       }
 
+      if (oauthScenario === 'profile_only_missing_pages_show_list') {
+        return new Response(
+          JSON.stringify({
+            data: [{permission: 'public_profile', status: 'granted'}],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (oauthScenario === 'business_owned_pages_fallback') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {permission: 'pages_show_list', status: 'granted'},
+              {permission: 'business_management', status: 'granted'},
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
       if (oauthScenario === 'empty_permissions') {
         return new Response(JSON.stringify({error: {message: 'Unavailable'}}), {
           status: 500,
@@ -219,12 +244,111 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       );
     }
 
-    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/accounts')) {
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/debug_token')) {
+      if (oauthScenario === 'profile_only_missing_pages_show_list') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile'],
+              granular_scopes: [],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (oauthScenario === 'granular_target_ids_fallback') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile', 'pages_show_list'],
+              granular_scopes: [
+                {scope: 'pages_show_list', target_ids: ['304050607080']},
+              ],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
       if (oauthScenario === 'no_pages') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile', 'pages_show_list'],
+              granular_scopes: [{scope: 'pages_show_list', target_ids: []}],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            app_id: TEST_META_APP_ID,
+            type: 'USER',
+            is_valid: true,
+            scopes: ['public_profile', ...FACEBOOK_OAUTH_SCOPES],
+            granular_scopes: [],
+          },
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/accounts')) {
+      const parsedAccounts = new URL(urlStr);
+      if (
+        oauthScenario === 'no_pages' ||
+        oauthScenario === 'granular_target_ids_fallback' ||
+        oauthScenario === 'business_owned_pages_fallback'
+      ) {
         return new Response(JSON.stringify({data: []}), {
           status: 200,
           headers: {'Content-Type': 'application/json'},
         });
+      }
+
+      if (oauthScenario === 'paginated_accounts') {
+        assert.equal(parsedAccounts.searchParams.get('access_token'), null);
+        const afterCursor = parsedAccounts.searchParams.get('after');
+        if (!afterCursor) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: PAGE_ONE_ID,
+                  name: 'Paginated Page One',
+                  access_token: 'fb_paginated_token_1',
+                },
+              ],
+              paging: {
+                next: 'https://graph.facebook.com/v25.0/me/accounts?fields=id,name,access_token,picture%7Burl%7D,link,tasks&limit=100&after=cursor_page_2&access_token=should_be_stripped',
+              },
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+        assert.equal(afterCursor, 'cursor_page_2');
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: PAGE_TWO_ID,
+                name: 'Paginated Page Two',
+                access_token: 'fb_paginated_token_2',
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
       }
 
       if (
@@ -280,6 +404,53 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         }),
         {status: 200, headers: {'Content-Type': 'application/json'}}
       );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/304050607080')) {
+      return new Response(
+        JSON.stringify({
+          id: '304050607080',
+          name: 'JEENEX Granular Business Page',
+          access_token: 'fb_granular_page_secret_token',
+          tasks: ['MANAGE', 'CREATE_CONTENT'],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/businesses')) {
+      return new Response(
+        JSON.stringify({
+          data: [{id: 'biz_9001', name: 'JEENEX Media Portfolio'}],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/biz_9001/owned_pages')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: '405060708090',
+              name: 'JEENEX Portfolio Owned Page',
+              access_token: 'fb_portfolio_owned_secret_token',
+              tasks: ['MANAGE'],
+            },
+          ],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (
+      urlStr.startsWith('https://graph.facebook.com/v25.0/biz_9001/client_pages') ||
+      urlStr.startsWith('https://graph.facebook.com/v25.0/me/assigned_pages')
+    ) {
+      return new Response(JSON.stringify({data: []}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
     }
 
     // Meta Graph Video upload phases (start, transfer, finish)
@@ -1383,6 +1554,8 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       assert.deepEqual(cfgJson.data.scopes, []);
       const cfgUrl = new URL(cfgJson.data.authorizeUrl);
       assert.equal(cfgUrl.searchParams.get('config_id'), 'fb_pages_cfg_777');
+      assert.equal(cfgUrl.searchParams.get('override_default_response_type'), 'true');
+      assert.equal(cfgUrl.searchParams.get('auth_type'), 'rerequest');
       assert.equal(cfgUrl.searchParams.get('scope'), null);
     } finally {
       delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
@@ -1512,5 +1685,113 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     );
 
     oauthScenario = 'success_two_pages';
+  });
+
+  it('8. Diagnoses missing pages_show_list, follows /me/accounts pagination, recovers granular target_ids & Business Portfolio owned_pages, and never logs secrets', async () => {
+    const emittedLogs: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    console.log = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origLog(...args);
+    };
+    console.warn = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origWarn(...args);
+    };
+
+    try {
+      // 1. public_profile only -> explicit FACEBOOK_PAGES_PERMISSION_MISSING instead of false FACEBOOK_NO_PAGES_FOUND
+      process.env.FACEBOOK_LOGIN_CONFIG_ID = 'fb_pages_cfg_777';
+      resetEnvCacheForTests();
+      oauthScenario = 'profile_only_missing_pages_show_list';
+      const missingListFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'discovery'},
+        {stateStore}
+      );
+      const missingListCb = await handleFacebookOAuthCallback(
+        {code: 'fb_profile_only', state: missingListFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(missingListCb.ok, false);
+      if (!missingListCb.ok) {
+        assert.equal(missingListCb.errorCode, 'FACEBOOK_PAGES_PERMISSION_MISSING');
+        assert.match(missingListCb.userMessage, /pages_show_list/i);
+        assert.match(missingListCb.userMessage, /FACEBOOK_LOGIN_CONFIG_ID/i);
+      }
+
+      // 2. Paginated /me/accounts strips embedded query access_token and returns Pages from all cursors
+      oauthScenario = 'paginated_accounts';
+      const pagedFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const pagedCb = await handleFacebookOAuthCallback(
+        {code: 'fb_paged', state: pagedFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(pagedCb.ok, true);
+      if (pagedCb.ok) {
+        assert.equal(pagedCb.connection.pages.length, 2);
+        assert.equal(pagedCb.connection.pages[0]?.pageName, 'Paginated Page One');
+        assert.equal(pagedCb.connection.pages[1]?.pageName, 'Paginated Page Two');
+      }
+
+      // 3. debug_token granular_scopes target_ids fallback resolves real Page when /me/accounts is empty
+      oauthScenario = 'granular_target_ids_fallback';
+      const granularFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const granularCb = await handleFacebookOAuthCallback(
+        {code: 'fb_granular', state: granularFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(granularCb.ok, true);
+      if (granularCb.ok) {
+        assert.equal(granularCb.connection.accountId, '304050607080');
+        assert.equal(granularCb.connection.accountName, 'JEENEX Granular Business Page');
+      }
+
+      // 4. Business Portfolio owned_pages fallback resolves Page when business_management is granted and /me/accounts is empty
+      oauthScenario = 'business_owned_pages_fallback';
+      const bizFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const bizCb = await handleFacebookOAuthCallback(
+        {code: 'fb_biz', state: bizFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(bizCb.ok, true);
+      if (bizCb.ok) {
+        assert.equal(bizCb.connection.accountId, '405060708090');
+        assert.equal(bizCb.connection.accountName, 'JEENEX Portfolio Owned Page');
+      }
+
+      // 5. Verify zero token/secret exposure in structured diagnostic logs
+      const allLogText = emittedLogs.join('\n');
+      for (const secretValue of [
+        TEST_META_APP_SECRET,
+        'fb_short_lived_user_token',
+        'fb_long_lived_user_token_secret',
+        'fb_paginated_token_1',
+        'fb_paginated_token_2',
+        'fb_granular_page_secret_token',
+        'fb_portfolio_owned_secret_token',
+      ]) {
+        assert.ok(
+          !allLogText.includes(secretValue),
+          `Diagnostic logs leaked secret value: ${secretValue}`
+        );
+      }
+      assert.match(allLogText, /Facebook OAuth permissions and debug metadata inspected/);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+      oauthScenario = 'success_two_pages';
+    }
   });
 });

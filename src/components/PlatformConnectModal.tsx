@@ -478,16 +478,20 @@ export function PlatformConnectModal({
                 [
                   {
                     mode: 'config' as const,
-                    title: 'Business Login Config (FACEBOOK_LOGIN_CONFIG_ID)',
+                    title: businessConfigEnabled
+                      ? 'Business Login Config (FACEBOOK_LOGIN_CONFIG_ID) — Recommended'
+                      : 'Business Login Config (FACEBOOK_LOGIN_CONFIG_ID)',
                     desc: businessConfigEnabled
-                      ? 'Uses your dedicated Meta Facebook Login for Business Configuration ID'
+                      ? 'Uses your Meta Facebook Login for Business Configuration ID. Select your Facebook Page(s) when Meta prompts for asset access.'
                       : 'Unavailable until FACEBOOK_LOGIN_CONFIG_ID is created in Meta Dashboard',
                     disabled: !businessConfigEnabled || businessConfigConflict,
                   },
                   {
                     mode: 'discovery' as const,
                     title: 'Page Discovery Only (pages_show_list)',
-                    desc: 'Least-privilege fallback — discovers and selects your managed Pages without requesting unapproved publishing scopes',
+                    desc: businessConfigEnabled
+                      ? 'Bypasses FACEBOOK_LOGIN_CONFIG_ID and requests scope=pages_show_list directly — use only if your Meta App supports classic scope login.'
+                      : 'Least-privilege fallback — discovers and selects your managed Pages without requesting unapproved publishing scopes',
                     disabled: false,
                   },
                   {
