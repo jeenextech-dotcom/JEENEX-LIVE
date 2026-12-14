@@ -10,6 +10,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import type {
   AppScreen,
   HistorySessionItem,
@@ -256,16 +257,25 @@ export function HomeDashboardScreen({
           {PLATFORM_ORDER.map((id) => {
             const item = platforms[id];
             const isConnected = item.status === 'connected';
+            const fbPerm =
+              id === 'facebook' && isConnected
+                ? getFacebookPermissionSummary(item)
+                : null;
+            const fbPublishBlocked = Boolean(fbPerm && !fbPerm.canPublishVideos);
             const lowerNote = item.note?.toLowerCase() ?? '';
             const showCardNote =
               Boolean(item.note) &&
               !item.note?.startsWith('Connect via official') &&
               (!isConnected ||
+                fbPublishBlocked ||
                 lowerNote.includes('missing') ||
                 lowerNote.includes('without') ||
                 lowerNote.includes('requires') ||
                 lowerNote.includes('discovery only') ||
-                lowerNote.includes('did not confirm'));
+                lowerNote.includes('did not confirm') ||
+                lowerNote.includes('granular_scopes') ||
+                lowerNote.includes('create_content') ||
+                lowerNote.includes('invalid'));
             return (
               <div
                 key={item.id}
@@ -294,10 +304,19 @@ export function HomeDashboardScreen({
 
                   <div className="mt-4 flex items-center gap-2 text-xs font-semibold">
                     {isConnected ? (
-                      <>
-                        <CheckCircle2 className="h-4 w-4 text-[#0D47A1] shrink-0" aria-hidden="true" />
-                        <span className="text-[#0D47A1]">Profile Linked</span>
-                      </>
+                      fbPublishBlocked ? (
+                        <>
+                          <AlertTriangle className="h-4 w-4 text-amber-600 shrink-0" aria-hidden="true" />
+                          <span className="text-amber-800">
+                            Page Linked · Publishing Blocked
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle2 className="h-4 w-4 text-[#0D47A1] shrink-0" aria-hidden="true" />
+                          <span className="text-[#0D47A1]">Profile Linked</span>
+                        </>
+                      )
                     ) : (
                       <>
                         <XCircle className="h-4 w-4 text-[#E53935] shrink-0" aria-hidden="true" />

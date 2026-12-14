@@ -53,6 +53,31 @@ export interface UserProfile {
   rememberMe: boolean;
 }
 
+export interface FacebookGranularScopeEntry {
+  scope: string;
+  targetIds: string[];
+}
+
+export interface FacebookCapabilitiesSummary {
+  configuredMode: 'business_config' | 'custom_scopes' | 'scope_fallback';
+  businessConfigIdEnabled: boolean;
+  canDiscoverPages: boolean;
+  canReadEngagement: boolean;
+  canPublishVideos: boolean;
+  canPublishReels: boolean;
+  canStreamLive: boolean;
+  hasPagesManagePosts: boolean;
+  hasPublishVideo: boolean;
+  hasGranularPageAccess: boolean;
+  hasRequiredPageTask: boolean;
+  activePageTasks: string[];
+  pageTokenValid: boolean | null;
+  pageTokenScopes: string[];
+  granularScopes: FacebookGranularScopeEntry[];
+  missingPublishingScopes: string[];
+  permissionsCheckedAt: string | null;
+}
+
 export interface PlatformAccount {
   id: PlatformId;
   name: string;
@@ -61,6 +86,7 @@ export interface PlatformAccount {
   accountHandle: string;
   profilePictureUrl?: string | null;
   scopes?: string[];
+  facebookCapabilities?: FacebookCapabilitiesSummary;
   note?: string;
 }
 

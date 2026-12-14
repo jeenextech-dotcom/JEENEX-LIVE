@@ -16,9 +16,15 @@ import {
   FACEBOOK_PUBLISHING_SCOPES,
   handleFacebookOAuthCallback,
   InMemoryFacebookConnectionStore,
+  selectFacebookPage,
   startFacebookOAuthFlow,
+  verifyAndRefreshFacebookPermissions,
 } from '../src/services/platforms/facebookOAuthService.js';
-import {initiateFacebookUploadSession} from '../src/services/platforms/facebookPublishingService.js';
+import {
+  initiateFacebookUploadSession,
+  publishToFacebook,
+  verifyAndCompleteFacebookUpload,
+} from '../src/services/platforms/facebookPublishingService.js';
 import {checkFacebookLiveEligibility} from '../src/services/live/facebookLiveService.js';
 import {InMemoryOAuthStateStore} from '../src/services/platforms/instagramOAuthService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
@@ -1745,7 +1751,7 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     if (!discUploadAttempt.ok) {
       assert.equal(
         discUploadAttempt.errorCode,
-        'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED'
+        'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED'
       );
     }
 
@@ -1800,7 +1806,7 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     if (!unverifiedUpload.ok) {
       assert.equal(
         unverifiedUpload.errorCode,
-        'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED'
+        'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED'
       );
     }
 
@@ -2115,5 +2121,549 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       oauthScenario = 'success_two_pages';
     }
   });
+
+  it('10. Enforces business_config capability checks for vajan.fit, supports non-destructive /facebook/permissions/refresh upgrade, enforces granular target_ids & Page tasks, and publishes Reels with Page token', async () => {
+    const emittedLogs: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.log = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origLog(...args);
+    };
+    console.warn = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origWarn(...args);
+    };
+    console.error = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origError(...args);
+    };
+
+    const VAJAN_PAGE_ID = '607080901010';
+    const OTHER_PAGE_ID = '708090101020';
+    const USER_SHORT_TOKEN = 'fb_vajan_short_user_token_secret';
+    const USER_LONG_TOKEN = 'fb_vajan_long_user_token_secret';
+    const VAJAN_PAGE_TOKEN = 'fb_vajan_page_token_secret_xyz';
+    const OTHER_PAGE_TOKEN = 'fb_other_page_token_secret_abc';
+
+    let phase:
+      | 'discovery_only'
+      | 'publish_granted'
+      | 'granular_page_excluded'
+      | 'insufficient_page_tasks' = 'discovery_only';
+
+    const localStateStore = new InMemoryOAuthStateStore();
+    const localConnStore = new InMemoryFacebookConnectionStore();
+    let localBaseUrl = '';
+    let closeLocalServer: (() => Promise<void>) | null = null;
+
+    const vajanFetch: typeof fetch = async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : input.toString();
+      const parsed = new URL(urlStr);
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/oauth/access_token')) {
+        if (parsed.searchParams.get('grant_type') === 'fb_exchange_token') {
+          return new Response(
+            JSON.stringify({access_token: USER_LONG_TOKEN, expires_in: 5184000}),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+        return new Response(
+          JSON.stringify({access_token: USER_SHORT_TOKEN, expires_in: 3600}),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/permissions')) {
+        if (phase === 'discovery_only') {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {permission: 'pages_show_list', status: 'granted'},
+                {permission: 'business_management', status: 'granted'},
+                {permission: 'public_profile', status: 'granted'},
+              ],
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {permission: 'pages_show_list', status: 'granted'},
+              {permission: 'business_management', status: 'granted'},
+              {permission: 'pages_read_engagement', status: 'granted'},
+              {permission: 'pages_manage_posts', status: 'granted'},
+              {permission: 'publish_video', status: 'granted'},
+              {permission: 'public_profile', status: 'granted'},
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/debug_token')) {
+        const inputToken = parsed.searchParams.get('input_token');
+        if (inputToken === VAJAN_PAGE_TOKEN || inputToken === OTHER_PAGE_TOKEN) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                app_id: TEST_META_APP_ID,
+                type: 'PAGE',
+                is_valid: true,
+                scopes:
+                  phase === 'discovery_only'
+                    ? ['pages_show_list', 'business_management']
+                    : [
+                        'pages_show_list',
+                        'business_management',
+                        'pages_read_engagement',
+                        'pages_manage_posts',
+                        'publish_video',
+                      ],
+              },
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+
+        if (phase === 'discovery_only') {
+          return new Response(
+            JSON.stringify({
+              data: {
+                app_id: TEST_META_APP_ID,
+                type: 'USER',
+                is_valid: true,
+                scopes: ['public_profile', 'pages_show_list', 'business_management'],
+                granular_scopes: [
+                  {scope: 'pages_show_list', target_ids: [VAJAN_PAGE_ID]},
+                  {scope: 'business_management', target_ids: ['biz_vajan_1']},
+                ],
+              },
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: [
+                'public_profile',
+                'pages_show_list',
+                'business_management',
+                'pages_read_engagement',
+                'pages_manage_posts',
+                'publish_video',
+              ],
+              granular_scopes: [
+                {scope: 'pages_show_list', target_ids: [VAJAN_PAGE_ID, OTHER_PAGE_ID]},
+                {scope: 'pages_manage_posts', target_ids: [VAJAN_PAGE_ID]},
+                {scope: 'publish_video', target_ids: [VAJAN_PAGE_ID]},
+              ],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/accounts')) {
+        return new Response(JSON.stringify({data: []}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/businesses')) {
+        return new Response(
+          JSON.stringify({
+            data: [{id: 'biz_vajan_1', name: 'Vajan Fit Business'}],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (urlStr.startsWith('https://graph.facebook.com/v25.0/biz_vajan_1/owned_pages')) {
+        const vajanTasks =
+          phase === 'insufficient_page_tasks'
+            ? ['ANALYZE']
+            : ['MANAGE', 'CREATE_CONTENT', 'MODERATE'];
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: VAJAN_PAGE_ID,
+                name: 'vajan.fit',
+                access_token: VAJAN_PAGE_TOKEN,
+                tasks: vajanTasks,
+              },
+              {
+                id: OTHER_PAGE_ID,
+                name: 'Secondary Unselected Page',
+                access_token: OTHER_PAGE_TOKEN,
+                tasks: ['MANAGE', 'CREATE_CONTENT'],
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (
+        urlStr.startsWith(`https://graph.facebook.com/v25.0/${VAJAN_PAGE_ID}?`) ||
+        urlStr.startsWith(`https://graph.facebook.com/v25.0/${OTHER_PAGE_ID}?`)
+      ) {
+        const isVajan = urlStr.includes(VAJAN_PAGE_ID);
+        return new Response(
+          JSON.stringify({
+            id: isVajan ? VAJAN_PAGE_ID : OTHER_PAGE_ID,
+            name: isVajan ? 'vajan.fit' : 'Secondary Unselected Page',
+            tasks:
+              isVajan && phase === 'insufficient_page_tasks'
+                ? ['ANALYZE']
+                : ['MANAGE', 'CREATE_CONTENT'],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      if (urlStr.startsWith(`https://graph.facebook.com/v25.0/${VAJAN_PAGE_ID}/video_reels`)) {
+        const rawBody = typeof init?.body === 'string' ? init.body : '';
+        const params = new URLSearchParams(rawBody);
+        assert.equal(params.get('access_token'), VAJAN_PAGE_TOKEN);
+        if (params.get('upload_phase') === 'start') {
+          return new Response(
+            JSON.stringify({
+              video_id: '998877665544',
+              upload_url: 'https://rupload.facebook.com/video-upload/v25.0/998877665544',
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+        if (params.get('upload_phase') === 'finish') {
+          return new Response(
+            JSON.stringify({
+              success: true,
+              video_id: '998877665544',
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+      }
+
+      if (urlStr.startsWith('https://rupload.facebook.com/video-upload/v25.0/998877665544')) {
+        const headers = init?.headers as Record<string, string> | undefined;
+        assert.equal(headers?.Authorization, `OAuth ${VAJAN_PAGE_TOKEN}`);
+        assert.equal(
+          headers?.file_url,
+          'https://jeenex-live-docker.onrender.com/api/v1/publishing/temp-media/reel_123'
+        );
+        return new Response(JSON.stringify({success: true}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
+
+      if (urlStr.startsWith(`https://graph.facebook.com/v25.0/998877665544`)) {
+        return new Response(
+          JSON.stringify({
+            id: '998877665544',
+            permalink_url: 'https://www.facebook.com/reel/998877665544',
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+
+      return new Response(
+        JSON.stringify({error: {message: `Unexpected fetch in test 10: ${urlStr}`}}),
+        {status: 500}
+      );
+    };
+
+    try {
+      process.env.FACEBOOK_LOGIN_CONFIG_ID = '1157907136876932';
+      resetEnvCacheForTests();
+
+      const verifyToken = async (token: string) => {
+        if (token === 'valid-vajan-user') {
+          return {uid: 'fb-vajan-user', email: 'vajan@jeenex.tech'};
+        }
+        throw new Error('Unauthorized');
+      };
+
+      const localExtraRouter = Router();
+      localExtraRouter.use(
+        '/test-platforms',
+        createPlatformsRouter({
+          stateStore: localStateStore,
+          facebookConnectionStore: localConnStore,
+          fetchFn: vajanFetch,
+          verifyToken,
+        })
+      );
+      const localApp = createApp(localExtraRouter);
+      const localServer = await new Promise<ReturnType<typeof localApp.listen>>((resolve) => {
+        const s = localApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      localBaseUrl = `http://127.0.0.1:${(localServer.address() as AddressInfo).port}`;
+      closeLocalServer = () =>
+        new Promise<void>((resolve, reject) => {
+          localServer.close((err) => (err ? reject(err) : resolve()));
+        });
+
+      // Step 1: Connect via existing Business Login config ID 1157907136876932 with discovery-only grant
+      const flow = await startFacebookOAuthFlow(
+        {userId: 'fb-vajan-user', scopeMode: 'config'},
+        {stateStore: localStateStore}
+      );
+      assert.equal(flow.usingConfigId, true);
+      assert.equal(
+        new URL(flow.authorizeUrl).searchParams.get('config_id'),
+        '1157907136876932'
+      );
+
+      const cb = await handleFacebookOAuthCallback(
+        {code: 'vajan_code_disc_secret', state: flow.state},
+        {stateStore: localStateStore, connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(cb.ok, true);
+      if (cb.ok) {
+        assert.equal(cb.connection.accountId, VAJAN_PAGE_ID);
+        assert.equal(cb.connection.accountName, 'vajan.fit');
+        assert.deepEqual(cb.connection.grantedScopes, [
+          'pages_show_list',
+          'business_management',
+        ]);
+        assert.equal(cb.connection.facebookCapabilities?.businessConfigIdEnabled, true);
+        assert.equal(cb.connection.facebookCapabilities?.canPublishVideos, false);
+        assert.equal(cb.connection.facebookCapabilities?.hasPagesManagePosts, false);
+        assert.match(cb.connection.note, /existing FACEBOOK_LOGIN_CONFIG_ID/i);
+        assert.ok(
+          !/or FACEBOOK_LOGIN_CONFIG_ID|or a dedicated FACEBOOK_LOGIN_CONFIG_ID/i.test(
+            cb.connection.note
+          )
+        );
+      }
+
+      const baseVideoRef = {
+        fileName: 'vajan_reel.mp4',
+        mimeType: 'video/mp4',
+        fileSizeBytes: 2_000_000,
+        durationSeconds: 30,
+        width: 1080,
+        height: 1920,
+        aspectRatio: '9:16',
+        storageProvider: 'local_device_reference' as const,
+        temporaryMediaUrl:
+          'https://jeenex-live-docker.onrender.com/api/v1/publishing/temp-media/reel_123',
+      };
+      const baseFbContent = {
+        enabled: true,
+        pageId: VAJAN_PAGE_ID,
+        pageName: 'vajan.fit',
+        title: 'Vajan Reel',
+        caption: 'Vajan Fit Reel',
+        hashtags: ['#VajanFit'],
+        publishingType: 'reel' as const,
+        coverImageName: null,
+      };
+
+      // All publishing & live paths cleanly block with FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED
+      const blockedInit = await initiateFacebookUploadSession(
+        {
+          jobId: 'job_vajan_blocked_init',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoFileReference: baseVideoRef,
+          content: baseFbContent,
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(blockedInit.ok, false);
+      if (!blockedInit.ok) {
+        assert.equal(blockedInit.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+      }
+
+      const blockedComplete = await verifyAndCompleteFacebookUpload(
+        {
+          jobId: 'job_vajan_blocked_complete',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoId: '998877665544',
+          content: baseFbContent,
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(blockedComplete.ok, false);
+      if (!blockedComplete.ok) {
+        assert.equal(
+          blockedComplete.errorCode,
+          'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED'
+        );
+      }
+
+      const blockedPublish = await publishToFacebook(
+        {
+          jobId: 'job_vajan_blocked_publish',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoFileReference: baseVideoRef,
+          content: baseFbContent,
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(blockedPublish.status, 'failed');
+      assert.equal(blockedPublish.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+
+      const blockedLive = await checkFacebookLiveEligibility('fb-vajan-user', {
+        connectionStore: localConnStore,
+        fetchFn: vajanFetch,
+      });
+      assert.equal(blockedLive.eligible, false);
+      assert.equal(
+        blockedLive.errorCode,
+        'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR'
+      );
+
+      // Connection and tokens remained persisted intact (non-destructive)
+      const stillStored = await localConnStore.getFacebookConnectionRecord('fb-vajan-user');
+      assert.equal(stillStored?.connectionStatus, 'connected');
+      assert.ok(stillStored?.encryptedAccessToken);
+
+      // Step 2: Meta Dashboard config 1157907136876932 now grants pages_manage_posts & publish_video;
+      // POST /facebook/permissions/refresh detects permissions live without disconnecting
+      phase = 'publish_granted';
+      const refreshHttp = await fetch(
+        `${localBaseUrl}/api/v1/test-platforms/facebook/permissions/refresh`,
+        {
+          method: 'POST',
+          headers: {Authorization: 'Bearer valid-vajan-user'},
+        }
+      );
+      assert.equal(refreshHttp.status, 200);
+      const refreshJson = (await refreshHttp.json()) as {
+        success: boolean;
+        data: {
+          connectionStatus: string;
+          grantedScopes: string[];
+          facebookCapabilities?: {
+            canPublishVideos: boolean;
+            canStreamLive: boolean;
+            hasPagesManagePosts: boolean;
+            hasGranularPageAccess: boolean;
+            hasRequiredPageTask: boolean;
+            pageTokenValid: boolean | null;
+          };
+        };
+      };
+      assert.equal(refreshJson.success, true);
+      assert.equal(refreshJson.data.connectionStatus, 'connected');
+      assert.ok(refreshJson.data.grantedScopes.includes('pages_manage_posts'));
+      assert.ok(refreshJson.data.grantedScopes.includes('publish_video'));
+      assert.equal(refreshJson.data.facebookCapabilities?.canPublishVideos, true);
+      assert.equal(refreshJson.data.facebookCapabilities?.canStreamLive, true);
+      assert.equal(refreshJson.data.facebookCapabilities?.hasGranularPageAccess, true);
+      assert.equal(refreshJson.data.facebookCapabilities?.hasRequiredPageTask, true);
+      assert.equal(refreshJson.data.facebookCapabilities?.pageTokenValid, true);
+
+      // Reels publish via temporaryMediaUrl now executes start -> rupload -> finish with Page token
+      const okPublish = await publishToFacebook(
+        {
+          jobId: 'job_vajan_ok_publish',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoFileReference: baseVideoRef,
+          content: baseFbContent,
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(okPublish.status, 'published');
+      assert.equal(okPublish.postId, '998877665544');
+      assert.equal(
+        okPublish.publishedUrl,
+        'https://www.facebook.com/reel/998877665544'
+      );
+
+      // Step 3: Switching to OTHER_PAGE_ID excluded from pages_manage_posts granular_scopes blocks publishing
+      const switchedOther = await selectFacebookPage('fb-vajan-user', OTHER_PAGE_ID, {
+        connectionStore: localConnStore,
+        fetchFn: vajanFetch,
+      });
+      assert.equal(switchedOther.facebookCapabilities?.hasGranularPageAccess, false);
+      assert.equal(switchedOther.facebookCapabilities?.canPublishVideos, false);
+      assert.equal(switchedOther.facebookCapabilities?.canStreamLive, false);
+
+      const granularBlocked = await publishToFacebook(
+        {
+          jobId: 'job_other_page_granular_blocked',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoFileReference: baseVideoRef,
+          content: {
+            ...baseFbContent,
+            pageId: OTHER_PAGE_ID,
+            pageName: 'Secondary Unselected Page',
+          },
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(granularBlocked.status, 'failed');
+      assert.equal(granularBlocked.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+
+      // Step 4: Insufficient Page tasks (e.g. ANALYZE only) on vajan.fit blocks publishing after refresh
+      await selectFacebookPage('fb-vajan-user', VAJAN_PAGE_ID, {
+        connectionStore: localConnStore,
+        fetchFn: vajanFetch,
+      });
+      phase = 'insufficient_page_tasks';
+      const taskRefresh = await verifyAndRefreshFacebookPermissions('fb-vajan-user', {
+        connectionStore: localConnStore,
+        fetchFn: vajanFetch,
+      });
+      assert.equal(taskRefresh.facebookCapabilities?.hasRequiredPageTask, false);
+      assert.equal(taskRefresh.facebookCapabilities?.canPublishVideos, false);
+      assert.equal(taskRefresh.facebookCapabilities?.canStreamLive, false);
+
+      const taskBlocked = await publishToFacebook(
+        {
+          jobId: 'job_vajan_task_blocked',
+          userId: 'fb-vajan-user',
+          sourceType: 'short',
+          videoFileReference: baseVideoRef,
+          content: baseFbContent,
+        },
+        {connectionStore: localConnStore, fetchFn: vajanFetch}
+      );
+      assert.equal(taskBlocked.status, 'failed');
+      assert.equal(taskBlocked.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+
+      // Verify zero leaked secrets in captured logs
+      const logsText = emittedLogs.join('\n');
+      for (const secretVal of [
+        USER_SHORT_TOKEN,
+        USER_LONG_TOKEN,
+        VAJAN_PAGE_TOKEN,
+        OTHER_PAGE_TOKEN,
+        'vajan_code_disc_secret',
+        TEST_META_APP_SECRET,
+      ]) {
+        assert.ok(!logsText.includes(secretVal), `Secret leaked in logs: ${secretVal}`);
+      }
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      console.error = origError;
+      if (closeLocalServer) {
+        await closeLocalServer();
+      }
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+    }
+  });
 });
+
 

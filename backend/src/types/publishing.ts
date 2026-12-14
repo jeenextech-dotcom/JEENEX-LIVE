@@ -195,6 +195,31 @@ export interface ContentLibraryRecord {
   updatedAt: string;
 }
 
+export interface FacebookGranularScopeEntry {
+  scope: string;
+  targetIds: string[];
+}
+
+export interface FacebookCapabilitiesSummary {
+  configuredMode: 'business_config' | 'custom_scopes' | 'scope_fallback';
+  businessConfigIdEnabled: boolean;
+  canDiscoverPages: boolean;
+  canReadEngagement: boolean;
+  canPublishVideos: boolean;
+  canPublishReels: boolean;
+  canStreamLive: boolean;
+  hasPagesManagePosts: boolean;
+  hasPublishVideo: boolean;
+  hasGranularPageAccess: boolean;
+  hasRequiredPageTask: boolean;
+  activePageTasks: string[];
+  pageTokenValid: boolean | null;
+  pageTokenScopes: string[];
+  granularScopes: FacebookGranularScopeEntry[];
+  missingPublishingScopes: string[];
+  permissionsCheckedAt: string | null;
+}
+
 export interface PlatformConnectionSummary {
   platform: PlatformId;
   accountId: string | null;
@@ -205,6 +230,7 @@ export interface PlatformConnectionSummary {
   apiConfigured: boolean;
   requiredScopes: string[];
   grantedScopes?: string[];
+  facebookCapabilities?: FacebookCapabilitiesSummary;
   note: string;
 }
 

@@ -275,15 +275,17 @@ export async function initiateFacebookUploadSession(
     };
   }
 
-  if (!tokenRes.grantedScopes.includes('pages_manage_posts')) {
+  if (!tokenRes.canPublishPosts) {
     return {
       ok: false,
       status: 'failed',
-      errorCode: 'FACEBOOK_PERMISSION_OR_APP_REVIEW_REQUIRED',
+      errorCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
       errorMessage:
-        tokenRes.grantedScopes.length === 0
-          ? 'Meta has not confirmed pages_manage_posts permission for this Facebook Page connection. Reconnect Facebook with Video & Reels publishing permissions (or a configured FACEBOOK_LOGIN_CONFIG_ID) and approve Page access.'
-          : `Connected Facebook Page only has [${tokenRes.grantedScopes.join(', ')}] (missing pages_manage_posts). Video & Reels publishing requires pages_manage_posts approval in Meta App Dashboard.`,
+        tokenRes.publishBlockReason ??
+        (tokenRes.grantedScopes.length === 0
+          ? 'Meta has not confirmed pages_manage_posts permission for this Facebook Page connection. Reconnect Facebook and approve Page publishing permissions.'
+          : `Connected Facebook Page only has [${tokenRes.grantedScopes.join(', ')}] (missing pages_manage_posts). Video & Reels publishing requires pages_manage_posts approval in Meta App Dashboard.`),
     };
   }
 
@@ -888,6 +890,18 @@ export async function verifyAndCompleteFacebookUpload(
     };
   }
 
+  if (!tokenRes.canPublishPosts) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      errorCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
+      errorMessage:
+        tokenRes.publishBlockReason ??
+        'Connected Facebook Page does not have pages_manage_posts publishing permission granted.',
+    };
+  }
+
   const description = buildFacebookPostDescription(input.content);
   const title = input.content.title?.trim().slice(0, 200) ?? '';
 
@@ -1088,6 +1102,20 @@ export async function publishToFacebook(
       publishedUrl: null,
       errorCode: tokenRes.errorCode,
       errorMessage: tokenRes.errorMessage,
+    };
+  }
+
+  if (!tokenRes.canPublishPosts) {
+    return {
+      platform: 'facebook',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
+      errorMessage:
+        tokenRes.publishBlockReason ??
+        'Connected Facebook Page does not have pages_manage_posts publishing permission granted.',
     };
   }
 

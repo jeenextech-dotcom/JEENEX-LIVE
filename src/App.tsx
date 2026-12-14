@@ -81,6 +81,7 @@ import {
   startFacebookOAuthFromBackend,
   startInstagramOAuthFromBackend,
   startYouTubeOAuthFromBackend,
+  verifyFacebookPermissionsFromBackend,
 } from './services/publishingApiService';
 import {
   AppScreen,
@@ -192,6 +193,8 @@ export default function App() {
   const [isLoadingBackendCapabilities, setIsLoadingBackendCapabilities] =
     useState(false);
   const [isRefreshingConnections, setIsRefreshingConnections] = useState(false);
+  const [isVerifyingFacebookPermissions, setIsVerifyingFacebookPermissions] =
+    useState(false);
   const [draftToResume, setDraftToResume] = useState<PublishingJobRecord | null>(
     null
   );
@@ -722,10 +725,32 @@ export default function App() {
     }
     setIsRefreshingConnections(true);
     try {
-      const connectionResult = await fetchPlatformConnectionsWithStatusFromBackend(
+      let connectionResult = await fetchPlatformConnectionsWithStatusFromBackend(
         undefined,
         {forceRefresh: true}
       );
+
+      // Non-destructively refresh live Meta permissions if Facebook is connected
+      const fbConnectedNow =
+        connectionResult.ok &&
+        connectionResult.connections.some(
+          (c) => c.platform === 'facebook' && c.connectionStatus === 'connected'
+        );
+      if (fbConnectedNow && connectionResult.ok) {
+        try {
+          const refreshedFb = await verifyFacebookPermissionsFromBackend();
+          connectionResult = {
+            ok: true,
+            connections: connectionResult.connections.map((c) =>
+              c.platform === 'facebook' ? refreshedFb.connection : c
+            ),
+          };
+          setFacebookPages(refreshedFb.pages);
+        } catch {
+          // Keep existing connection snapshot cleanly on transient Meta Graph errors
+        }
+      }
+
       const backendConnections = connectionResult.ok
         ? connectionResult.connections
         : null;
@@ -855,6 +880,7 @@ export default function App() {
         scopes: Array.isArray(result.connection.grantedScopes)
           ? result.connection.grantedScopes
           : prev.platforms.facebook.scopes,
+        facebookCapabilities: result.connection.facebookCapabilities,
         note: result.connection.note,
       };
       setConnectModalPlatform((curr) =>
@@ -872,6 +898,52 @@ export default function App() {
       `Active Facebook Page switched to ${result.connection.accountName || pageId}`
     );
   }, []);
+
+  const handleVerifyFacebookPermissions = useCallback(async () => {
+    if (isVerifyingFacebookPermissions) return;
+    setIsVerifyingFacebookPermissions(true);
+    try {
+      const result = await verifyFacebookPermissionsFromBackend();
+      setFacebookPages(result.pages);
+      setPersisted((prev) => {
+        const nextFacebook = reconcilePlatformAccountAfterSync({
+          platformId: 'facebook',
+          fallbackAccount: prev.platforms.facebook,
+          backendConnections: [result.connection],
+          backendFetchError: null,
+          recentOAuthReturn: null,
+          preservedOAuthError: null,
+        });
+        setConnectModalPlatform((curr) =>
+          curr?.id === 'facebook' ? nextFacebook : curr
+        );
+        return {
+          ...prev,
+          platforms: {
+            ...prev.platforms,
+            facebook: nextFacebook,
+          },
+        };
+      });
+      if (result.tokenExpired) {
+        setToastMessage('Facebook OAuth session expired or was revoked. Reconnect your Page.');
+      } else if (result.connection.facebookCapabilities?.canPublishVideos) {
+        setToastMessage('Meta confirmed Facebook Page publishing permissions (pages_manage_posts).');
+      } else {
+        setToastMessage(
+          'Meta permissions verified: Page discovery only — pages_manage_posts is not granted yet.'
+        );
+      }
+    } catch (error) {
+      setToastMessage(
+        error instanceof Error
+          ? error.message
+          : 'Failed to verify Facebook Page permissions.'
+      );
+    } finally {
+      setIsVerifyingFacebookPermissions(false);
+    }
+  }, [isVerifyingFacebookPermissions]);
 
   const handleDisconnectPlatform = (platformId: PlatformId) => {
     if (
@@ -1729,6 +1801,8 @@ export default function App() {
         facebookPages={facebookPages}
         isLoadingFacebookPages={isLoadingFacebookPages}
         onSelectFacebookPage={handleSelectFacebookPage}
+        onVerifyFacebookPermissions={handleVerifyFacebookPermissions}
+        isVerifyingFacebookPermissions={isVerifyingFacebookPermissions}
         backendCapabilities={backendCapabilities}
         isLoadingBackendCapabilities={isLoadingBackendCapabilities}
       />

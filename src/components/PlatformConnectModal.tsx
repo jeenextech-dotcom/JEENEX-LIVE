@@ -27,6 +27,8 @@ interface PlatformConnectModalProps {
   facebookPages?: FacebookPublicPageItem[];
   isLoadingFacebookPages?: boolean;
   onSelectFacebookPage?: (pageId: string) => Promise<void>;
+  onVerifyFacebookPermissions?: () => Promise<void>;
+  isVerifyingFacebookPermissions?: boolean;
   backendCapabilities?: BackendStatusCapabilities | null;
   isLoadingBackendCapabilities?: boolean;
 }
@@ -45,7 +47,10 @@ function hasActionableStatusNote(note?: string): boolean {
     lower.includes('without') ||
     lower.includes('requires') ||
     lower.includes('discovery only') ||
-    lower.includes('did not confirm')
+    lower.includes('did not confirm') ||
+    lower.includes('granular_scopes') ||
+    lower.includes('create_content') ||
+    lower.includes('invalid')
   );
 }
 
@@ -59,6 +64,8 @@ export function PlatformConnectModal({
   facebookPages = [],
   isLoadingFacebookPages = false,
   onSelectFacebookPage,
+  onVerifyFacebookPermissions,
+  isVerifyingFacebookPermissions = false,
   backendCapabilities = null,
   isLoadingBackendCapabilities = false,
 }: PlatformConnectModalProps) {
@@ -101,15 +108,16 @@ export function PlatformConnectModal({
       ? platform.note
       : null;
 
-  const fbPermSummary = isFacebookOAuth
-    ? getFacebookPermissionSummary(platform)
-    : null;
   const businessConfigEnabled = Boolean(
-    backendCapabilities?.facebookLoginConfigIdEnabled
+    backendCapabilities?.facebookLoginConfigIdEnabled ||
+      platform.facebookCapabilities?.businessConfigIdEnabled
   );
   const businessConfigConflict = Boolean(
     backendCapabilities?.facebookConfigIdConflict
   );
+  const fbPermSummary = isFacebookOAuth
+    ? getFacebookPermissionSummary(platform, {businessConfigEnabled})
+    : null;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -465,6 +473,45 @@ export function PlatformConnectModal({
                       {fbPermSummary.missingScopes.join(', ')}
                     </code>
                   </p>
+                )}
+                {fbPermSummary.activePageTasks.length > 0 && (
+                  <p className="text-[11px] text-slate-600">
+                    Page Tasks:{' '}
+                    <code className="font-mono text-slate-800">
+                      {fbPermSummary.activePageTasks.join(', ')}
+                    </code>
+                  </p>
+                )}
+                {fbPermSummary.granularScopes.length > 0 && (
+                  <p className="text-[11px] text-slate-600">
+                    Granular Targets:{' '}
+                    <code className="font-mono text-slate-800">
+                      {fbPermSummary.granularScopes
+                        .map(
+                          (g) =>
+                            `${g.scope}(${g.targetIds.length > 0 ? g.targetIds.join(',') : 'all'})`
+                        )
+                        .join('; ')}
+                    </code>
+                  </p>
+                )}
+                {onVerifyFacebookPermissions && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void onVerifyFacebookPermissions()}
+                      disabled={isVerifyingFacebookPermissions}
+                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-semibold text-[#0D47A1] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${isVerifyingFacebookPermissions ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      {isVerifyingFacebookPermissions
+                        ? 'Checking Meta...'
+                        : 'Verify Meta Permissions'}
+                    </button>
+                  </div>
                 )}
               </div>
             )}

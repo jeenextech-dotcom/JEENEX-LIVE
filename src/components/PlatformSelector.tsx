@@ -1,4 +1,5 @@
-import {CheckCircle2, Link2} from 'lucide-react';
+import {AlertTriangle, CheckCircle2, Link2} from 'lucide-react';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import type {PlatformAccount, PlatformId} from '../types/app';
 import {PlatformIcon} from './BrandLogo';
 
@@ -33,6 +34,11 @@ export function PlatformSelector({
           const account = platforms[id];
           const isConnected = account.status === 'connected';
           const isEnabled = selected[id];
+          const fbPerm =
+            id === 'facebook' && isConnected
+              ? getFacebookPermissionSummary(account)
+              : null;
+          const fbPublishBlocked = Boolean(fbPerm && !fbPerm.canPublishVideos);
 
           return (
             <div
@@ -47,10 +53,17 @@ export function PlatformSelector({
                       {account.name}
                     </p>
                     {isConnected ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[#0D47A1]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0D47A1]">
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                        Profile Linked
-                      </span>
+                      fbPublishBlocked ? (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                          <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                          Discovery Only · Publish Blocked
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-md bg-[#0D47A1]/10 px-2 py-0.5 text-[11px] font-semibold text-[#0D47A1]">
+                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                          Profile Linked
+                        </span>
+                      )
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-md bg-[#E53935]/10 px-2 py-0.5 text-[11px] font-semibold text-[#B71C1C]">
                         Connect Platform
@@ -59,21 +72,23 @@ export function PlatformSelector({
                   </div>
                   <p className="truncate text-xs text-slate-500">
                     {isConnected
-                      ? account.accountHandle
+                      ? fbPublishBlocked
+                        ? `${account.accountHandle} · Missing pages_manage_posts`
+                        : account.accountHandle
                       : 'OAuth not authorized yet'}
                   </p>
                 </div>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
-                {!isConnected && (
+                {(!isConnected || fbPublishBlocked) && (
                   <button
                     type="button"
                     onClick={() => onOpenConnectFlow(account)}
                     className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#0D47A1] px-3 text-xs font-semibold text-white hover:bg-[#0A1E4D] cursor-pointer"
                   >
                     <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    Connect
+                    {fbPublishBlocked ? 'Permissions' : 'Connect'}
                   </button>
                 )}
 

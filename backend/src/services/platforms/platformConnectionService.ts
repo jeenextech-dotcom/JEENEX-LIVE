@@ -3,12 +3,17 @@ import {
   getFirebaseAdminDb,
   getFirebaseAdminStatus,
 } from '../../config/firebaseAdmin.js';
-import type {PlatformConnectionSummary, PlatformId} from '../../types/publishing.js';
+import type {
+  FacebookGranularScopeEntry,
+  PlatformConnectionSummary,
+  PlatformId,
+} from '../../types/publishing.js';
 import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 import {
   buildFacebookConnectionSummary,
   getDefaultFacebookConnectionStore,
+  type FacebookOAuthScopeMode,
 } from './facebookOAuthService.js';
 import {
   getDefaultInstagramConnectionStore,
@@ -26,12 +31,20 @@ interface RawConnectionDoc {
   accountId?: string | null;
   accountName?: string | null;
   profilePictureUrl?: string | null;
-  pages?: Array<{pageId?: string}> | null;
+  pages?: Array<{pageId?: string; tasks?: string[]}> | null;
   connectionStatus?: 'connected' | 'disconnected' | 'expired' | 'revoked' | 'error';
   encryptedAccessToken?: string | null;
   encryptedRefreshToken?: string | null;
   tokenExpiry?: string | null;
   grantedScopes?: string[];
+  declinedScopes?: string[];
+  debugTokenScopes?: string[];
+  granularScopes?: FacebookGranularScopeEntry[];
+  activePageTasks?: string[];
+  pageTokenScopes?: string[];
+  pageTokenValid?: boolean | null;
+  permissionsCheckedAt?: string | null;
+  oauthAuthMode?: FacebookOAuthScopeMode | null;
 }
 
 export async function listUserPlatformConnections(

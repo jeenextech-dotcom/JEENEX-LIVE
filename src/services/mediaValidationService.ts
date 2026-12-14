@@ -9,6 +9,7 @@ import type {
   YouTubeContentPayload,
 } from '../types/publishing';
 import {validateScheduledPublishTime} from '../utils/scheduleTimezone';
+import {getFacebookPermissionSummary} from './platformConnectionSync';
 
 const BLOCKED_HOSTS = new Set([
   'localhost',
@@ -271,6 +272,17 @@ export function validatePublishingClient(params: {
     }
     if (platforms.facebook.status !== 'connected') {
       warns.push('Facebook Page OAuth not yet authorized; publish will mark Integration Pending.');
+    } else if (
+      Array.isArray(platforms.facebook.scopes) ||
+      Boolean(platforms.facebook.facebookCapabilities)
+    ) {
+      const fbPerms = getFacebookPermissionSummary(platforms.facebook);
+      if (!fbPerms.canPublishVideos) {
+        const errCode = fbPerms.errorCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+        errs.push(
+          `[${errCode}] ${fbPerms.warningMessage ?? 'Connected Facebook Page is missing pages_manage_posts permission for Video & Reels publishing.'}`
+        );
+      }
     }
     checks.facebook.valid = errs.length === 0;
   }

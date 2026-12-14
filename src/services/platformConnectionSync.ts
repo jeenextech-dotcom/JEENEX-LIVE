@@ -1,4 +1,9 @@
-import type {PlatformAccount, PlatformId} from '../types/app';
+import type {
+  FacebookCapabilitiesSummary,
+  FacebookGranularScopeEntry,
+  PlatformAccount,
+  PlatformId,
+} from '../types/app';
 import type {BackendPlatformConnectionSummary} from './publishingApiService';
 
 export interface OAuthReturnHint {
@@ -111,6 +116,10 @@ export function reconcilePlatformAccountAfterSync(params: {
           ? backendConn.accountName
           : 'Not Connected',
       scopes,
+      facebookCapabilities:
+        isConnected && backendConn.facebookCapabilities
+          ? backendConn.facebookCapabilities
+          : undefined,
       note,
     };
   }
@@ -143,6 +152,7 @@ export function reconcilePlatformAccountAfterSync(params: {
       profilePictureUrl: null,
       status: 'disconnected',
       accountHandle: 'Not Connected',
+      facebookCapabilities: undefined,
       note: backendFetchError
         ? `${formattedError} · Sync error: ${backendFetchError}`
         : formattedError,
@@ -160,6 +170,7 @@ export function reconcilePlatformAccountAfterSync(params: {
       profilePictureUrl: null,
       status: 'disconnected',
       accountHandle: 'Not Connected',
+      facebookCapabilities: undefined,
       note: diagnosticNote || 'Connect via official OAuth in Connected Platforms.',
     };
   }
@@ -173,7 +184,14 @@ export interface FacebookPermissionSummary {
   canDiscoverPages: boolean;
   canPublishVideos: boolean;
   canStreamLive: boolean;
+  hasPagesManagePosts: boolean;
+  hasGranularPageAccess: boolean;
+  hasRequiredPageTask: boolean;
+  pageTokenValid: boolean | null;
+  activePageTasks: string[];
+  granularScopes: FacebookGranularScopeEntry[];
   missingScopes: string[];
+  errorCode: string | null;
   capabilityLabel: string;
   warningMessage: string | null;
 }
@@ -186,12 +204,14 @@ const KNOWN_FACEBOOK_CAPABILITY_SCOPES = [
 ] as const;
 
 export function getFacebookPermissionSummary(
-  account: Pick<PlatformAccount, 'status' | 'scopes'>
+  account: Pick<PlatformAccount, 'status' | 'scopes' | 'facebookCapabilities'>,
+  options: {businessConfigEnabled?: boolean} = {}
 ): FacebookPermissionSummary {
   const isConnected = account.status === 'connected';
-  const grantedScopes = isConnected && Array.isArray(account.scopes)
-    ? account.scopes.filter((s) => typeof s === 'string' && s.trim().length > 0)
-    : [];
+  const grantedScopes =
+    isConnected && Array.isArray(account.scopes)
+      ? account.scopes.filter((s) => typeof s === 'string' && s.trim().length > 0)
+      : [];
 
   if (!isConnected) {
     return {
@@ -200,36 +220,86 @@ export function getFacebookPermissionSummary(
       canDiscoverPages: false,
       canPublishVideos: false,
       canStreamLive: false,
+      hasPagesManagePosts: false,
+      hasGranularPageAccess: false,
+      hasRequiredPageTask: false,
+      pageTokenValid: null,
+      activePageTasks: [],
+      granularScopes: [],
       missingScopes: [],
+      errorCode: null,
       capabilityLabel: 'Not Connected',
       warningMessage: null,
     };
   }
 
-  const canDiscoverPages = grantedScopes.includes('pages_show_list');
-  const canPublishVideos = grantedScopes.includes('pages_manage_posts');
-  const canStreamLive = grantedScopes.includes('publish_video');
+  const caps: FacebookCapabilitiesSummary | undefined = account.facebookCapabilities;
+  const businessConfigEnabled =
+    options.businessConfigEnabled ?? caps?.businessConfigIdEnabled ?? false;
+
+  const canDiscoverPages = caps
+    ? caps.canDiscoverPages
+    : grantedScopes.includes('pages_show_list');
+  const hasPagesManagePosts = caps
+    ? caps.hasPagesManagePosts
+    : grantedScopes.includes('pages_manage_posts');
+  const hasGranularPageAccess = caps ? caps.hasGranularPageAccess : true;
+  const hasRequiredPageTask = caps ? caps.hasRequiredPageTask : true;
+  const pageTokenValid = caps ? caps.pageTokenValid : null;
+  const activePageTasks = caps?.activePageTasks ?? [];
+  const granularScopes = caps?.granularScopes ?? [];
+
+  const canPublishVideos = caps
+    ? caps.canPublishVideos
+    : hasPagesManagePosts &&
+      hasGranularPageAccess &&
+      hasRequiredPageTask &&
+      pageTokenValid !== false;
+  const canStreamLive = caps
+    ? caps.canStreamLive
+    : grantedScopes.includes('publish_video') &&
+      hasGranularPageAccess &&
+      hasRequiredPageTask &&
+      pageTokenValid !== false;
   const missingScopes = KNOWN_FACEBOOK_CAPABILITY_SCOPES.filter(
     (scope) => !grantedScopes.includes(scope)
   );
 
   let capabilityLabel: string;
   let warningMessage: string | null = null;
+  let errorCode: string | null = null;
 
   if (grantedScopes.length === 0) {
     capabilityLabel = 'Permissions Unverified';
+    errorCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
     warningMessage =
-      'Meta did not confirm any granted Facebook Page permissions (/me/permissions). Reconnect and approve permissions in Meta Login before publishing or going live.';
-  } else if (canPublishVideos && canStreamLive) {
-    capabilityLabel = 'Video, Reels & Live Ready';
-  } else if (canPublishVideos) {
+      'Meta did not confirm any granted Facebook Page permissions (/me/permissions). Verify Meta Permissions or reconnect and approve Page permissions before publishing or going live.';
+  } else if (!hasPagesManagePosts) {
+    capabilityLabel = 'Discovery Only (Publishing Blocked)';
+    errorCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    warningMessage = businessConfigEnabled
+      ? 'Connected for Page discovery only — missing pages_manage_posts. Add pages_manage_posts inside your existing Meta Business Login configuration (FACEBOOK_LOGIN_CONFIG_ID), ensure Advanced Access / App Review approval if your app is in Live Mode, then reconnect or verify permissions.'
+      : 'Connected for Page discovery only — missing pages_manage_posts. Video & Reels publishing and Facebook Live require Meta App Dashboard Page permission approval or a dedicated FACEBOOK_LOGIN_CONFIG_ID.';
+  } else if (!hasGranularPageAccess) {
+    capabilityLabel = 'Page Excluded by Granular Access';
+    errorCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    warningMessage =
+      'Meta granted pages_manage_posts only for other Page asset IDs — this Page is excluded in granular_scopes. Reconnect and select this Page for publishing access in Meta Login.';
+  } else if (!hasRequiredPageTask) {
+    capabilityLabel = 'Insufficient Page Role Tasks';
+    errorCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    warningMessage = `Connected Facebook Page tasks [${activePageTasks.join(', ')}] do not include CREATE_CONTENT or MANAGE required for Video & Reels publishing.`;
+  } else if (pageTokenValid === false) {
+    capabilityLabel = 'Page Token Invalid';
+    errorCode = 'FACEBOOK_OAUTH_TOKEN_EXPIRED';
+    warningMessage =
+      'Meta reported the active Page access token is invalid. Verify Meta Permissions or reconnect your Facebook Page.';
+  } else if (!canStreamLive) {
     capabilityLabel = 'Video & Reels Ready (No Live)';
     warningMessage =
       'Connected for Video & Reels publishing, but missing publish_video. Facebook Live requires Live Video API approval in Meta App Dashboard.';
   } else {
-    capabilityLabel = 'Discovery Only (pages_show_list)';
-    warningMessage =
-      'Connected for Page discovery only — missing pages_manage_posts. Video & Reels publishing and Facebook Live require Meta App Dashboard Page permission approval or a dedicated FACEBOOK_LOGIN_CONFIG_ID.';
+    capabilityLabel = 'Video, Reels & Live Ready';
   }
 
   return {
@@ -238,7 +308,14 @@ export function getFacebookPermissionSummary(
     canDiscoverPages,
     canPublishVideos,
     canStreamLive,
+    hasPagesManagePosts,
+    hasGranularPageAccess,
+    hasRequiredPageTask,
+    pageTokenValid,
+    activePageTasks,
+    granularScopes,
     missingScopes,
+    errorCode,
     capabilityLabel,
     warningMessage,
   };

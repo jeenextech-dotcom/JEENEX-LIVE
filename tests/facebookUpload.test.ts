@@ -285,3 +285,65 @@ test('enforces Meta 10-minute to 29-day scheduling window and Reel format constr
   assert.equal(tooFarCheck.valid, false);
   assert.equal(tooFarCheck.checks.facebook.valid, false);
 });
+
+test('validatePublishingClient rejects discovery-only Facebook connections with FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED', () => {
+  const fbVideoRef: VideoFileReference = {
+    fileName: 'vajan_reel.mp4',
+    mimeType: 'video/mp4',
+    fileSizeBytes: 8_000_000,
+    durationSeconds: 30,
+    width: 1080,
+    height: 1920,
+    aspectRatio: '9:16',
+    storageProvider: 'local_device_reference',
+    deviceMediaId: 'dev_vajan_reel',
+    temporaryMediaUrl: null,
+  };
+
+  const discoveryOnlyPlatforms: Record<PlatformId, PlatformAccount> = {
+    ...CONNECTED_FB_PLATFORMS,
+    facebook: {
+      ...CONNECTED_FB_PLATFORMS.facebook,
+      accountHandle: 'vajan.fit',
+      accountId: '607080901010',
+      scopes: ['pages_show_list', 'business_management'],
+    },
+  };
+
+  const check = validatePublishingClient({
+    sourceType: 'short',
+    video: fbVideoRef,
+    platforms: discoveryOnlyPlatforms,
+    youtubeContent: {
+      enabled: false,
+      title: '',
+      description: '',
+      hashtags: [],
+      tags: [],
+      privacy: 'public',
+    },
+    facebookContent: {
+      enabled: true,
+      pageId: '607080901010',
+      pageName: 'vajan.fit',
+      caption: 'Blocked Reel',
+      hashtags: ['#VajanFit'],
+      publishingType: 'reel',
+    },
+    instagramContent: {
+      enabled: false,
+      caption: '',
+      hashtags: [],
+      shareToFeed: true,
+    },
+  });
+
+  assert.equal(check.valid, false);
+  assert.equal(check.checks.facebook.valid, false);
+  assert.ok(
+    check.checks.facebook.errors.some((err) =>
+      err.includes('[FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED]')
+    )
+  );
+});
+

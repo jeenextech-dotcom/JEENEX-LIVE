@@ -11,7 +11,12 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import type {PlatformAccount, PlatformId} from '../types/app';
+import type {
+  FacebookCapabilitiesSummary,
+  FacebookGranularScopeEntry,
+  PlatformAccount,
+  PlatformId,
+} from '../types/app';
 import type {
   ContentLibraryRecord,
   FacebookContentPayload,
@@ -1721,6 +1726,7 @@ export interface BackendPlatformConnectionSummary {
   apiConfigured: boolean;
   requiredScopes: string[];
   grantedScopes?: string[];
+  facebookCapabilities?: FacebookCapabilitiesSummary;
   note: string;
 }
 
@@ -2293,6 +2299,70 @@ export async function selectFacebookPageFromBackend(pageId: string): Promise<{
     activePageId: json.data.activePageId ?? pageId,
     pages: Array.isArray(json.data.pages) ? json.data.pages : [],
   };
+}
+
+export interface VerifyFacebookPermissionsResponse {
+  connection: BackendPlatformConnectionSummary;
+  refreshed: boolean;
+  tokenExpired: boolean;
+  diagnostics: {
+    userPermissionsChecked: boolean;
+    userDebugChecked: boolean;
+    pageDebugChecked: boolean;
+    pageTasksChecked: boolean;
+    grantedScopes: string[];
+    declinedScopes: string[];
+    granularScopes: FacebookGranularScopeEntry[];
+    activePageId: string | null;
+    activePageName: string | null;
+    activePageTasks: string[];
+    pageTokenValid: boolean | null;
+    pageTokenScopes: string[];
+    checkedAt: string;
+  };
+  pages: FacebookPublicPageItem[];
+}
+
+export async function verifyFacebookPermissionsFromBackend(): Promise<VerifyFacebookPermissionsResponse> {
+  const baseUrl = getBackendApiBaseUrl();
+  if (!baseUrl) {
+    throw new Error('Backend API URL (VITE_BACKEND_API_URL) is not configured.');
+  }
+
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!idToken) {
+    throw new Error('Sign in with Google first to verify Facebook Page permissions.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/platforms/facebook/permissions/refresh`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to verify Facebook Page permissions with Meta'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: VerifyFacebookPermissionsResponse;
+  };
+
+  if (!json.success || !json.data?.connection) {
+    throw new Error('Unexpected response while verifying Facebook Page permissions.');
+  }
+
+  return json.data;
 }
 
 export async function disconnectFacebookFromBackend(): Promise<{

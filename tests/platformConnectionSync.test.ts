@@ -418,3 +418,100 @@ test('parseOAuthReturnSearch & reconcilePlatformAccountAfterSync distinguish Pag
   ]);
 });
 
+test('getFacebookPermissionSummary uses existing business_config messaging and enforces granular Page access + Page tasks', () => {
+  const bizDiscoverySummary = getFacebookPermissionSummary(
+    {
+      status: 'connected',
+      scopes: ['pages_show_list', 'business_management'],
+    },
+    {businessConfigEnabled: true}
+  );
+  assert.equal(bizDiscoverySummary.canPublishVideos, false);
+  assert.equal(bizDiscoverySummary.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+  assert.match(bizDiscoverySummary.warningMessage ?? '', /existing FACEBOOK_LOGIN_CONFIG_ID/i);
+  assert.ok(
+    !/or a dedicated FACEBOOK_LOGIN_CONFIG_ID/i.test(
+      bizDiscoverySummary.warningMessage ?? ''
+    )
+  );
+
+  // Granular Page target mismatch blocks publishing even if pages_manage_posts string is present
+  const excludedPageReconciled = reconcilePlatformAccountAfterSync({
+    platformId: 'facebook',
+    fallbackAccount: {
+      ...DISCONNECTED_YT,
+      id: 'facebook',
+      name: 'Facebook',
+    },
+    backendConnections: [
+      {
+        platform: 'facebook',
+        accountId: '708090101020',
+        accountName: 'Secondary Page',
+        connectionStatus: 'connected',
+        apiConfigured: true,
+        requiredScopes: ['pages_show_list', 'pages_manage_posts', 'publish_video'],
+        grantedScopes: ['pages_show_list', 'pages_manage_posts', 'publish_video'],
+        facebookCapabilities: {
+          hasPagesShowList: true,
+          hasPagesReadEngagement: false,
+          hasPagesManagePosts: true,
+          hasPublishVideo: true,
+          hasBusinessManagement: true,
+          hasGranularPageAccess: false,
+          hasRequiredPageTask: true,
+          pageTokenValid: true,
+          canDiscoverPages: true,
+          canPublishVideos: false,
+          canStreamLive: false,
+          activePageTasks: ['MANAGE', 'CREATE_CONTENT'],
+          granularScopes: [
+            {scope: 'pages_manage_posts', targetIds: ['607080901010']},
+          ],
+          businessConfigIdEnabled: true,
+          permissionsCheckedAt: '2026-12-14T15:00:00.000Z',
+        },
+        note: 'Granular target mismatch.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: null,
+  });
+
+  assert.equal(excludedPageReconciled.facebookCapabilities?.hasGranularPageAccess, false);
+  const excludedSummary = getFacebookPermissionSummary(excludedPageReconciled, {
+    businessConfigEnabled: true,
+  });
+  assert.equal(excludedSummary.hasGranularPageAccess, false);
+  assert.equal(excludedSummary.canPublishVideos, false);
+  assert.equal(excludedSummary.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+  assert.equal(excludedSummary.capabilityLabel, 'Page Access Not Granted');
+
+  // Insufficient Page tasks (ANALYZE only) blocks publishing
+  const analyzeOnlySummary = getFacebookPermissionSummary({
+    status: 'connected',
+    scopes: ['pages_show_list', 'pages_manage_posts', 'publish_video'],
+    facebookCapabilities: {
+      hasPagesShowList: true,
+      hasPagesReadEngagement: false,
+      hasPagesManagePosts: true,
+      hasPublishVideo: true,
+      hasBusinessManagement: true,
+      hasGranularPageAccess: true,
+      hasRequiredPageTask: false,
+      pageTokenValid: true,
+      canDiscoverPages: true,
+      canPublishVideos: false,
+      canStreamLive: false,
+      activePageTasks: ['ANALYZE'],
+      granularScopes: [],
+      businessConfigIdEnabled: true,
+      permissionsCheckedAt: '2026-12-14T15:00:00.000Z',
+    },
+  });
+  assert.equal(analyzeOnlySummary.hasRequiredPageTask, false);
+  assert.equal(analyzeOnlySummary.canPublishVideos, false);
+  assert.equal(analyzeOnlySummary.capabilityLabel, 'Insufficient Page Task');
+});
+
+

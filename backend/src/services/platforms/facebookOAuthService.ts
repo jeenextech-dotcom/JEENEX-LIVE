@@ -10,7 +10,11 @@ import {
   encryptToken,
   isTokenEncryptionConfigured,
 } from '../../security/tokenEncryption.js';
-import type {PlatformConnectionSummary} from '../../types/publishing.js';
+import type {
+  FacebookCapabilitiesSummary,
+  FacebookGranularScopeEntry,
+  PlatformConnectionSummary,
+} from '../../types/publishing.js';
 import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 import {
@@ -269,10 +273,31 @@ export interface FacebookConnectionRecord {
   tokenType: 'bearer';
   tokenExpiry: string | null;
   grantedScopes: string[];
+  declinedScopes?: string[];
+  debugTokenScopes?: string[];
+  granularScopes?: FacebookGranularScopeEntry[];
+  activePageTasks?: string[];
+  pageTokenScopes?: string[];
+  pageTokenValid?: boolean | null;
+  permissionsCheckedAt?: string | null;
+  oauthAuthMode?: FacebookOAuthScopeMode | null;
   oauthProvider: 'facebook_page_oauth';
   connectedAt: string | null;
   disconnectedAt?: string | null;
   createdAt: string;
+  updatedAt: string;
+}
+
+export interface FacebookPermissionMetadataUpdate {
+  grantedScopes?: string[];
+  declinedScopes?: string[];
+  debugTokenScopes?: string[];
+  granularScopes?: FacebookGranularScopeEntry[];
+  activePageTasks?: string[];
+  pageTokenScopes?: string[];
+  pageTokenValid?: boolean | null;
+  permissionsCheckedAt: string;
+  pages?: FacebookDiscoveredPageRecord[];
   updatedAt: string;
 }
 
@@ -287,8 +312,16 @@ export interface FacebookConnectionStore {
       pageUrl: string | null;
       profilePictureUrl: string | null;
       encryptedAccessToken: string;
+      activePageTasks?: string[];
+      pageTokenScopes?: string[];
+      pageTokenValid?: boolean | null;
+      permissionsCheckedAt?: string | null;
       updatedAt: string;
     }
+  ): Promise<void>;
+  updateFacebookPermissionMetadata?(
+    userId: string,
+    update: FacebookPermissionMetadataUpdate
   ): Promise<void>;
   markFacebookConnectionExpired(userId: string, nowIso: string): Promise<void>;
   disconnectFacebookConnection(userId: string, nowIso: string): Promise<{
@@ -302,11 +335,177 @@ export interface FacebookConnectionSummaryInput {
   accountId?: string | null;
   accountName?: string | null;
   profilePictureUrl?: string | null;
-  pages?: Array<{pageId?: string}> | null;
+  pages?: Array<{pageId?: string; tasks?: string[]}> | null;
   connectionStatus?: string;
   encryptedAccessToken?: string | null;
   tokenExpiry?: string | null;
   grantedScopes?: string[];
+  declinedScopes?: string[];
+  debugTokenScopes?: string[];
+  granularScopes?: FacebookGranularScopeEntry[];
+  activePageTasks?: string[];
+  pageTokenScopes?: string[];
+  pageTokenValid?: boolean | null;
+  permissionsCheckedAt?: string | null;
+  oauthAuthMode?: FacebookOAuthScopeMode | null;
+}
+
+function normalizeStringList(values: unknown): string[] {
+  if (!Array.isArray(values)) return [];
+  return Array.from(
+    new Set(
+      values
+        .map((v) => (typeof v === 'string' ? v.trim() : ''))
+        .filter((v) => v.length > 0)
+    )
+  );
+}
+
+function normalizeGranularScopes(values: unknown): FacebookGranularScopeEntry[] {
+  if (!Array.isArray(values)) return [];
+  const normalized: FacebookGranularScopeEntry[] = [];
+  for (const item of values) {
+    if (!item || typeof item !== 'object') continue;
+    const rawScope = (item as {scope?: unknown}).scope;
+    const rawTargetIds = (item as {targetIds?: unknown; target_ids?: unknown}).targetIds ??
+      (item as {target_ids?: unknown}).target_ids;
+    const scope = typeof rawScope === 'string' ? rawScope.trim() : '';
+    if (!scope) continue;
+    const targetIds = Array.isArray(rawTargetIds)
+      ? Array.from(
+          new Set(
+            rawTargetIds
+              .map((id) => String(id ?? '').trim())
+              .filter((id) => id.length > 0)
+          )
+        )
+      : [];
+    normalized.push({scope, targetIds});
+  }
+  return normalized;
+}
+
+function hasRequiredPublishingPageTask(tasks: string[]): boolean {
+  if (tasks.length === 0) return true;
+  return tasks.includes('CREATE_CONTENT') || tasks.includes('MANAGE');
+}
+
+function checkGranularPageAccess(params: {
+  isConnected: boolean;
+  activePageId: string | null;
+  granularScopes: FacebookGranularScopeEntry[];
+}): boolean {
+  if (!params.isConnected) return false;
+  const pageId = params.activePageId?.trim() || null;
+  const managePostsEntry = params.granularScopes.find(
+    (entry) => entry.scope === 'pages_manage_posts' && entry.targetIds.length > 0
+  );
+  if (managePostsEntry) {
+    return pageId ? managePostsEntry.targetIds.includes(pageId) : false;
+  }
+  const pageScopedEntries = params.granularScopes.filter(
+    (entry) => isPageGranularScopeName(entry.scope) && entry.targetIds.length > 0
+  );
+  if (pageScopedEntries.length > 0 && pageId) {
+    return pageScopedEntries.some((entry) => entry.targetIds.includes(pageId));
+  }
+  return true;
+}
+
+export function evaluateFacebookPageCapabilities(
+  data: Partial<FacebookConnectionRecord> | FacebookConnectionSummaryInput | undefined | null,
+  options: {isConnected?: boolean} = {}
+): FacebookCapabilitiesSummary {
+  const env = getEnv();
+  const configState = getFacebookLoginConfigState();
+  const businessConfigIdEnabled = Boolean(configState.usableConfigId);
+  const configuredMode: FacebookCapabilitiesSummary['configuredMode'] = businessConfigIdEnabled
+    ? 'business_config'
+    : env.FACEBOOK_OAUTH_SCOPES && env.FACEBOOK_OAUTH_SCOPES.length > 0
+      ? 'custom_scopes'
+      : 'scope_fallback';
+
+  const isConnected =
+    typeof options.isConnected === 'boolean'
+      ? options.isConnected
+      : Boolean(data && data.connectionStatus === 'connected' && data.encryptedAccessToken);
+
+  const grantedScopes = isConnected ? normalizeStringList(data?.grantedScopes) : [];
+  const granularScopes = isConnected ? normalizeGranularScopes(data?.granularScopes) : [];
+  const pageTokenScopes = isConnected ? normalizeStringList(data?.pageTokenScopes) : [];
+  const activePageId =
+    isConnected && typeof data?.accountId === 'string' && data.accountId.trim()
+      ? data.accountId.trim()
+      : null;
+
+  const matchedPage =
+    activePageId && Array.isArray(data?.pages)
+      ? data.pages.find((p) => p?.pageId === activePageId)
+      : undefined;
+  const activePageTasks = isConnected
+    ? normalizeStringList(
+        Array.isArray(data?.activePageTasks) && data.activePageTasks.length > 0
+          ? data.activePageTasks
+          : matchedPage?.tasks
+      )
+    : [];
+
+  const pageTokenValid =
+    isConnected && typeof data?.pageTokenValid === 'boolean' ? data.pageTokenValid : null;
+  const permissionsCheckedAt =
+    isConnected && typeof data?.permissionsCheckedAt === 'string'
+      ? data.permissionsCheckedAt
+      : null;
+
+  const canDiscoverPages = isConnected && grantedScopes.includes('pages_show_list');
+  const canReadEngagement = isConnected && grantedScopes.includes('pages_read_engagement');
+  const hasPagesManagePosts = isConnected && grantedScopes.includes('pages_manage_posts');
+  const hasPublishVideo = isConnected && grantedScopes.includes('publish_video');
+  const hasGranularPageAccess = checkGranularPageAccess({
+    isConnected,
+    activePageId,
+    granularScopes,
+  });
+  const hasRequiredPageTask = isConnected && hasRequiredPublishingPageTask(activePageTasks);
+  const tokenUsable = pageTokenValid !== false;
+
+  const canPublishVideos =
+    isConnected &&
+    hasPagesManagePosts &&
+    hasGranularPageAccess &&
+    hasRequiredPageTask &&
+    tokenUsable;
+  const canPublishReels = canPublishVideos;
+  const canStreamLive =
+    isConnected &&
+    hasPublishVideo &&
+    hasGranularPageAccess &&
+    hasRequiredPageTask &&
+    tokenUsable;
+
+  const missingPublishingScopes = isConnected
+    ? FACEBOOK_OAUTH_SCOPES.filter((scope) => !grantedScopes.includes(scope))
+    : [];
+
+  return {
+    configuredMode,
+    businessConfigIdEnabled,
+    canDiscoverPages,
+    canReadEngagement,
+    canPublishVideos,
+    canPublishReels,
+    canStreamLive,
+    hasPagesManagePosts,
+    hasPublishVideo,
+    hasGranularPageAccess,
+    hasRequiredPageTask,
+    activePageTasks,
+    pageTokenValid,
+    pageTokenScopes,
+    granularScopes,
+    missingPublishingScopes,
+    permissionsCheckedAt,
+  };
 }
 
 export function buildFacebookConnectionSummary(
@@ -329,22 +528,24 @@ export function buildFacebookConnectionSummary(
     isConnected && typeof data?.accountName === 'string'
       ? data.accountName
       : null;
-  const grantedScopes =
-    isConnected && Array.isArray(data?.grantedScopes)
-      ? data.grantedScopes.filter(
-          (s): s is string => typeof s === 'string' && s.trim().length > 0
-        )
-      : [];
-  const hasPublishPosts = isConnected && grantedScopes.includes('pages_manage_posts');
-  const hasLiveScope = isConnected && grantedScopes.includes('publish_video');
+  const grantedScopes = isConnected ? normalizeStringList(data?.grantedScopes) : [];
+  const facebookCapabilities = evaluateFacebookPageCapabilities(data, {isConnected});
 
   let note: string;
   if (isConnected) {
     if (grantedScopes.length === 0) {
       note = `Facebook Page connected (${accountName ?? 'Page'}), but Meta did not confirm any granted permissions (/me/permissions). Reconnect and approve Page permissions before publishing or going live.`;
-    } else if (!hasPublishPosts) {
-      note = `Facebook Page connected (${accountName ?? 'Page'}) for discovery only (${grantedScopes.join(', ')}) — missing pages_manage_posts. Video & Reels publishing requires Meta App approval or FACEBOOK_LOGIN_CONFIG_ID.`;
-    } else if (!hasLiveScope) {
+    } else if (!facebookCapabilities.hasPagesManagePosts) {
+      note = facebookCapabilities.businessConfigIdEnabled
+        ? `Facebook Page connected (${accountName ?? 'Page'}) for discovery only (${grantedScopes.join(', ')}) — missing pages_manage_posts. Add pages_manage_posts inside your existing Facebook Login for Business configuration (FACEBOOK_LOGIN_CONFIG_ID), ensure Advanced Access / App Review approval if in Live Mode, and reconnect.`
+        : `Facebook Page connected (${accountName ?? 'Page'}) for discovery only (${grantedScopes.join(', ')}) — missing pages_manage_posts. Video & Reels publishing requires Meta App approval or FACEBOOK_LOGIN_CONFIG_ID.`;
+    } else if (!facebookCapabilities.hasGranularPageAccess) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}), but Meta granular_scopes did not authorize this Page for pages_manage_posts. Reconnect and select this Page during Meta Login.`;
+    } else if (!facebookCapabilities.hasRequiredPageTask) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}), but your Page tasks [${facebookCapabilities.activePageTasks.join(', ')}] do not include CREATE_CONTENT or MANAGE. Grant Content Creation / Full Control access on the Page before publishing.`;
+    } else if (facebookCapabilities.pageTokenValid === false) {
+      note = `Facebook Page connected (${accountName ?? 'Page'}), but Meta reported the active Page access token is invalid. Verify Meta Permissions or reconnect your Facebook Page.`;
+    } else if (!facebookCapabilities.canStreamLive) {
       note = `Facebook Page connected (${accountName ?? 'Page'}) for Video & Reels. Facebook Live requires publish_video approval in Meta App Dashboard.`;
     } else {
       note = `Facebook Page connected (${accountName ?? 'Page'}) with Video, Reels & Live permissions.`;
@@ -379,6 +580,7 @@ export function buildFacebookConnectionSummary(
     apiConfigured: configured,
     requiredScopes: resolveRequestedFacebookScopes(),
     ...(isConnected ? {grantedScopes} : {}),
+    facebookCapabilities,
     note,
   };
 }
@@ -433,6 +635,10 @@ export class InMemoryFacebookConnectionStore implements FacebookConnectionStore 
       pageUrl: string | null;
       profilePictureUrl: string | null;
       encryptedAccessToken: string;
+      activePageTasks?: string[];
+      pageTokenScopes?: string[];
+      pageTokenValid?: boolean | null;
+      permissionsCheckedAt?: string | null;
       updatedAt: string;
     }
   ): Promise<void> {
@@ -447,6 +653,18 @@ export class InMemoryFacebookConnectionStore implements FacebookConnectionStore 
       pageUrl: page.pageUrl,
       profilePictureUrl: page.profilePictureUrl,
       encryptedAccessToken: page.encryptedAccessToken,
+      ...(Array.isArray(page.activePageTasks)
+        ? {activePageTasks: [...page.activePageTasks]}
+        : {}),
+      ...(Array.isArray(page.pageTokenScopes)
+        ? {pageTokenScopes: [...page.pageTokenScopes]}
+        : {}),
+      ...(page.pageTokenValid !== undefined
+        ? {pageTokenValid: page.pageTokenValid}
+        : {}),
+      ...(page.permissionsCheckedAt !== undefined
+        ? {permissionsCheckedAt: page.permissionsCheckedAt}
+        : {}),
       connectionStatus: 'connected',
       updatedAt: page.updatedAt,
     });
@@ -457,6 +675,49 @@ export class InMemoryFacebookConnectionStore implements FacebookConnectionStore 
         pageId: page.pageId,
         pageName: page.pageName,
       },
+    });
+  }
+
+  async updateFacebookPermissionMetadata(
+    userId: string,
+    update: FacebookPermissionMetadataUpdate
+  ): Promise<void> {
+    const docId = `${userId}_facebook`;
+    const existing = this.connections.get(docId);
+    if (!existing) return;
+    this.connections.set(docId, {
+      ...existing,
+      ...(Array.isArray(update.grantedScopes)
+        ? {grantedScopes: [...update.grantedScopes]}
+        : {}),
+      ...(Array.isArray(update.declinedScopes)
+        ? {declinedScopes: [...update.declinedScopes]}
+        : {}),
+      ...(Array.isArray(update.debugTokenScopes)
+        ? {debugTokenScopes: [...update.debugTokenScopes]}
+        : {}),
+      ...(Array.isArray(update.granularScopes)
+        ? {
+            granularScopes: update.granularScopes.map((g) => ({
+              scope: g.scope,
+              targetIds: [...g.targetIds],
+            })),
+          }
+        : {}),
+      ...(Array.isArray(update.activePageTasks)
+        ? {activePageTasks: [...update.activePageTasks]}
+        : {}),
+      ...(Array.isArray(update.pageTokenScopes)
+        ? {pageTokenScopes: [...update.pageTokenScopes]}
+        : {}),
+      ...(update.pageTokenValid !== undefined
+        ? {pageTokenValid: update.pageTokenValid}
+        : {}),
+      permissionsCheckedAt: update.permissionsCheckedAt,
+      ...(Array.isArray(update.pages)
+        ? {pages: update.pages.map((p) => ({...p, tasks: [...p.tasks]}))}
+        : {}),
+      updatedAt: update.updatedAt,
     });
   }
 
@@ -496,6 +757,14 @@ export class InMemoryFacebookConnectionStore implements FacebookConnectionStore 
       tokenType: 'bearer',
       tokenExpiry: null,
       grantedScopes: [],
+      declinedScopes: [],
+      debugTokenScopes: [],
+      granularScopes: [],
+      activePageTasks: [],
+      pageTokenScopes: [],
+      pageTokenValid: null,
+      permissionsCheckedAt: null,
+      oauthAuthMode: null,
       oauthProvider: 'facebook_page_oauth',
       connectedAt: null,
       disconnectedAt: nowIso,
@@ -597,6 +866,10 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
       pageUrl: string | null;
       profilePictureUrl: string | null;
       encryptedAccessToken: string;
+      activePageTasks?: string[];
+      pageTokenScopes?: string[];
+      pageTokenValid?: boolean | null;
+      permissionsCheckedAt?: string | null;
       updatedAt: string;
     }
   ): Promise<void> {
@@ -612,6 +885,18 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
           pageUrl: page.pageUrl,
           profilePictureUrl: page.profilePictureUrl,
           encryptedAccessToken: page.encryptedAccessToken,
+          ...(Array.isArray(page.activePageTasks)
+            ? {activePageTasks: page.activePageTasks}
+            : {}),
+          ...(Array.isArray(page.pageTokenScopes)
+            ? {pageTokenScopes: page.pageTokenScopes}
+            : {}),
+          ...(page.pageTokenValid !== undefined
+            ? {pageTokenValid: page.pageTokenValid}
+            : {}),
+          ...(page.permissionsCheckedAt !== undefined
+            ? {permissionsCheckedAt: page.permissionsCheckedAt}
+            : {}),
           connectionStatus: 'connected',
           updatedAt: page.updatedAt,
         },
@@ -634,6 +919,45 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
         message: auditErr instanceof Error ? auditErr.message : 'Unknown Firestore error',
       });
     }
+  }
+
+  async updateFacebookPermissionMetadata(
+    userId: string,
+    update: FacebookPermissionMetadataUpdate
+  ): Promise<void> {
+    const db = getFirebaseAdminDb();
+    await db
+      .collection('platform_connections')
+      .doc(`${userId}_facebook`)
+      .set(
+        {
+          ...(Array.isArray(update.grantedScopes)
+            ? {grantedScopes: update.grantedScopes}
+            : {}),
+          ...(Array.isArray(update.declinedScopes)
+            ? {declinedScopes: update.declinedScopes}
+            : {}),
+          ...(Array.isArray(update.debugTokenScopes)
+            ? {debugTokenScopes: update.debugTokenScopes}
+            : {}),
+          ...(Array.isArray(update.granularScopes)
+            ? {granularScopes: update.granularScopes}
+            : {}),
+          ...(Array.isArray(update.activePageTasks)
+            ? {activePageTasks: update.activePageTasks}
+            : {}),
+          ...(Array.isArray(update.pageTokenScopes)
+            ? {pageTokenScopes: update.pageTokenScopes}
+            : {}),
+          ...(update.pageTokenValid !== undefined
+            ? {pageTokenValid: update.pageTokenValid}
+            : {}),
+          permissionsCheckedAt: update.permissionsCheckedAt,
+          ...(Array.isArray(update.pages) ? {pages: update.pages} : {}),
+          updatedAt: update.updatedAt,
+        },
+        {merge: true}
+      );
   }
 
   async markFacebookConnectionExpired(userId: string, nowIso: string): Promise<void> {
@@ -685,6 +1009,14 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
         pages: [],
         tokenExpiry: null,
         grantedScopes: [],
+        declinedScopes: [],
+        debugTokenScopes: [],
+        granularScopes: [],
+        activePageTasks: [],
+        pageTokenScopes: [],
+        pageTokenValid: null,
+        permissionsCheckedAt: null,
+        oauthAuthMode: null,
         disconnectedAt: nowIso,
         createdAt:
           typeof existingData?.createdAt === 'string'
@@ -2064,8 +2396,19 @@ export async function handleFacebookOAuthCallback(
       aad: `${stateRecord.userId}:facebook:user`,
     });
 
+    // Best-effort Page token debug inspection (never alters confirmed user grantedScopes)
+    const pageDebugInfo = await inspectFacebookAccessToken(
+      fetchFn,
+      creds,
+      activeRawPageToken,
+      timeoutMs
+    );
+
     // Strictly record only permissions confirmed by Meta /me/permissions; never assume unverified scopes.
     const grantedScopes = perms.granted;
+    const resolvedOAuthMode =
+      (stateRecord.scopeMode as FacebookOAuthScopeMode | undefined) ??
+      (stateRecord.usingConfigId ? 'config' : 'full');
 
     try {
       await connectionStore.upsertFacebookConnection({
@@ -2083,6 +2426,14 @@ export async function handleFacebookOAuthCallback(
         tokenType: 'bearer',
         tokenExpiry: null,
         grantedScopes,
+        declinedScopes: perms.declined,
+        debugTokenScopes: debugInfo.scopes,
+        granularScopes: debugInfo.granularScopes,
+        activePageTasks: activePage.tasks,
+        pageTokenScopes: pageDebugInfo.ok ? pageDebugInfo.scopes : [],
+        pageTokenValid: pageDebugInfo.ok ? pageDebugInfo.isValid : null,
+        permissionsCheckedAt: nowIso,
+        oauthAuthMode: resolvedOAuthMode,
         oauthProvider: 'facebook_page_oauth',
         connectedAt: nowIso,
         disconnectedAt: null,
@@ -2110,6 +2461,9 @@ export async function handleFacebookOAuthCallback(
       pageId: activePage.pageId,
       pageName: activePage.pageName,
       pagesCount: discoveredPages.length,
+      pageTokenDebugOk: pageDebugInfo.ok,
+      pageTokenValid: pageDebugInfo.isValid,
+      hasPagesManagePosts: grantedScopes.includes('pages_manage_posts'),
     });
 
     const publicPages: FacebookPublicPageItem[] = discoveredPages.map((p) => ({
@@ -2190,7 +2544,12 @@ export async function listUserFacebookPages(
 export async function selectFacebookPage(
   userId: string,
   pageId: string,
-  options: {connectionStore?: FacebookConnectionStore; nowIso?: string} = {}
+  options: {
+    connectionStore?: FacebookConnectionStore;
+    fetchFn?: typeof fetch;
+    nowIso?: string;
+    timeoutMs?: number;
+  } = {}
 ): Promise<{
   connection: PlatformConnectionSummary;
   activePageId: string;
@@ -2236,12 +2595,33 @@ export async function selectFacebookPage(
     aad: `${userId}:facebook`,
   });
 
+  let pageDebugInfo: FacebookTokenInspection | null = null;
+  const creds = getFacebookOAuthCredentials();
+  if (options.fetchFn && creds) {
+    pageDebugInfo = await inspectFacebookAccessToken(
+      options.fetchFn,
+      creds,
+      pageToken,
+      options.timeoutMs ?? 15_000
+    );
+  }
+
   await store.selectActiveFacebookPage(userId, {
     pageId: targetPage.pageId,
     pageName: targetPage.pageName,
     pageUrl: targetPage.link,
     profilePictureUrl: targetPage.pictureUrl,
     encryptedAccessToken: reencryptedActive,
+    activePageTasks: Array.isArray(targetPage.tasks) ? targetPage.tasks : [],
+    ...(pageDebugInfo?.ok
+      ? {
+          pageTokenScopes: pageDebugInfo.scopes,
+          pageTokenValid: pageDebugInfo.isValid,
+          permissionsCheckedAt: nowIso,
+        }
+      : {
+          pageTokenValid: null,
+        }),
     updatedAt: nowIso,
   });
 
@@ -2262,12 +2642,297 @@ export async function selectFacebookPage(
   };
 }
 
+export interface VerifyFacebookPermissionsResult {
+  connection: PlatformConnectionSummary;
+  refreshed: boolean;
+  tokenExpired: boolean;
+  diagnostics: {
+    userPermissionsChecked: boolean;
+    userDebugChecked: boolean;
+    pageDebugChecked: boolean;
+    pageTasksChecked: boolean;
+    grantedScopes: string[];
+    declinedScopes: string[];
+    granularScopes: FacebookGranularScopeEntry[];
+    activePageId: string | null;
+    activePageName: string | null;
+    activePageTasks: string[];
+    pageTokenValid: boolean | null;
+    pageTokenScopes: string[];
+    checkedAt: string;
+  };
+  pages: FacebookPublicPageItem[];
+}
+
+export async function verifyAndRefreshFacebookPermissions(
+  userId: string,
+  options: {
+    connectionStore?: FacebookConnectionStore;
+    fetchFn?: typeof fetch;
+    nowIso?: string;
+    timeoutMs?: number;
+  } = {}
+): Promise<VerifyFacebookPermissionsResult> {
+  const store = options.connectionStore ?? getDefaultFacebookConnectionStore();
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const nowIso = options.nowIso ?? new Date().toISOString();
+
+  const record = await store.getFacebookConnectionRecord(userId);
+  if (!record || record.connectionStatus === 'disconnected') {
+    throw new AppError(
+      'Connect your Facebook Page via Meta OAuth before verifying Meta permissions.',
+      {
+        statusCode: 400,
+        code: 'FACEBOOK_PAGE_NOT_CONNECTED',
+        expose: true,
+      }
+    );
+  }
+
+  const creds = getFacebookOAuthCredentials();
+  if (!creds || !isTokenEncryptionConfigured() || record.connectionStatus === 'expired') {
+    const summary = await store.getFacebookConnectionSummary(userId);
+    const pages: FacebookPublicPageItem[] = (record.pages ?? []).map((p) => ({
+      pageId: p.pageId,
+      pageName: p.pageName,
+      pictureUrl: p.pictureUrl,
+      link: p.link,
+      tasks: Array.isArray(p.tasks) ? p.tasks : [],
+      isSelected: p.pageId === record.accountId,
+    }));
+    return {
+      connection: summary,
+      refreshed: false,
+      tokenExpired: record.connectionStatus === 'expired',
+      diagnostics: {
+        userPermissionsChecked: false,
+        userDebugChecked: false,
+        pageDebugChecked: false,
+        pageTasksChecked: false,
+        grantedScopes: record.grantedScopes ?? [],
+        declinedScopes: record.declinedScopes ?? [],
+        granularScopes: record.granularScopes ?? [],
+        activePageId: record.accountId || null,
+        activePageName: record.accountName || null,
+        activePageTasks: record.activePageTasks ?? [],
+        pageTokenValid: record.pageTokenValid ?? null,
+        pageTokenScopes: record.pageTokenScopes ?? [],
+        checkedAt: nowIso,
+      },
+      pages,
+    };
+  }
+
+  let rawUserToken: string | null = null;
+  if (record.encryptedUserAccessToken) {
+    try {
+      rawUserToken = decryptToken(record.encryptedUserAccessToken, {
+        aad: `${userId}:facebook:user`,
+      });
+    } catch {
+      rawUserToken = null;
+    }
+  }
+
+  let rawPageToken: string | null = null;
+  if (record.encryptedAccessToken) {
+    try {
+      rawPageToken = decryptToken(record.encryptedAccessToken, {
+        aad: `${userId}:facebook`,
+      });
+    } catch {
+      rawPageToken = null;
+    }
+  }
+
+  const [perms, userDebug, pageDebug] = await Promise.all([
+    rawUserToken
+      ? fetchFacebookPermissions(fetchFn, rawUserToken, timeoutMs)
+      : Promise.resolve<FacebookPermissionsInspection | null>(null),
+    rawUserToken
+      ? inspectFacebookAccessToken(fetchFn, creds, rawUserToken, timeoutMs)
+      : Promise.resolve<FacebookTokenInspection | null>(null),
+    rawPageToken
+      ? inspectFacebookAccessToken(fetchFn, creds, rawPageToken, timeoutMs)
+      : Promise.resolve<FacebookTokenInspection | null>(null),
+  ]);
+
+  const tokenExpired = Boolean(
+    (perms && (perms.httpStatus === 401 || perms.metaErrorCode === 190)) ||
+      (userDebug?.ok && userDebug.isValid === false) ||
+      (pageDebug?.ok && pageDebug.isValid === false)
+  );
+
+  // Also refresh active Page tasks non-destructively using the Page or User token
+  let refreshedPageTasks: string[] | null = null;
+  const pageInspectionToken = rawPageToken ?? rawUserToken;
+  if (pageInspectionToken && record.accountId) {
+    try {
+      const nodeUrl = new URL(
+        `${META_GRAPH_BASE_URL}/${encodeURIComponent(record.accountId)}`
+      );
+      nodeUrl.searchParams.set('fields', 'id,name,tasks');
+      const nodeRes = await fetchFn(nodeUrl.toString(), {
+        method: 'GET',
+        headers: {Authorization: `Bearer ${pageInspectionToken}`},
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (nodeRes.ok) {
+        const nodeJson = (await nodeRes.json().catch(() => null)) as
+          | {id?: string; tasks?: unknown}
+          | null;
+        if (nodeJson && Array.isArray(nodeJson.tasks)) {
+          refreshedPageTasks = nodeJson.tasks
+            .map((t) => String(t).trim())
+            .filter(Boolean);
+        }
+      }
+    } catch {
+      // Non-fatal: preserve existing tasks
+    }
+  }
+
+  if (tokenExpired) {
+    await store.markFacebookConnectionExpired(userId, nowIso);
+    const summary = await store.getFacebookConnectionSummary(userId);
+    const pages: FacebookPublicPageItem[] = (record.pages ?? []).map((p) => ({
+      pageId: p.pageId,
+      pageName: p.pageName,
+      pictureUrl: p.pictureUrl,
+      link: p.link,
+      tasks: Array.isArray(p.tasks) ? p.tasks : [],
+      isSelected: p.pageId === record.accountId,
+    }));
+    return {
+      connection: summary,
+      refreshed: true,
+      tokenExpired: true,
+      diagnostics: {
+        userPermissionsChecked: Boolean(perms?.ok),
+        userDebugChecked: Boolean(userDebug?.ok),
+        pageDebugChecked: Boolean(pageDebug?.ok),
+        pageTasksChecked: refreshedPageTasks !== null,
+        grantedScopes: record.grantedScopes ?? [],
+        declinedScopes: record.declinedScopes ?? [],
+        granularScopes: record.granularScopes ?? [],
+        activePageId: record.accountId || null,
+        activePageName: record.accountName || null,
+        activePageTasks: refreshedPageTasks ?? record.activePageTasks ?? [],
+        pageTokenValid: pageDebug?.ok ? pageDebug.isValid : false,
+        pageTokenScopes: pageDebug?.ok ? pageDebug.scopes : (record.pageTokenScopes ?? []),
+        checkedAt: nowIso,
+      },
+      pages,
+    };
+  }
+
+  const nextGrantedScopes = perms?.ok ? perms.granted : record.grantedScopes ?? [];
+  const nextDeclinedScopes = perms?.ok
+    ? perms.declined
+    : (record.declinedScopes ?? []);
+  const nextDebugScopes = userDebug?.ok
+    ? userDebug.scopes
+    : (record.debugTokenScopes ?? []);
+  const nextGranularScopes = userDebug?.ok
+    ? userDebug.granularScopes
+    : (record.granularScopes ?? []);
+  const nextPageTokenScopes = pageDebug?.ok
+    ? pageDebug.scopes
+    : (record.pageTokenScopes ?? []);
+  const nextPageTokenValid = pageDebug?.ok
+    ? pageDebug.isValid
+    : (record.pageTokenValid ?? null);
+
+  let nextPages = record.pages ?? [];
+  const nextActiveTasks =
+    refreshedPageTasks ??
+    record.activePageTasks ??
+    nextPages.find((p) => p.pageId === record.accountId)?.tasks ??
+    [];
+
+  if (refreshedPageTasks && record.accountId) {
+    nextPages = nextPages.map((p) =>
+      p.pageId === record.accountId ? {...p, tasks: refreshedPageTasks} : p
+    );
+  }
+
+  if (store.updateFacebookPermissionMetadata) {
+    await store.updateFacebookPermissionMetadata(userId, {
+      grantedScopes: nextGrantedScopes,
+      declinedScopes: nextDeclinedScopes,
+      debugTokenScopes: nextDebugScopes,
+      granularScopes: nextGranularScopes,
+      activePageTasks: nextActiveTasks,
+      pageTokenScopes: nextPageTokenScopes,
+      pageTokenValid: nextPageTokenValid,
+      permissionsCheckedAt: nowIso,
+      pages: nextPages,
+      updatedAt: nowIso,
+    });
+  }
+
+  logger.info('Facebook permissions refreshed non-destructively', {
+    userId,
+    activePageId: record.accountId,
+    permsOk: Boolean(perms?.ok),
+    userDebugOk: Boolean(userDebug?.ok),
+    pageDebugOk: Boolean(pageDebug?.ok),
+    grantedScopes: nextGrantedScopes,
+    granularScopesCount: nextGranularScopes.length,
+    activePageTasks: nextActiveTasks,
+    pageTokenValid: nextPageTokenValid,
+  });
+
+  const summary = await store.getFacebookConnectionSummary(userId);
+  const publicPages: FacebookPublicPageItem[] = nextPages.map((p) => ({
+    pageId: p.pageId,
+    pageName: p.pageName,
+    pictureUrl: p.pictureUrl,
+    link: p.link,
+    tasks: Array.isArray(p.tasks) ? p.tasks : [],
+    isSelected: p.pageId === record.accountId,
+  }));
+
+  return {
+    connection: summary,
+    refreshed: true,
+    tokenExpired: false,
+    diagnostics: {
+      userPermissionsChecked: Boolean(perms?.ok),
+      userDebugChecked: Boolean(userDebug?.ok),
+      pageDebugChecked: Boolean(pageDebug?.ok),
+      pageTasksChecked: refreshedPageTasks !== null,
+      grantedScopes: nextGrantedScopes,
+      declinedScopes: nextDeclinedScopes,
+      granularScopes: nextGranularScopes,
+      activePageId: record.accountId || null,
+      activePageName: record.accountName || null,
+      activePageTasks: nextActiveTasks,
+      pageTokenValid: nextPageTokenValid,
+      pageTokenScopes: nextPageTokenScopes,
+      checkedAt: nowIso,
+    },
+    pages: publicPages,
+  };
+}
+
 export interface ValidFacebookPageTokenResult {
   ok: true;
   accessToken: string;
   pageId: string;
   pageName: string;
   grantedScopes: string[];
+  pageTasks: string[];
+  hasPagesManagePosts: boolean;
+  hasPublishVideo: boolean;
+  hasGranularPageAccess: boolean;
+  hasRequiredPageTask: boolean;
+  pageTokenValid: boolean | null;
+  canPublishPosts: boolean;
+  canStreamLive: boolean;
+  publishBlockCode: string | null;
+  publishBlockReason: string | null;
 }
 
 export interface InvalidFacebookPageTokenResult {
@@ -2275,6 +2940,63 @@ export interface InvalidFacebookPageTokenResult {
   status: 'integration_pending' | 'failed';
   errorCode: string;
   errorMessage: string;
+}
+
+function resolveFacebookPublishCapabilityForTarget(params: {
+  connection: FacebookConnectionRecord;
+  pageId: string;
+  pageName: string;
+  pageTasks: string[];
+}): Omit<
+  ValidFacebookPageTokenResult,
+  'ok' | 'accessToken' | 'pageId' | 'pageName' | 'grantedScopes'
+> {
+  const caps = evaluateFacebookPageCapabilities(
+    {
+      ...params.connection,
+      accountId: params.pageId,
+      accountName: params.pageName,
+      activePageTasks: params.pageTasks,
+    },
+    {isConnected: true}
+  );
+
+  let publishBlockCode: string | null = null;
+  let publishBlockReason: string | null = null;
+
+  if (!caps.hasPagesManagePosts) {
+    publishBlockCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    if (caps.canDiscoverPages === false && (params.connection.grantedScopes?.length ?? 0) === 0) {
+      publishBlockReason =
+        'Meta has not confirmed pages_manage_posts permission for this Facebook Page connection. Verify Meta permissions or reconnect and approve Page publishing permissions.';
+    } else if (caps.businessConfigIdEnabled) {
+      publishBlockReason = `Connected Facebook Page (${params.pageName}) only has [${(params.connection.grantedScopes ?? []).join(', ') || 'none'}] — missing pages_manage_posts. Add pages_manage_posts inside your existing Facebook Login for Business configuration (FACEBOOK_LOGIN_CONFIG_ID), complete App Review / Advanced Access if in Live Mode, and reconnect.`;
+    } else {
+      publishBlockReason = `Connected Facebook Page (${params.pageName}) only has [${(params.connection.grantedScopes ?? []).join(', ') || 'none'}] (missing pages_manage_posts). Video & Reels publishing requires pages_manage_posts approval in Meta App Dashboard.`;
+    }
+  } else if (!caps.hasGranularPageAccess) {
+    publishBlockCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    publishBlockReason = `Meta granted pages_manage_posts only for other Page asset IDs — selected Page "${params.pageName}" (${params.pageId}) is excluded in granular_scopes. Reconnect and authorize "${params.pageName}" in Meta Login.`;
+  } else if (!caps.hasRequiredPageTask) {
+    publishBlockCode = 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED';
+    publishBlockReason = `Connected Facebook Page "${params.pageName}" has tasks [${caps.activePageTasks.join(', ')}], which lack CREATE_CONTENT or MANAGE required to publish Videos & Reels.`;
+  } else if (caps.pageTokenValid === false) {
+    publishBlockCode = 'FACEBOOK_OAUTH_TOKEN_EXPIRED';
+    publishBlockReason = `Meta reported the Page access token for "${params.pageName}" is invalid or expired. Verify Meta Permissions or reconnect your Facebook Page.`;
+  }
+
+  return {
+    pageTasks: caps.activePageTasks,
+    hasPagesManagePosts: caps.hasPagesManagePosts,
+    hasPublishVideo: caps.hasPublishVideo,
+    hasGranularPageAccess: caps.hasGranularPageAccess,
+    hasRequiredPageTask: caps.hasRequiredPageTask,
+    pageTokenValid: caps.pageTokenValid,
+    canPublishPosts: caps.canPublishVideos,
+    canStreamLive: caps.canStreamLive,
+    publishBlockCode,
+    publishBlockReason,
+  };
 }
 
 export async function getValidFacebookPageToken(
@@ -2332,12 +3054,19 @@ export async function getValidFacebookPageToken(
         aad: `${userId}:facebook:page:${specificPage.pageId}`,
       });
       if (accessToken) {
+        const capDetails = resolveFacebookPublishCapabilityForTarget({
+          connection,
+          pageId: specificPage.pageId,
+          pageName: specificPage.pageName,
+          pageTasks: Array.isArray(specificPage.tasks) ? specificPage.tasks : [],
+        });
         return {
           ok: true,
           accessToken,
           pageId: specificPage.pageId,
           pageName: specificPage.pageName,
           grantedScopes: connection.grantedScopes ?? [],
+          ...capDetails,
         };
       }
     } catch {
@@ -2375,12 +3104,26 @@ export async function getValidFacebookPageToken(
           'Facebook Page access token is empty. Reconnect your Facebook Page.',
       };
     }
+    const activeMatchedPage = connection.pages?.find((p) => p.pageId === pageId);
+    const activeTasks =
+      Array.isArray(connection.activePageTasks) && connection.activePageTasks.length > 0
+        ? connection.activePageTasks
+        : Array.isArray(activeMatchedPage?.tasks)
+          ? activeMatchedPage.tasks
+          : [];
+    const capDetails = resolveFacebookPublishCapabilityForTarget({
+      connection,
+      pageId,
+      pageName: connection.accountName || 'Facebook Page',
+      pageTasks: activeTasks,
+    });
     return {
       ok: true,
       accessToken,
       pageId,
       pageName: connection.accountName || 'Facebook Page',
       grantedScopes: connection.grantedScopes ?? [],
+      ...capDetails,
     };
   } catch {
     return {

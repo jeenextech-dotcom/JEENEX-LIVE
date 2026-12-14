@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import {PWAInstallButton} from '../components/PWAInstallButton';
+import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import {
   AppLanguageOption,
   AppSettingsState,
@@ -217,16 +218,25 @@ export function SettingsScreen({
             {PLATFORM_IDS.map((id) => {
               const p = platforms[id];
               const isConnected = p.status === 'connected';
+              const fbPerm =
+                id === 'facebook' && isConnected
+                  ? getFacebookPermissionSummary(p)
+                  : null;
+              const fbPublishBlocked = Boolean(fbPerm && !fbPerm.canPublishVideos);
               const lowerNote = p.note?.toLowerCase() ?? '';
               const showStatusNote =
                 Boolean(p.note) &&
                 !p.note?.startsWith('Connect via official') &&
                 (!isConnected ||
+                  fbPublishBlocked ||
                   lowerNote.includes('missing') ||
                   lowerNote.includes('without') ||
                   lowerNote.includes('requires') ||
                   lowerNote.includes('discovery only') ||
-                  lowerNote.includes('did not confirm'));
+                  lowerNote.includes('did not confirm') ||
+                  lowerNote.includes('granular_scopes') ||
+                  lowerNote.includes('create_content') ||
+                  lowerNote.includes('invalid'));
               return (
                 <div
                   key={id}
@@ -245,7 +255,11 @@ export function SettingsScreen({
                     <div className="min-w-0">
                       <p className="text-sm font-semibold text-slate-900">{p.name}</p>
                       <p className="truncate text-xs text-slate-500">
-                        {isConnected ? p.accountHandle : 'Disconnected'}
+                        {isConnected
+                          ? fbPublishBlocked
+                            ? `${p.accountHandle} · Publishing Blocked`
+                            : p.accountHandle
+                          : 'Disconnected'}
                       </p>
                       {showStatusNote && (
                         <p

@@ -14,6 +14,7 @@ import {
   listUserFacebookPages,
   selectFacebookPage,
   startFacebookOAuthFlow,
+  verifyAndRefreshFacebookPermissions,
   type FacebookConnectionStore,
   type FacebookOAuthScopeMode,
 } from '../../services/platforms/facebookOAuthService.js';
@@ -479,6 +480,23 @@ export function createPlatformsRouter(
         const body = req.body as z.infer<typeof facebookSelectPageBodySchema>;
         const result = await selectFacebookPage(req.authUser!.uid, body.pageId, {
           connectionStore: deps.facebookConnectionStore,
+          fetchFn: deps.fetchFn,
+        });
+        sendSuccess(req, res, result);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/facebook/permissions/refresh',
+    authMiddleware,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const result = await verifyAndRefreshFacebookPermissions(req.authUser!.uid, {
+          connectionStore: deps.facebookConnectionStore,
+          fetchFn: deps.fetchFn,
         });
         sendSuccess(req, res, result);
       } catch (error) {

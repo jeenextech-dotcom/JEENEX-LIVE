@@ -108,17 +108,22 @@ export async function checkFacebookLiveEligibility(
     };
   }
 
-  if (!tokenRes.grantedScopes.includes('publish_video')) {
+  if (!tokenRes.canStreamLive) {
     return {
       connected: true,
       eligible: false,
       pageId: tokenRes.pageId,
       pageName: tokenRes.pageName,
       errorCode: 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR',
-      message:
-        tokenRes.grantedScopes.length === 0
-          ? 'Meta has not confirmed publish_video permission for this Facebook Page. Reconnect Facebook with Full/Live permissions after enabling Live Video API in Meta App Dashboard.'
-          : 'Connected Facebook Page does not have publish_video permission granted yet. Enable Live Video API / publish_video in Meta App Dashboard and reconnect Facebook to stream live.',
+      message: !tokenRes.hasPublishVideo
+        ? tokenRes.grantedScopes.length === 0
+          ? 'Meta has not confirmed publish_video permission for this Facebook Page. Reconnect Facebook after enabling Live Video API in Meta App Dashboard.'
+          : 'Connected Facebook Page does not have publish_video permission granted yet. Enable Live Video API / publish_video in Meta App Dashboard and reconnect Facebook to stream live.'
+        : !tokenRes.hasGranularPageAccess
+          ? `Meta granular_scopes did not authorize ${tokenRes.pageName} for Page permissions. Reconnect and select this Page in Meta Login.`
+          : !tokenRes.hasRequiredPageTask
+            ? `Connected Facebook Page "${tokenRes.pageName}" lacks CREATE_CONTENT or MANAGE tasks required for Facebook Live.`
+            : 'Facebook Page access token could not be verified. Verify Meta permissions or reconnect.',
     };
   }
 
@@ -198,12 +203,15 @@ export async function createFacebookLiveBroadcast(
     };
   }
 
-  if (!tokenRes.grantedScopes.includes('publish_video')) {
+  if (!tokenRes.canStreamLive) {
     return {
       ok: false,
       errorCode: 'FACEBOOK_LIVE_PERMISSION_OR_ELIGIBILITY_ERROR',
-      errorMessage:
-        'Connected Facebook Page does not have publish_video permission granted. Reconnect Facebook with Full/Live permissions after enabling Live Video API in Meta App Dashboard.',
+      errorMessage: !tokenRes.hasPublishVideo
+        ? 'Connected Facebook Page does not have publish_video permission granted. Reconnect after enabling Live Video API / publish_video in Meta App Dashboard.'
+        : !tokenRes.hasGranularPageAccess
+          ? `Meta granular_scopes did not authorize "${tokenRes.pageName}" for live streaming.`
+          : 'Connected Facebook Page lacks required Page tasks (CREATE_CONTENT / MANAGE) or valid Page token.',
     };
   }
 
