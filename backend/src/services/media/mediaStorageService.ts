@@ -5,6 +5,7 @@ import {getEnv} from '../../config/env.js';
 export interface MediaStorageCapabilities {
   provider: 'none' | 'external_url';
   supportsDeviceIndexedDbStorage: boolean;
+  supportsAutomaticInstagramRelay: boolean;
   requiresExternalHttpsUrlForInstagram: boolean;
   note: string;
 }
@@ -55,6 +56,24 @@ function isBlockedResolvedIp(address: string): boolean {
   if (ipType === 4) return isPrivateOrReservedIpv4(address);
   if (ipType === 6) return isPrivateOrReservedIpv6(address);
   return true;
+}
+
+export function isBlockedHostOrIp(rawHostname: string): boolean {
+  const hostname = rawHostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !hostname ||
+    BLOCKED_HOSTNAMES.has(hostname) ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname.endsWith('.localhost')
+  ) {
+    return true;
+  }
+  const ipType = net.isIP(hostname);
+  if (ipType !== 0) {
+    return isBlockedResolvedIp(hostname);
+  }
+  return false;
 }
 
 export interface TemporaryMediaUrlValidationResult {
@@ -537,15 +556,17 @@ export function getMediaStorageCapabilities(): MediaStorageCapabilities {
     return {
       provider,
       supportsDeviceIndexedDbStorage: true,
-      requiresExternalHttpsUrlForInstagram: true,
-      note: 'Selected videos and thumbnails are stored on your device in browser IndexedDB (never on JEENEX LIVE servers, Render disk, or Firebase Storage). Instagram Graph API requires a publicly accessible HTTPS video URL or Scheduled Reminder mode.',
+      supportsAutomaticInstagramRelay: true,
+      requiresExternalHttpsUrlForInstagram: false,
+      note: 'Selected videos and thumbnails remain stored on your device in browser IndexedDB. Instagram Reels uploads stream automatically through a short-lived HTTPS relay and are deleted immediately after publishing.',
     };
   }
 
   return {
     provider: 'none',
     supportsDeviceIndexedDbStorage: true,
-    requiresExternalHttpsUrlForInstagram: true,
-    note: 'Videos and thumbnails remain stored on your device in browser IndexedDB. Provide a public HTTPS video URL or use Scheduled Reminder mode for Instagram Reels.',
+    supportsAutomaticInstagramRelay: true,
+    requiresExternalHttpsUrlForInstagram: false,
+    note: 'Videos and thumbnails remain stored on your device in browser IndexedDB. Instagram Reels uploads stream automatically through a short-lived HTTPS relay with zero permanent server storage.',
   };
 }

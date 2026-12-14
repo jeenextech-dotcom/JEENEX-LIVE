@@ -2,6 +2,7 @@ import type {
   FacebookContentPayload,
   FacebookUploadSessionPayload,
   InstagramContentPayload,
+  InstagramUploadSessionPayload,
   PlatformId,
   PlatformPublishOutcome,
   PublishingJobRecord,
@@ -12,18 +13,31 @@ import type {
   YouTubeUploadSessionPayload,
 } from '../../types/publishing.js';
 import {AppError, NotFoundError} from '../../utils/errors.js';
+import {
+  EPHEMERAL_MEDIA_TTL_MS,
+  INSTAGRAM_MAX_MEDIA_BYTES,
+  buildEphemeralInstagramDeliveryUrl,
+  deleteEphemeralInstagramMedia,
+  deleteEphemeralInstagramMediaForJob,
+  getStagedEphemeralMediaForJob,
+  resolvePublicBackendHttpsOrigin,
+} from '../media/ephemeralMediaRelayService.js';
 import type {FacebookConnectionStore} from '../platforms/facebookOAuthService.js';
 import {
   initiateFacebookUploadSession,
   publishToFacebook,
   verifyAndCompleteFacebookUpload,
 } from '../platforms/facebookPublishingService.js';
-import {publishToInstagram} from '../platforms/instagramPublishingService.js';
+import {
+  publishToInstagram,
+  verifyInstagramUploadReadiness,
+} from '../platforms/instagramPublishingService.js';
 import type {YouTubeConnectionStore} from '../platforms/youtubeOAuthService.js';
 import {
   initiateYouTubeResumableUploadSession,
   publishToYouTube,
   verifyAndCompleteYouTubeUpload,
+  type PlatformConnectionDoc,
 } from '../platforms/youtubePublishingService.js';
 import {
   validateFacebookPublishing,
@@ -64,6 +78,7 @@ export interface CreatePublishingJobInput {
   instagramContent: InstagramContentPayload;
   deferYouTubeClientUpload?: boolean;
   deferFacebookClientUpload?: boolean;
+  deferInstagramClientUpload?: boolean;
   frontendOrigin?: string | null;
 }
 
@@ -71,6 +86,7 @@ export interface ExecutionWithYouTubeSessionResult {
   job: PublishingJobRecord;
   youtubeUploadSession: YouTubeUploadSessionPayload | null;
   facebookUploadSession?: FacebookUploadSessionPayload | null;
+  instagramUploadSession?: InstagramUploadSessionPayload | null;
 }
 
 export interface PublishExecutionOptions {
@@ -78,10 +94,15 @@ export interface PublishExecutionOptions {
   adapters?: PlatformPublishAdapters;
   deferYouTubeClientUpload?: boolean;
   deferFacebookClientUpload?: boolean;
+  deferInstagramClientUpload?: boolean;
   frontendOrigin?: string | null;
   youtubeConnectionStore?: YouTubeConnectionStore;
   facebookConnectionStore?: FacebookConnectionStore;
+  loadInstagramConnection?: (userId: string) => Promise<PlatformConnectionDoc | null>;
   fetchFn?: typeof fetch;
+  publicRelayOrigin?: string | null;
+  mediaRelayRoutePrefix?: string;
+  allowInsecureRelayForTest?: boolean;
 }
 
 function isPlatformAlreadyCompleted(
@@ -104,6 +125,7 @@ async function runSinglePlatform(
   outcome: PlatformPublishOutcome;
   youtubeUploadSession?: YouTubeUploadSessionPayload | null;
   facebookUploadSession?: FacebookUploadSessionPayload | null;
+  instagramUploadSession?: InstagramUploadSessionPayload | null;
   markUploading?: boolean;
 }> {
   // Prevent duplicate publishing if platform already succeeded or was natively scheduled on this job
@@ -314,12 +336,69 @@ async function runSinglePlatform(
     };
   }
 
-  const outcome = await adapters.instagram({
-    userId: job.userId,
-    sourceType: job.sourceType,
-    videoFileReference: job.videoFileReference,
-    content: job.instagramContent,
-  });
+  if (options.deferInstagramClientUpload) {
+    try {
+      resolvePublicBackendHttpsOrigin({
+        explicitOrigin: options.publicRelayOrigin,
+        allowHttpForLocalTest: options.allowInsecureRelayForTest,
+      });
+    } catch (error) {
+      const appErr = error instanceof AppError ? error : null;
+      return {
+        outcome: {
+          platform: 'instagram',
+          status: 'integration_pending',
+          postId: null,
+          publishedUrl: null,
+          errorCode: appErr?.code ?? 'INSTAGRAM_PUBLIC_BACKEND_URL_REQUIRED',
+          errorMessage:
+            appErr?.message ??
+            'Backend public HTTPS URL is required for automatic Instagram Reels delivery.',
+        },
+      };
+    }
+
+    const readiness = await verifyInstagramUploadReadiness(
+      job.userId,
+      job.instagramContent,
+      {loadConnection: options.loadInstagramConnection}
+    );
+    if (!readiness.ready) {
+      return {outcome: readiness.outcome};
+    }
+
+    return {
+      markUploading: true,
+      instagramUploadSession: {
+        jobId: job.jobId,
+        accountId: readiness.igUserId,
+        accountHandle: readiness.accountHandle,
+        maxFileSizeBytes: INSTAGRAM_MAX_MEDIA_BYTES,
+        expiresInMinutes: Math.round(EPHEMERAL_MEDIA_TTL_MS / 60_000),
+      },
+      outcome: {
+        platform: 'instagram',
+        status: 'integration_pending',
+        postId: null,
+        publishedUrl: null,
+        errorCode: null,
+        errorMessage: null,
+      },
+    };
+  }
+
+  const outcome = await adapters.instagram(
+    {
+      userId: job.userId,
+      sourceType: job.sourceType,
+      videoFileReference: job.videoFileReference,
+      content: job.instagramContent,
+    },
+    {
+      loadConnection: options.loadInstagramConnection,
+      fetchFn: options.fetchFn,
+    }
+  );
   return {outcome};
 }
 
@@ -337,6 +416,7 @@ async function executePlatformsConcurrently(
 
   let youtubeUploadSession: YouTubeUploadSessionPayload | null = null;
   let facebookUploadSession: FacebookUploadSessionPayload | null = null;
+  let instagramUploadSession: InstagramUploadSessionPayload | null = null;
 
   for (let idx = 0; idx < platformsToRun.length; idx++) {
     const platform = platformsToRun[idx];
@@ -352,6 +432,7 @@ async function executePlatformsConcurrently(
         markUploading,
         youtubeUploadSession: session,
         facebookUploadSession: fbSession,
+        instagramUploadSession: igSession,
       } = settled.value;
       if (platform === 'youtube' && markUploading && session) {
         youtubeUploadSession = session;
@@ -415,6 +496,23 @@ async function executePlatformsConcurrently(
         continue;
       }
 
+      if (platform === 'instagram' && markUploading && igSession) {
+        instagramUploadSession = igSession;
+        job.platformStatuses.instagram = 'uploading';
+        job.instagramContent = {
+          ...job.instagramContent,
+          accountId: igSession.accountId,
+          accountHandle: igSession.accountHandle,
+        };
+        job.retryInformation.instagram = {
+          attempts: prevRetry.attempts + 1,
+          lastError: null,
+          lastErrorCode: null,
+          lastAttemptAt: now,
+        };
+        continue;
+      }
+
       job.platformStatuses[platform] = outcome.status;
       if (outcome.status === 'published' || outcome.status === 'scheduled') {
         job.platformPostIds[platform] = outcome.postId;
@@ -463,7 +561,12 @@ async function executePlatformsConcurrently(
     platformStatuses: job.platformStatuses,
   });
 
-  return {job, youtubeUploadSession, facebookUploadSession};
+  return {
+    job,
+    youtubeUploadSession,
+    facebookUploadSession,
+    instagramUploadSession,
+  };
 }
 
 export async function createAndExecutePublishingJobWithSession(
@@ -476,6 +579,8 @@ export async function createAndExecutePublishingJobWithSession(
     options.deferYouTubeClientUpload ?? input.deferYouTubeClientUpload ?? false;
   const deferFacebookClientUpload =
     options.deferFacebookClientUpload ?? input.deferFacebookClientUpload ?? false;
+  const deferInstagramClientUpload =
+    options.deferInstagramClientUpload ?? input.deferInstagramClientUpload ?? false;
   const frontendOrigin = options.frontendOrigin ?? input.frontendOrigin ?? null;
 
   if (input.idempotencyKey) {
@@ -484,7 +589,12 @@ export async function createAndExecutePublishingJobWithSession(
       input.idempotencyKey
     );
     if (existing) {
-      return {job: existing, youtubeUploadSession: null, facebookUploadSession: null};
+      return {
+        job: existing,
+        youtubeUploadSession: null,
+        facebookUploadSession: null,
+        instagramUploadSession: null,
+      };
     }
   }
 
@@ -557,7 +667,12 @@ export async function createAndExecutePublishingJobWithSession(
       jobId: job.jobId,
       sourceType: job.sourceType,
     });
-    return {job, youtubeUploadSession: null, facebookUploadSession: null};
+    return {
+      job,
+      youtubeUploadSession: null,
+      facebookUploadSession: null,
+      instagramUploadSession: null,
+    };
   }
 
   const enabledPlatforms = ALL_PLATFORMS.filter((platform) => enabledMap[platform]);
@@ -565,6 +680,7 @@ export async function createAndExecutePublishingJobWithSession(
     ...options,
     deferYouTubeClientUpload,
     deferFacebookClientUpload,
+    deferInstagramClientUpload,
     frontendOrigin,
   });
 }
@@ -614,12 +730,18 @@ export async function retryPublishingJobPlatformsWithSession(
       status === 'integration_pending' ||
       status === 'draft' ||
       status === 'waiting' ||
-      ((platform === 'youtube' || platform === 'facebook') && status === 'uploading')
+      ((platform === 'youtube' || platform === 'facebook' || platform === 'instagram') &&
+        status === 'uploading')
     );
   });
 
   if (platformsToRetry.length === 0) {
-    return {job, youtubeUploadSession: null, facebookUploadSession: null};
+    return {
+      job,
+      youtubeUploadSession: null,
+      facebookUploadSession: null,
+      instagramUploadSession: null,
+    };
   }
 
   return executePlatformsConcurrently(job, platformsToRetry, adapters, store, options);
@@ -997,6 +1119,227 @@ export async function failFacebookClientUpload(
   await store.appendAuditLog(userId, 'FACEBOOK_VIDEO_UPLOAD_FAILED', {
     jobId: updatedJob.jobId,
     errorCode: failure.errorCode ?? 'FACEBOOK_UPLOAD_FAILED',
+  });
+
+  return updatedJob;
+}
+
+const inFlightInstagramPublishes = new Set<string>();
+
+export async function publishStagedInstagramMedia(
+  jobId: string,
+  userId: string,
+  options: {
+    store?: PublishingStore;
+    adapters?: PlatformPublishAdapters;
+    loadInstagramConnection?: (userId: string) => Promise<PlatformConnectionDoc | null>;
+    fetchFn?: typeof fetch;
+    publicRelayOrigin?: string | null;
+    mediaRelayRoutePrefix?: string;
+    allowInsecureRelayForTest?: boolean;
+    maxPollAttempts?: number;
+    pollIntervalMs?: number;
+  } = {}
+): Promise<PublishingJobRecord> {
+  const publishLockKey = `${userId}:${jobId}`;
+  if (inFlightInstagramPublishes.has(publishLockKey)) {
+    throw new AppError(
+      'An Instagram Reel publish for this job is already in progress.',
+      {
+        statusCode: 409,
+        code: 'INSTAGRAM_PUBLISH_IN_PROGRESS',
+        expose: true,
+      }
+    );
+  }
+
+  inFlightInstagramPublishes.add(publishLockKey);
+  try {
+    const store = options.store ?? defaultPublishingStore;
+    const job = await store.getJobById(jobId);
+    if (!job || job.userId !== userId) {
+      throw new NotFoundError('Publishing job was not found.');
+    }
+
+    if (!job.instagramContent.enabled) {
+      throw new AppError('Instagram is not enabled on this publishing job.', {
+        statusCode: 400,
+        code: 'INSTAGRAM_NOT_ENABLED_ON_JOB',
+        expose: true,
+      });
+    }
+
+    if (isPlatformAlreadyCompleted(job, 'instagram')) {
+      await deleteEphemeralInstagramMediaForJob(userId, jobId);
+      return job;
+    }
+
+    const staged = getStagedEphemeralMediaForJob(userId, jobId);
+    if (!staged) {
+      throw new AppError(
+        'Uploaded Instagram video was not found or expired before publishing. Please retry publishing.',
+        {
+          statusCode: 410,
+          code: 'INSTAGRAM_STAGED_MEDIA_MISSING',
+          expose: true,
+        }
+      );
+    }
+
+    const internalDeliveryUrl = buildEphemeralInstagramDeliveryUrl({
+      mediaId: staged.mediaId,
+      token: staged.token,
+      publicOrigin: options.publicRelayOrigin,
+      mediaRoutePrefix: options.mediaRelayRoutePrefix,
+      allowHttpForLocalTest: options.allowInsecureRelayForTest,
+    });
+
+    const adapter = options.adapters?.instagram ?? publishToInstagram;
+    let outcome: PlatformPublishOutcome;
+
+    try {
+      outcome = await adapter(
+        {
+          userId,
+          sourceType: job.sourceType,
+          videoFileReference: {
+            ...job.videoFileReference,
+            fileSizeBytes: staged.fileSizeBytes,
+            mimeType: staged.mimeType,
+            temporaryMediaUrl: internalDeliveryUrl,
+          },
+          content: job.instagramContent,
+        },
+        {
+          loadConnection: options.loadInstagramConnection,
+          fetchFn: options.fetchFn,
+          maxPollAttempts: options.maxPollAttempts ?? 45,
+          pollIntervalMs: options.pollIntervalMs ?? 3000,
+          ...(options.allowInsecureRelayForTest
+            ? {allowInsecureRelayUrlForTest: true}
+            : {}),
+        }
+      );
+    } finally {
+      await deleteEphemeralInstagramMedia(staged.mediaId);
+    }
+
+    const now = new Date().toISOString();
+    const nextPlatformStatuses = {
+      ...job.platformStatuses,
+      instagram: outcome.status,
+    };
+    const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+    const updatedJob: PublishingJobRecord = {
+      ...job,
+      platformStatuses: nextPlatformStatuses,
+      platformPostIds: {
+        ...job.platformPostIds,
+        instagram:
+          outcome.status === 'published' || outcome.status === 'scheduled'
+            ? outcome.postId
+            : job.platformPostIds.instagram,
+      },
+      publishedUrls: {
+        ...job.publishedUrls,
+        instagram:
+          outcome.status === 'published' || outcome.status === 'scheduled'
+            ? outcome.publishedUrl
+            : job.publishedUrls.instagram,
+      },
+      retryInformation: {
+        ...job.retryInformation,
+        instagram:
+          outcome.status === 'published' || outcome.status === 'scheduled'
+            ? {
+                ...job.retryInformation.instagram,
+                lastError: null,
+                lastErrorCode: null,
+                lastAttemptAt: now,
+              }
+            : {
+                ...job.retryInformation.instagram,
+                lastError: (outcome.errorMessage ?? 'Instagram Reels publishing failed.').slice(
+                  0,
+                  300
+                ),
+                lastErrorCode: outcome.errorCode ?? 'INSTAGRAM_PUBLISH_FAILED',
+                lastAttemptAt: now,
+              },
+      },
+      overallStatus: nextOverallStatus,
+      updatedAt: now,
+      completedAt: nextOverallStatus === 'published' ? now : job.completedAt,
+    };
+
+    await store.saveJob(updatedJob);
+    await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+    await store.appendAuditLog(
+      userId,
+      outcome.status === 'published'
+        ? 'INSTAGRAM_REEL_PUBLISHED'
+        : 'INSTAGRAM_REEL_PUBLISH_FAILED',
+      {
+        jobId: updatedJob.jobId,
+        postId: outcome.postId,
+        errorCode: outcome.errorCode,
+      }
+    );
+
+    return updatedJob;
+  } finally {
+    inFlightInstagramPublishes.delete(publishLockKey);
+  }
+}
+
+export async function failInstagramClientUpload(
+  jobId: string,
+  userId: string,
+  failure: {errorCode?: string; errorMessage: string},
+  options: {store?: PublishingStore} = {}
+): Promise<PublishingJobRecord> {
+  const store = options.store ?? defaultPublishingStore;
+  const job = await store.getJobById(jobId);
+  if (!job || job.userId !== userId) {
+    throw new NotFoundError('Publishing job was not found.');
+  }
+
+  await deleteEphemeralInstagramMediaForJob(userId, jobId);
+
+  if (isPlatformAlreadyCompleted(job, 'instagram')) {
+    return job;
+  }
+
+  const now = new Date().toISOString();
+  const nextPlatformStatuses = {
+    ...job.platformStatuses,
+    instagram: 'failed' as const,
+  };
+  const nextOverallStatus = computeOverallJobStatus(nextPlatformStatuses);
+
+  const updatedJob: PublishingJobRecord = {
+    ...job,
+    platformStatuses: nextPlatformStatuses,
+    retryInformation: {
+      ...job.retryInformation,
+      instagram: {
+        ...job.retryInformation.instagram,
+        lastError: failure.errorMessage.slice(0, 300),
+        lastErrorCode: failure.errorCode ?? 'INSTAGRAM_UPLOAD_FAILED',
+        lastAttemptAt: now,
+      },
+    },
+    overallStatus: nextOverallStatus,
+    updatedAt: now,
+    completedAt: null,
+  };
+
+  await store.saveJob(updatedJob);
+  await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+  await store.appendAuditLog(userId, 'INSTAGRAM_REEL_UPLOAD_FAILED', {
+    jobId: updatedJob.jobId,
+    errorCode: failure.errorCode ?? 'INSTAGRAM_UPLOAD_FAILED',
   });
 
   return updatedJob;

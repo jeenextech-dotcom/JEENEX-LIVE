@@ -126,6 +126,14 @@ export interface InstagramContentPayload {
   coverImageName?: string | null;
 }
 
+export interface InstagramUploadSessionPayload {
+  jobId: string;
+  accountId: string;
+  accountHandle: string;
+  maxFileSizeBytes: number;
+  expiresInMinutes: number;
+}
+
 export interface PlatformRetryEntry {
   attempts: number;
   lastError: string | null;

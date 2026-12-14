@@ -290,11 +290,17 @@ export function validatePublishingClient(params: {
       if (video.width && video.height && !isVertical) {
         errs.push('Instagram Reels require a vertical aspect ratio (9:16 recommended).');
       }
-      const urlCheck = validateTemporaryMediaUrlClient(video.temporaryMediaUrl);
-      if (!urlCheck.valid && urlCheck.reason) {
-        errs.push(
-          `${urlCheck.reason} Browser IndexedDB storage alone cannot be fetched by Instagram servers.`
-        );
+      const normalizedMime = (video.mimeType || '').split(';')[0]?.trim().toLowerCase() ?? '';
+      const lowerName = (video.fileName || '').trim().toLowerCase();
+      const isSupportedContainer =
+        normalizedMime === 'video/mp4' ||
+        normalizedMime === 'video/x-m4v' ||
+        normalizedMime === 'video/quicktime' ||
+        lowerName.endsWith('.mp4') ||
+        lowerName.endsWith('.m4v') ||
+        lowerName.endsWith('.mov');
+      if (!isSupportedContainer) {
+        errs.push('Instagram Reels require an MP4 or MOV video file.');
       }
     }
     const fullCaption = [instagramContent.caption.trim(), instagramContent.hashtags.join(' ')]

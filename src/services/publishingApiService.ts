@@ -17,6 +17,7 @@ import type {
   FacebookContentPayload,
   FacebookUploadSessionPayload,
   InstagramContentPayload,
+  InstagramUploadSessionPayload,
   JobOverallStatus,
   PlatformPublishStatus,
   PublishingJobRecord,
@@ -42,6 +43,11 @@ import {
   isFirebaseConfigured,
 } from './firebaseClient';
 import {getCurrentFirebaseIdToken} from './googleAuthService';
+import {
+  INSTAGRAM_STAGE_LABELS,
+  uploadVideoFileToInstagramRelay,
+  type InstagramUploadProgress,
+} from './instagramService';
 import {validatePublishingClient} from './mediaValidationService';
 import {
   uploadVideoFileToYouTubeResumableUrl,
@@ -98,6 +104,7 @@ export interface SubmitPublishingJobParams {
   onYouTubeThumbnailWarning?: (warningMessage: string) => void;
   onFacebookProgress?: (progress: FacebookUploadProgress) => void;
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
+  onInstagramProgress?: (progress: InstagramUploadProgress) => void;
 }
 
 export interface RetryPublishingJobOptions {
@@ -107,11 +114,13 @@ export interface RetryPublishingJobOptions {
   onYouTubeThumbnailWarning?: (warningMessage: string) => void;
   onFacebookProgress?: (progress: FacebookUploadProgress) => void;
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
+  onInstagramProgress?: (progress: InstagramUploadProgress) => void;
 }
 
 export interface MediaStorageCapabilitiesResponse {
   provider: 'none' | 'external_url';
   supportsDeviceIndexedDbStorage: boolean;
+  supportsAutomaticInstagramRelay?: boolean;
   requiresExternalHttpsUrlForInstagram: boolean;
   note: string;
 }
@@ -322,10 +331,11 @@ export async function fetchUserPublishingJobsFromCloud(
 
 export async function fetchMediaStorageCapabilities(): Promise<MediaStorageCapabilitiesResponse> {
   const fallback: MediaStorageCapabilitiesResponse = {
-    provider: 'external_url',
+    provider: 'none',
     supportsDeviceIndexedDbStorage: true,
-    requiresExternalHttpsUrlForInstagram: true,
-    note: 'Videos and thumbnails are stored locally in your browser (IndexedDB). Instagram Graph API requires a public HTTPS video URL.',
+    supportsAutomaticInstagramRelay: true,
+    requiresExternalHttpsUrlForInstagram: false,
+    note: 'Videos and thumbnails are stored locally in your browser (IndexedDB). Instagram Reels publish automatically without manual HTTPS URLs.',
   };
 
   const baseUrl = getBackendApiBaseUrl();
@@ -928,9 +938,192 @@ async function runBrowserFacebookUploadSequence(params: {
   }
 }
 
+export async function completeInstagramPublishViaBackend(params: {
+  jobId: string;
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API is required to publish Instagram Reel.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/instagram/publish`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(
+        response,
+        'Failed to publish Reel to Instagram'
+      )
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+
+  if (!json.success || !json.data?.job) {
+    throw new Error('Backend returned invalid response publishing Instagram Reel.');
+  }
+  return json.data.job;
+}
+
+export async function failInstagramUploadViaBackend(params: {
+  jobId: string;
+  errorCode?: string;
+  errorMessage: string;
+}): Promise<PublishingJobRecord | null> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+
+  try {
+    const response = await fetch(
+      `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/instagram/fail`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          errorCode: params.errorCode,
+          errorMessage: params.errorMessage.slice(0, 380),
+        }),
+      }
+    );
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      success: boolean;
+      data?: {job?: PublishingJobRecord};
+    };
+    return json.success && json.data?.job ? json.data.job : null;
+  } catch {
+    return null;
+  }
+}
+
+async function runBrowserInstagramUploadSequence(params: {
+  job: PublishingJobRecord;
+  session: InstagramUploadSessionPayload;
+  videoFile: File;
+  onInstagramProgress?: (progress: InstagramUploadProgress) => void;
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend authentication required for automatic Instagram Reel publishing.');
+  }
+
+  try {
+    await uploadVideoFileToInstagramRelay({
+      backendBaseUrl: baseUrl,
+      jobId: params.job.jobId,
+      idToken,
+      file: params.videoFile,
+      fileName: params.videoFile.name || params.job.videoFileReference.fileName,
+      mimeType: params.videoFile.type || params.job.videoFileReference.mimeType,
+      onProgress: params.onInstagramProgress,
+    });
+
+    params.onInstagramProgress?.({
+      phase: 'publishing',
+      stageLabel: INSTAGRAM_STAGE_LABELS.publishing,
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message: 'Publishing Reel to Instagram...',
+    });
+
+    const completedJob = await completeInstagramPublishViaBackend({
+      jobId: params.job.jobId,
+    });
+
+    if (completedJob.platformStatuses.instagram === 'published') {
+      params.onInstagramProgress?.({
+        phase: 'completed',
+        stageLabel: INSTAGRAM_STAGE_LABELS.completed,
+        percent: 100,
+        bytesUploaded: params.videoFile.size,
+        totalBytes: params.videoFile.size,
+        message: 'Published Successfully to Instagram Reels.',
+      });
+    } else {
+      params.onInstagramProgress?.({
+        phase: 'failed',
+        stageLabel: INSTAGRAM_STAGE_LABELS.failed,
+        percent: 0,
+        bytesUploaded: 0,
+        totalBytes: params.videoFile.size,
+        message:
+          completedJob.retryInformation.instagram.lastError ??
+          'Publishing Failed on Instagram Reels.',
+      });
+    }
+
+    return completedJob;
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message
+        : 'Automatic Instagram Reels upload failed.';
+
+    params.onInstagramProgress?.({
+      phase: 'failed',
+      stageLabel: INSTAGRAM_STAGE_LABELS.failed,
+      percent: 0,
+      bytesUploaded: 0,
+      totalBytes: params.videoFile.size,
+      message,
+    });
+
+    const failedBackendJob = await failInstagramUploadViaBackend({
+      jobId: params.job.jobId,
+      errorCode: 'INSTAGRAM_AUTO_UPLOAD_FAILED',
+      errorMessage: message,
+    });
+
+    if (failedBackendJob) {
+      return failedBackendJob;
+    }
+
+    const now = new Date().toISOString();
+    const nextStatuses = {
+      ...params.job.platformStatuses,
+      instagram: 'failed' as const,
+    };
+    return {
+      ...params.job,
+      platformStatuses: nextStatuses,
+      retryInformation: {
+        ...params.job.retryInformation,
+        instagram: {
+          ...params.job.retryInformation.instagram,
+          lastError: message,
+          lastErrorCode: 'INSTAGRAM_AUTO_UPLOAD_FAILED',
+          lastAttemptAt: now,
+        },
+      },
+      overallStatus: computeOverallStatus(nextStatuses),
+      updatedAt: now,
+    };
+  }
+}
+
 function mergeConcurrentUploadJobs(
   baseJob: PublishingJobRecord,
-  updates: Array<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+  updates: Array<{platform: PlatformId; job: PublishingJobRecord}>
 ): PublishingJobRecord {
   if (updates.length === 0) return baseJob;
   if (updates.length === 1) return updates[0]!.job;
@@ -943,6 +1136,8 @@ function mergeConcurrentUploadJobs(
         platform === 'youtube' ? job.youtubeContent : merged.youtubeContent,
       facebookContent:
         platform === 'facebook' ? job.facebookContent : merged.facebookContent,
+      instagramContent:
+        platform === 'instagram' ? job.instagramContent : merged.instagramContent,
       platformStatuses: {
         ...merged.platformStatuses,
         [platform]: job.platformStatuses[platform],
@@ -997,7 +1192,9 @@ export async function submitPublishingJobToBackendOrHonestLocal(
 
   const needsBrowserVideoFile =
     params.mode === 'publish' &&
-    (params.youtubeContent.enabled || params.facebookContent.enabled);
+    (params.youtubeContent.enabled ||
+      params.facebookContent.enabled ||
+      params.instagramContent.enabled);
 
   const {videoFile, thumbnailFile} = needsBrowserVideoFile
     ? await resolveLocalUploadFiles({
@@ -1020,6 +1217,9 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       const willUploadFacebookFromBrowser = Boolean(
         params.mode === 'publish' && params.facebookContent.enabled && videoFile
       );
+      const willUploadInstagramFromBrowser = Boolean(
+        params.mode === 'publish' && params.instagramContent.enabled && videoFile
+      );
 
       if (willUploadYouTubeFromBrowser) {
         params.onYouTubeProgress?.({
@@ -1037,6 +1237,16 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           bytesUploaded: 0,
           totalBytes: videoFile!.size,
           message: 'Initiating Facebook Page upload session...',
+        });
+      }
+      if (willUploadInstagramFromBrowser) {
+        params.onInstagramProgress?.({
+          phase: 'preparing',
+          stageLabel: INSTAGRAM_STAGE_LABELS.preparing,
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Preparing Video for Instagram Reels...',
         });
       }
 
@@ -1057,6 +1267,7 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           instagramContent: params.instagramContent,
           deferYouTubeClientUpload: willUploadYouTubeFromBrowser,
           deferFacebookClientUpload: willUploadFacebookFromBrowser,
+          deferInstagramClientUpload: willUploadInstagramFromBrowser,
         }),
       });
       if (response.ok) {
@@ -1066,14 +1277,32 @@ export async function submitPublishingJobToBackendOrHonestLocal(
             job?: PublishingJobRecord;
             youtubeUploadSession?: YouTubeUploadSessionPayload;
             facebookUploadSession?: FacebookUploadSessionPayload;
+            instagramUploadSession?: InstagramUploadSessionPayload;
           };
         };
         if (json.success && json.data?.job) {
           const initialJob = json.data.job;
           await linkDeviceMediaToJob(params.userId, deviceMediaIds, initialJob.jobId);
 
+          if (
+            willUploadInstagramFromBrowser &&
+            !json.data.instagramUploadSession &&
+            initialJob.platformStatuses.instagram !== 'published'
+          ) {
+            params.onInstagramProgress?.({
+              phase: 'failed',
+              stageLabel: INSTAGRAM_STAGE_LABELS.failed,
+              percent: 0,
+              bytesUploaded: 0,
+              totalBytes: videoFile!.size,
+              message:
+                initialJob.retryInformation.instagram.lastError ??
+                'Instagram account is not ready for automatic Reel publishing.',
+            });
+          }
+
           const uploadTasks: Array<
-            Promise<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+            Promise<{platform: PlatformId; job: PublishingJobRecord}>
           > = [];
 
           if (json.data.youtubeUploadSession && videoFile) {
@@ -1101,6 +1330,18 @@ export async function submitPublishingJobToBackendOrHonestLocal(
                 onFacebookProgress: params.onFacebookProgress,
                 onFacebookThumbnailWarning: params.onFacebookThumbnailWarning,
               }).then((job) => ({platform: 'facebook', job}))
+            );
+          }
+
+          if (json.data.instagramUploadSession && videoFile) {
+            const igSession = json.data.instagramUploadSession;
+            uploadTasks.push(
+              runBrowserInstagramUploadSequence({
+                job: initialJob,
+                session: igSession,
+                videoFile,
+                onInstagramProgress: params.onInstagramProgress,
+              }).then((job) => ({platform: 'instagram', job}))
             );
           }
 
@@ -1265,8 +1506,9 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
 
   const shouldUploadYouTube = targetPlatforms.includes('youtube');
   const shouldUploadFacebook = targetPlatforms.includes('facebook');
+  const shouldUploadInstagram = targetPlatforms.includes('instagram');
   const {videoFile, thumbnailFile} =
-    shouldUploadYouTube || shouldUploadFacebook
+    shouldUploadYouTube || shouldUploadFacebook || shouldUploadInstagram
       ? await resolveLocalUploadFiles({
           userId: job.userId,
           videoFile: options.localVideoFile,
@@ -1280,6 +1522,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
     try {
       const deferYouTube = Boolean(shouldUploadYouTube && videoFile);
       const deferFacebook = Boolean(shouldUploadFacebook && videoFile);
+      const deferInstagram = Boolean(shouldUploadInstagram && videoFile);
       if (deferYouTube) {
         options.onYouTubeProgress?.({
           phase: 'initiating',
@@ -1298,6 +1541,16 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
           message: 'Initiating Facebook retry upload session...',
         });
       }
+      if (deferInstagram) {
+        options.onInstagramProgress?.({
+          phase: 'preparing',
+          stageLabel: INSTAGRAM_STAGE_LABELS.preparing,
+          percent: 0,
+          bytesUploaded: 0,
+          totalBytes: videoFile!.size,
+          message: 'Preparing Video for Instagram Reels...',
+        });
+      }
 
       const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/${job.jobId}/retry`, {
         method: 'POST',
@@ -1309,6 +1562,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
           platforms: targetPlatforms,
           deferYouTubeClientUpload: deferYouTube,
           deferFacebookClientUpload: deferFacebook,
+          deferInstagramClientUpload: deferInstagram,
         }),
       });
       if (response.ok) {
@@ -1318,12 +1572,30 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
             job?: PublishingJobRecord;
             youtubeUploadSession?: YouTubeUploadSessionPayload;
             facebookUploadSession?: FacebookUploadSessionPayload;
+            instagramUploadSession?: InstagramUploadSessionPayload;
           };
         };
         if (json.success && json.data?.job) {
           const initialJob = json.data.job;
+          if (
+            deferInstagram &&
+            !json.data.instagramUploadSession &&
+            initialJob.platformStatuses.instagram !== 'published'
+          ) {
+            options.onInstagramProgress?.({
+              phase: 'failed',
+              stageLabel: INSTAGRAM_STAGE_LABELS.failed,
+              percent: 0,
+              bytesUploaded: 0,
+              totalBytes: videoFile!.size,
+              message:
+                initialJob.retryInformation.instagram.lastError ??
+                'Instagram account is not ready for automatic Reel publishing.',
+            });
+          }
+
           const uploadTasks: Array<
-            Promise<{platform: 'youtube' | 'facebook'; job: PublishingJobRecord}>
+            Promise<{platform: PlatformId; job: PublishingJobRecord}>
           > = [];
 
           if (json.data.youtubeUploadSession && videoFile) {
@@ -1351,6 +1623,18 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
                 onFacebookProgress: options.onFacebookProgress,
                 onFacebookThumbnailWarning: options.onFacebookThumbnailWarning,
               }).then((updated) => ({platform: 'facebook', job: updated}))
+            );
+          }
+
+          if (json.data.instagramUploadSession && videoFile) {
+            const igSession = json.data.instagramUploadSession;
+            uploadTasks.push(
+              runBrowserInstagramUploadSequence({
+                job: initialJob,
+                session: igSession,
+                videoFile,
+                onInstagramProgress: options.onInstagramProgress,
+              }).then((updated) => ({platform: 'instagram', job: updated}))
             );
           }
 

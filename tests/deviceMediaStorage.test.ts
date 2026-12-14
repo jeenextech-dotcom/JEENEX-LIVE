@@ -307,8 +307,8 @@ test('allows YouTube & Facebook with device-only storage while requiring public 
   assert.equal(ytFbResult.checks.youtube.valid, true);
   assert.equal(ytFbResult.checks.facebook.valid, true);
 
-  // Instagram must NOT pass validation with only IndexedDB/local_device_reference
-  const igMissingUrl = validatePublishingClient({
+  // Instagram passes automatically with IndexedDB/local_device_reference (no manual HTTPS URL required)
+  const igAutoRelay = validatePublishingClient({
     sourceType: 'short',
     video: deviceOnlyVideo,
     platforms: CONNECTED_PLATFORMS,
@@ -336,20 +336,16 @@ test('allows YouTube & Facebook with device-only storage while requiring public 
       shareToFeed: true,
     },
   });
-  assert.equal(igMissingUrl.valid, false);
-  assert.equal(igMissingUrl.checks.instagram.valid, false);
-  assert.match(
-    igMissingUrl.checks.instagram.errors.join(' '),
-    /Browser IndexedDB storage alone cannot be fetched by Instagram servers/i
-  );
+  assert.equal(igAutoRelay.valid, true);
+  assert.equal(igAutoRelay.checks.instagram.valid, true);
 
-  // Instagram passes once a public HTTPS temporaryMediaUrl is supplied
-  const igWithHttpsUrl = validatePublishingClient({
+  // Instagram still validates container format (rejects WebM for Reels)
+  const igWebmRejected = validatePublishingClient({
     sourceType: 'short',
     video: {
       ...deviceOnlyVideo,
-      storageProvider: 'external_url',
-      temporaryMediaUrl: 'https://cdn.example.com/reel.mp4',
+      fileName: 'clip.webm',
+      mimeType: 'video/webm',
     },
     platforms: CONNECTED_PLATFORMS,
     youtubeContent: {
@@ -376,6 +372,10 @@ test('allows YouTube & Facebook with device-only storage while requiring public 
       shareToFeed: true,
     },
   });
-  assert.equal(igWithHttpsUrl.valid, true);
-  assert.equal(igWithHttpsUrl.checks.instagram.valid, true);
+  assert.equal(igWebmRejected.valid, false);
+  assert.equal(igWebmRejected.checks.instagram.valid, false);
+  assert.match(
+    igWebmRejected.checks.instagram.errors.join(' '),
+    /MP4 or MOV/i
+  );
 });

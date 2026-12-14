@@ -7,6 +7,7 @@ import {
   ShieldAlert,
 } from 'lucide-react';
 import type {FacebookUploadProgress} from '../services/facebookService';
+import type {InstagramUploadProgress} from '../services/instagramService';
 import {formatFileSize} from '../services/mediaValidationService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {PlatformId} from '../types/app';
@@ -18,6 +19,7 @@ interface PublishStatusCardProps {
   retryingPlatform?: PlatformId | null;
   youtubeUploadProgress?: YouTubeUploadProgress | null;
   facebookUploadProgress?: FacebookUploadProgress | null;
+  instagramUploadProgress?: InstagramUploadProgress | null;
   onRetryPlatform: (job: PublishingJobRecord, platform: PlatformId) => void;
 }
 
@@ -91,6 +93,7 @@ export function PublishStatusCard({
   retryingPlatform = null,
   youtubeUploadProgress = null,
   facebookUploadProgress = null,
+  instagramUploadProgress = null,
   onRetryPlatform,
 }: PublishStatusCardProps) {
   return (
@@ -113,7 +116,42 @@ export function PublishStatusCard({
       <div className="space-y-3">
         {PLATFORMS.map((platform) => {
           const status = job.platformStatuses[platform];
-          const badge = getStatusBadge(status);
+          const showInstagramProgress =
+            platform === 'instagram' &&
+            instagramUploadProgress &&
+            (instagramUploadProgress.phase === 'preparing' ||
+              instagramUploadProgress.phase === 'uploading' ||
+              instagramUploadProgress.phase === 'ready' ||
+              instagramUploadProgress.phase === 'publishing');
+
+          const badge = (() => {
+            if (platform === 'instagram') {
+              if (showInstagramProgress && instagramUploadProgress) {
+                return {
+                  label: instagramUploadProgress.stageLabel,
+                  classes:
+                    instagramUploadProgress.phase === 'publishing' ||
+                    instagramUploadProgress.phase === 'ready'
+                      ? 'bg-[#0A1E4D] text-white'
+                      : 'bg-[#FF6A00] text-white',
+                };
+              }
+              if (status === 'published') {
+                return {
+                  label: 'Published Successfully',
+                  classes: 'bg-[#0D47A1] text-white',
+                };
+              }
+              if (status === 'failed') {
+                return {
+                  label: 'Publishing Failed',
+                  classes: 'bg-[#E53935] text-white',
+                };
+              }
+            }
+            return getStatusBadge(status);
+          })();
+
           const publishedUrl = job.publishedUrls[platform];
           const retryInfo = job.retryInformation[platform];
           const canRetry =
@@ -138,7 +176,9 @@ export function PublishStatusCard({
             ? youtubeUploadProgress
             : showFacebookProgress
               ? facebookUploadProgress
-              : null;
+              : showInstagramProgress
+                ? instagramUploadProgress
+                : null;
 
           return (
             <div

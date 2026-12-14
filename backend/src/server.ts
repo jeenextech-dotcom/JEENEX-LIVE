@@ -3,10 +3,12 @@ import {getEnv} from './config/env.js';
 import {closePool} from './db/pool.js';
 import {getSharedLiveSessionCoordinator} from './services/live/liveSessionService.js';
 import {attachLiveWebSocketServer} from './services/live/liveWebSocketServer.js';
+import {cleanupOrphanedEphemeralRelayDirectory} from './services/media/ephemeralMediaRelayService.js';
 import {logger} from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
   const env = getEnv();
+  await cleanupOrphanedEphemeralRelayDirectory().catch(() => undefined);
   const app = createApp();
   const coordinator = getSharedLiveSessionCoordinator();
 
@@ -20,11 +22,16 @@ async function bootstrap(): Promise<void> {
     });
   });
 
+  // Allow up to 15 minutes for browser video uploads / Meta container ingestion while keeping Slowloris header guard
+  server.requestTimeout = 15 * 60 * 1000;
+  server.headersTimeout = 60 * 1000;
+
   attachLiveWebSocketServer(server, coordinator);
 
   const shutdown = async (signal: string) => {
     logger.info('Shutdown signal received', {signal});
     await coordinator.stopAllActiveRelaysOnShutdown().catch(() => undefined);
+    await cleanupOrphanedEphemeralRelayDirectory().catch(() => undefined);
     server.close(async () => {
       try {
         await closePool();

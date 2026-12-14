@@ -1,5 +1,5 @@
 import {ChangeEvent, useState} from 'react';
-import {Film, HardDrive, ImagePlus, Link2, Trash2, UploadCloud} from 'lucide-react';
+import {Film, HardDrive, ImagePlus, Trash2, UploadCloud} from 'lucide-react';
 import {
   deleteDeviceMediaRecord,
   saveDeviceMediaFile,
@@ -21,12 +21,9 @@ interface VideoThumbnailPickerProps {
   sourceType: PublishingSourceType;
   video: LocalVideoSelection | null;
   thumbnail: LocalThumbnailSelection | null;
-  temporaryMediaUrl: string;
   missingDeviceMediaNotice?: string | null;
   onVideoSelected: (next: LocalVideoSelection | null) => void;
   onThumbnailSelected: (next: LocalThumbnailSelection | null) => void;
-  onTemporaryMediaUrlChange: (url: string) => void;
-  showInstagramUrlField?: boolean;
 }
 
 export function VideoThumbnailPicker({
@@ -34,12 +31,9 @@ export function VideoThumbnailPicker({
   sourceType,
   video,
   thumbnail,
-  temporaryMediaUrl,
   missingDeviceMediaNotice = null,
   onVideoSelected,
   onThumbnailSelected,
-  onTemporaryMediaUrlChange,
-  showInstagramUrlField = true,
 }: VideoThumbnailPickerProps) {
   const [videoStorageNote, setVideoStorageNote] = useState<string | null>(null);
   const [thumbStorageNote, setThumbStorageNote] = useState<string | null>(null);
@@ -278,30 +272,6 @@ export function VideoThumbnailPicker({
           </div>
         )}
       </div>
-
-      {/* Required Public HTTPS URL for Instagram Graph API / External Media Storage */}
-      {showInstagramUrlField && (
-        <div className="rounded-xl border border-slate-200 bg-white p-3.5">
-          <label
-            htmlFor="temp-media-url-input"
-            className="flex items-center gap-1.5 text-xs font-bold text-[#0A1E4D]"
-          >
-            <Link2 className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
-            Public HTTPS Media URL (Required for Automatic Instagram Graph API Publishing)
-          </label>
-          <input
-            id="temp-media-url-input"
-            type="url"
-            value={temporaryMediaUrl}
-            onChange={(e) => onTemporaryMediaUrlChange(e.target.value)}
-            placeholder="https://your-cdn-or-temp-bucket.example.com/reel.mp4"
-            className="mt-1.5 h-10 w-full rounded-xl border border-slate-300 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#0D47A1] focus:bg-white focus:outline-none"
-          />
-          <p className="mt-1 text-[11px] text-slate-500">
-            Instagram Graph API requires a publicly accessible HTTPS video URL and cannot read files stored only in browser IndexedDB. Use an external HTTPS URL for auto-publishing or Scheduled Reminder mode for manual posting.
-          </p>
-        </div>
-      )}
     </div>
   );
 }

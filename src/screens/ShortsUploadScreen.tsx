@@ -22,6 +22,7 @@ import {
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
 import type {FacebookUploadProgress} from '../services/facebookService';
+import type {InstagramUploadProgress} from '../services/instagramService';
 import {formatFileSize} from '../services/mediaValidationService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
@@ -55,9 +56,6 @@ export function ShortsUploadScreen({
 }: ShortsUploadScreenProps) {
   const [video, setVideo] = useState<LocalVideoSelection | null>(null);
   const [thumbnail, setThumbnail] = useState<LocalThumbnailSelection | null>(null);
-  const [temporaryMediaUrl, setTemporaryMediaUrl] = useState(
-    initialDraft?.videoFileReference.temporaryMediaUrl ?? ''
-  );
   const [commonDescription, setCommonDescription] = useState(
     initialDraft?.instagramContent.caption ?? ''
   );
@@ -107,6 +105,7 @@ export function ShortsUploadScreen({
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
+  const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [thumbnailWarning, setThumbnailWarning] = useState<string | null>(null);
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
   const [sessionIdempotencyKey] = useState(
@@ -186,12 +185,12 @@ export function ShortsUploadScreen({
   const effectiveVideoRef = video
     ? {
         ...video.reference,
-        temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+        temporaryMediaUrl: null,
       }
     : initialDraft?.videoFileReference
       ? {
           ...initialDraft.videoFileReference,
-          temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+          temporaryMediaUrl: null,
         }
       : null;
 
@@ -283,6 +282,7 @@ export function ShortsUploadScreen({
     setIsSubmitting(true);
     setYoutubeProgress(null);
     setFacebookProgress(null);
+    setInstagramProgress(null);
     setThumbnailWarning(null);
     try {
       const result = await publishToSelectedPlatforms({
@@ -308,6 +308,7 @@ export function ShortsUploadScreen({
           setThumbnailWarning(warn);
           onNotify(warn);
         },
+        onInstagramProgress: setInstagramProgress,
       });
       setActiveJob(result);
       onJobSaved(result);
@@ -331,6 +332,9 @@ export function ShortsUploadScreen({
       setFacebookProgress(null);
       setThumbnailWarning(null);
     }
+    if (platform === 'instagram') {
+      setInstagramProgress(null);
+    }
     try {
       const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
         localVideoFile: video?.file,
@@ -345,6 +349,7 @@ export function ShortsUploadScreen({
           setThumbnailWarning(warn);
           onNotify(warn);
         },
+        onInstagramProgress: setInstagramProgress,
       });
       setActiveJob(updated);
       onJobSaved(updated);
@@ -398,7 +403,7 @@ export function ShortsUploadScreen({
             {
               id: 'instagram' as PlatformId,
               label: 'Instagram Reels',
-              rule: 'Vertical 9:16 · 3–90s · Public HTTPS URL',
+              rule: 'Vertical 9:16 · 3–90s · MP4 / MOV',
             },
           ] as const
         ).map((item) => {
@@ -449,12 +454,9 @@ export function ShortsUploadScreen({
             sourceType="short"
             video={video}
             thumbnail={thumbnail}
-            temporaryMediaUrl={temporaryMediaUrl}
             missingDeviceMediaNotice={missingDeviceMediaNotice}
             onVideoSelected={setVideo}
             onThumbnailSelected={setThumbnail}
-            onTemporaryMediaUrlChange={setTemporaryMediaUrl}
-            showInstagramUrlField={true}
           />
 
           <PlatformContentEditors
@@ -576,6 +578,26 @@ export function ShortsUploadScreen({
               </div>
             )}
 
+          {instagramProgress &&
+            instagramProgress.phase !== 'completed' &&
+            instagramProgress.phase !== 'failed' && (
+              <div className="rounded-2xl border border-[#0A1E4D]/30 bg-white p-4 shadow-xs space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0A1E4D] tabular-nums">
+                  <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
+                  <span>
+                    {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
+                    {formatFileSize(instagramProgress.totalBytes)})
+                  </span>
+                </div>
+                <progress
+                  value={instagramProgress.percent}
+                  max={100}
+                  aria-label="Instagram Reels automatic upload progress"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                />
+              </div>
+            )}
+
           {thumbnailWarning && (
             <div
               role="status"
@@ -592,6 +614,7 @@ export function ShortsUploadScreen({
                 retryingPlatform={retryingPlatform}
                 youtubeUploadProgress={youtubeProgress}
                 facebookUploadProgress={facebookProgress}
+                instagramUploadProgress={instagramProgress}
                 onRetryPlatform={handleRetry}
               />
               <button

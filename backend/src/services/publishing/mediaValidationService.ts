@@ -256,11 +256,14 @@ export function validateInstagramPublishing(
     errors.push('Instagram Reel caption plus hashtags must be 2,200 characters or fewer.');
   }
 
-  const tempUrlCheck = validateTemporaryMediaUrl(video.temporaryMediaUrl);
-  if (!tempUrlCheck.valid) {
-    errors.push(
-      `Instagram Graph API requires a public HTTPS temporary media URL: ${tempUrlCheck.reason}`
-    );
+  const providedTempUrl = video.temporaryMediaUrl?.trim();
+  if (providedTempUrl) {
+    const tempUrlCheck = validateTemporaryMediaUrl(providedTempUrl);
+    if (!tempUrlCheck.valid) {
+      errors.push(
+        `Instagram Graph API requires a public HTTPS temporary media URL: ${tempUrlCheck.reason}`
+      );
+    }
   }
 
   return {

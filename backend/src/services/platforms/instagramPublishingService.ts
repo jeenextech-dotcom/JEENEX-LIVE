@@ -39,6 +39,7 @@ export interface InstagramPublishOptions {
   maxPollAttempts?: number;
   pollIntervalMs?: number;
   timeoutMs?: number;
+  allowInsecureRelayUrlForTest?: boolean;
 }
 
 interface MetaGraphErrorPayload {
@@ -108,6 +109,167 @@ function mapMetaApiErrorOutcome(
   };
 }
 
+export type InstagramUploadReadinessResult =
+  | {
+      ready: true;
+      igUserId: string;
+      accountHandle: string;
+      accessToken: string;
+      graphBaseUrl: string;
+    }
+  | {
+      ready: false;
+      outcome: PlatformPublishOutcome;
+    };
+
+export async function verifyInstagramUploadReadiness(
+  userId: string,
+  content: InstagramContentPayload,
+  options: Pick<InstagramPublishOptions, 'loadConnection'> = {}
+): Promise<InstagramUploadReadinessResult> {
+  if (!isInstagramOAuthConfigured() && !isMetaApiConfigured()) {
+    return {
+      ready: false,
+      outcome: {
+        platform: 'instagram',
+        status: 'integration_pending',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'META_API_NOT_CONFIGURED',
+        errorMessage:
+          'Meta / Instagram API credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
+      },
+    };
+  }
+
+  const connection = options.loadConnection
+    ? await options.loadConnection(userId)
+    : await loadUserPlatformConnection(userId, 'instagram');
+
+  if (
+    !connection ||
+    connection.connectionStatus !== 'connected' ||
+    !connection.encryptedAccessToken
+  ) {
+    return {
+      ready: false,
+      outcome: {
+        platform: 'instagram',
+        status: 'integration_pending',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_ACCOUNT_NOT_CONNECTED',
+        errorMessage:
+          'No authorized Instagram Professional account token is stored. Connect your Instagram Business/Creator account via Meta OAuth.',
+      },
+    };
+  }
+
+  if (connection.tokenExpiry) {
+    const expiryMs = Date.parse(connection.tokenExpiry);
+    if (!Number.isNaN(expiryMs) && expiryMs <= Date.now()) {
+      return {
+        ready: false,
+        outcome: {
+          platform: 'instagram',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
+          errorMessage:
+            'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.',
+        },
+      };
+    }
+  }
+
+  let accessToken: string;
+  try {
+    accessToken = decryptToken(connection.encryptedAccessToken, {
+      aad: `${userId}:instagram`,
+    });
+    if (!accessToken) {
+      return {
+        ready: false,
+        outcome: {
+          platform: 'instagram',
+          status: 'integration_pending',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'INSTAGRAM_TOKEN_MISSING',
+          errorMessage:
+            'Instagram access token is empty. Reconnect your Instagram account.',
+        },
+      };
+    }
+  } catch {
+    return {
+      ready: false,
+      outcome: {
+        platform: 'instagram',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_TOKEN_DECRYPT_FAILED',
+        errorMessage:
+          'Stored Instagram access token could not be decrypted. Reconnect your Instagram Professional account.',
+      },
+    };
+  }
+
+  const igUserId =
+    connection.accountId?.trim() || content.accountId?.trim() || '';
+  if (!igUserId) {
+    return {
+      ready: false,
+      outcome: {
+        platform: 'instagram',
+        status: 'integration_pending',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_ACCOUNT_ID_MISSING',
+        errorMessage:
+          'Connected Instagram Business/Creator account ID is missing. Reconnect your Instagram account via Meta OAuth.',
+      },
+    };
+  }
+
+  if (
+    Array.isArray(connection.grantedScopes) &&
+    connection.grantedScopes.length > 0 &&
+    !connection.grantedScopes.some((scope) =>
+      INSTAGRAM_PUBLISH_PERMISSION_NAMES.has(scope)
+    )
+  ) {
+    return {
+      ready: false,
+      outcome: {
+        platform: 'instagram',
+        status: 'integration_pending',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'INSTAGRAM_PERMISSION_MISSING',
+        errorMessage:
+          'Instagram publishing permission (instagram_business_content_publish / instagram_content_publish) is not granted on this OAuth token.',
+      },
+    };
+  }
+
+  const graphBaseUrl =
+    connection.apiHost === 'instagram'
+      ? 'https://graph.instagram.com/v25.0'
+      : 'https://graph.facebook.com/v25.0';
+
+  return {
+    ready: true,
+    igUserId,
+    accountHandle:
+      connection.accountName?.trim() || content.accountHandle?.trim() || igUserId,
+    accessToken,
+    graphBaseUrl,
+  };
+}
+
 export async function publishToInstagram(
   input: InstagramPublishInput,
   options: InstagramPublishOptions = {}
@@ -123,150 +285,56 @@ export async function publishToInstagram(
     };
   }
 
-  const tempUrlValidation = validateTemporaryMediaUrl(
-    input.videoFileReference.temporaryMediaUrl
-  );
-  if (!tempUrlValidation.valid || !tempUrlValidation.normalizedUrl) {
-    return {
-      platform: 'instagram',
-      status: 'failed',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
-      errorMessage:
-        tempUrlValidation.reason ??
-        'Instagram Graph API requires a valid temporary public HTTPS video URL.',
-    };
-  }
-
-  const expiryCheck = inspectMediaUrlExpiry(tempUrlValidation.normalizedUrl);
-  if (expiryCheck.isAlreadyExpired) {
-    return {
-      platform: 'instagram',
-      status: 'failed',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_MEDIA_URL_EXPIRED',
-      errorMessage:
-        expiryCheck.reason ?? 'Provided Instagram HTTPS video URL has expired.',
-    };
-  }
-
-  if (!isInstagramOAuthConfigured() && !isMetaApiConfigured()) {
-    return {
-      platform: 'instagram',
-      status: 'integration_pending',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'META_API_NOT_CONFIGURED',
-      errorMessage:
-        'Meta / Instagram API credentials (META_APP_ID and META_APP_SECRET) are not configured on the backend.',
-    };
-  }
-
-  const connection = options.loadConnection
-    ? await options.loadConnection(input.userId)
-    : await loadUserPlatformConnection(input.userId, 'instagram');
-
-  if (
-    !connection ||
-    connection.connectionStatus !== 'connected' ||
-    !connection.encryptedAccessToken
-  ) {
-    return {
-      platform: 'instagram',
-      status: 'integration_pending',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_ACCOUNT_NOT_CONNECTED',
-      errorMessage:
-        'No authorized Instagram Professional account token is stored. Connect your Instagram Business/Creator account via Meta OAuth.',
-    };
-  }
-
-  if (connection.tokenExpiry) {
-    const expiryMs = Date.parse(connection.tokenExpiry);
-    if (!Number.isNaN(expiryMs) && expiryMs <= Date.now()) {
+  let deliveryVideoUrl: string;
+  if (options.allowInsecureRelayUrlForTest && input.videoFileReference.temporaryMediaUrl) {
+    deliveryVideoUrl = input.videoFileReference.temporaryMediaUrl;
+  } else {
+    const tempUrlValidation = validateTemporaryMediaUrl(
+      input.videoFileReference.temporaryMediaUrl
+    );
+    if (!tempUrlValidation.valid || !tempUrlValidation.normalizedUrl) {
       return {
         platform: 'instagram',
         status: 'failed',
         postId: null,
         publishedUrl: null,
-        errorCode: 'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
+        errorCode: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
         errorMessage:
-          'Instagram OAuth access token has expired. Reconnect your Instagram Professional account.',
+          tempUrlValidation.reason ??
+          'Instagram Graph API requires a valid temporary public HTTPS video URL.',
       };
     }
-  }
 
-  let accessToken: string;
-  try {
-    accessToken = decryptToken(connection.encryptedAccessToken, {
-      aad: `${input.userId}:instagram`,
-    });
-    if (!accessToken) {
+    const expiryCheck = inspectMediaUrlExpiry(tempUrlValidation.normalizedUrl);
+    if (expiryCheck.isAlreadyExpired) {
       return {
         platform: 'instagram',
-        status: 'integration_pending',
+        status: 'failed',
         postId: null,
         publishedUrl: null,
-        errorCode: 'INSTAGRAM_TOKEN_MISSING',
+        errorCode: 'INSTAGRAM_MEDIA_URL_EXPIRED',
         errorMessage:
-          'Instagram access token is empty. Reconnect your Instagram account.',
+          expiryCheck.reason ?? 'Provided Instagram HTTPS video URL has expired.',
       };
     }
-  } catch {
-    return {
-      platform: 'instagram',
-      status: 'failed',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_TOKEN_DECRYPT_FAILED',
-      errorMessage:
-        'Stored Instagram access token could not be decrypted. Reconnect your Instagram Professional account.',
-    };
+    deliveryVideoUrl = tempUrlValidation.normalizedUrl;
   }
 
-  const igUserId =
-    connection.accountId?.trim() || input.content.accountId?.trim() || '';
-  if (!igUserId) {
-    return {
-      platform: 'instagram',
-      status: 'integration_pending',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_ACCOUNT_ID_MISSING',
-      errorMessage:
-        'Connected Instagram Business/Creator account ID is missing. Reconnect your Instagram account via Meta OAuth.',
-    };
+  const readiness = await verifyInstagramUploadReadiness(
+    input.userId,
+    input.content,
+    {loadConnection: options.loadConnection}
+  );
+  if (!readiness.ready) {
+    return readiness.outcome;
   }
 
-  if (
-    Array.isArray(connection.grantedScopes) &&
-    connection.grantedScopes.length > 0 &&
-    !connection.grantedScopes.some((scope) =>
-      INSTAGRAM_PUBLISH_PERMISSION_NAMES.has(scope)
-    )
-  ) {
-    return {
-      platform: 'instagram',
-      status: 'integration_pending',
-      postId: null,
-      publishedUrl: null,
-      errorCode: 'INSTAGRAM_PERMISSION_MISSING',
-      errorMessage:
-        'Instagram publishing permission (instagram_business_content_publish / instagram_content_publish) is not granted on this OAuth token.',
-    };
-  }
+  const {igUserId, accessToken, graphBaseUrl} = readiness;
 
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? 20_000;
   const maxPollAttempts = options.maxPollAttempts ?? 8;
   const pollIntervalMs = options.pollIntervalMs ?? 2000;
-  const graphBaseUrl =
-    connection.apiHost === 'instagram'
-      ? 'https://graph.instagram.com/v25.0'
-      : 'https://graph.facebook.com/v25.0';
 
   const caption = buildInstagramCaption(input.content);
 
@@ -274,7 +342,7 @@ export async function publishToInstagram(
     // 1. Create Reels media container
     const createBody = new URLSearchParams({
       media_type: 'REELS',
-      video_url: tempUrlValidation.normalizedUrl,
+      video_url: deliveryVideoUrl,
       caption,
       share_to_feed: input.content.shareToFeed ? 'true' : 'false',
       access_token: accessToken,
@@ -358,7 +426,7 @@ export async function publishToInstagram(
         publishedUrl: null,
         errorCode: 'INSTAGRAM_CONTAINER_PROCESSING_TIMEOUT',
         errorMessage:
-          'Instagram Reel media container is still processing and timed out; the scheduler will retry automatically.',
+          'Instagram Reel container is still processing and timed out before Meta finished transcoding. Please retry publishing in a moment.',
       };
     }
 

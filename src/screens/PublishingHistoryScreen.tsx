@@ -14,6 +14,7 @@ import {PublishStatusCard} from '../components/PublishStatusCard';
 import {getDeviceMediaRecord} from '../services/deviceMediaStorage';
 import {formatDurationLabel} from '../services/mediaValidationService';
 import type {FacebookUploadProgress} from '../services/facebookService';
+import type {InstagramUploadProgress} from '../services/instagramService';
 import {retryFailedPlatformsOnJob} from '../services/multiPlatformPublishService';
 import {cancelPublishingJobViaBackend} from '../services/publishingApiService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
@@ -68,6 +69,7 @@ export function PublishingHistoryScreen({
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
+  const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [devicePreviewUrl, setDevicePreviewUrl] = useState<string | null>(null);
   const [deviceMediaState, setDeviceMediaState] = useState<'idle' | 'found' | 'missing'>('idle');
 
@@ -143,12 +145,16 @@ export function PublishingHistoryScreen({
     if (platform === 'facebook') {
       setFacebookProgress(null);
     }
+    if (platform === 'instagram') {
+      setInstagramProgress(null);
+    }
     try {
       const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
         onYouTubeProgress: setYoutubeProgress,
         onYouTubeThumbnailWarning: onNotify,
         onFacebookProgress: setFacebookProgress,
         onFacebookThumbnailWarning: onNotify,
+        onInstagramProgress: setInstagramProgress,
       });
       onJobUpdated(updated);
       setSelectedJob(updated);
@@ -495,6 +501,7 @@ export function PublishingHistoryScreen({
               retryingPlatform={retryingPlatform}
               youtubeUploadProgress={youtubeProgress}
               facebookUploadProgress={facebookProgress}
+              instagramUploadProgress={instagramProgress}
               onRetryPlatform={handleRetryPlatform}
             />
           </div>

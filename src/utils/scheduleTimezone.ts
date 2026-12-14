@@ -253,7 +253,7 @@ export function validateScheduledPublishTime(
 
   if (options.hasInstagram && errors.length === 0) {
     warnings.push(
-      'Instagram Reels does not support native API scheduling; JEENEX LIVE will schedule via backend automation when a public HTTPS video URL is supplied or save a reminder.'
+      'Instagram Reels does not support native API scheduling; JEENEX LIVE publishes Instagram Reels automatically or saves a scheduled reminder.'
     );
   }
 

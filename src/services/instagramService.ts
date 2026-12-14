@@ -11,6 +11,238 @@ export const INSTAGRAM_SERVICE_SCOPES = [
   'instagram_content_publish',
 ] as const;
 
+export type InstagramUploadPhase =
+  | 'preparing'
+  | 'uploading'
+  | 'ready'
+  | 'publishing'
+  | 'completed'
+  | 'failed';
+
+export const INSTAGRAM_STAGE_LABELS: Record<InstagramUploadPhase, string> = {
+  preparing: 'Preparing Video',
+  uploading: 'Uploading Video',
+  ready: 'Ready for Instagram',
+  publishing: 'Publishing Reel',
+  completed: 'Published Successfully',
+  failed: 'Publishing Failed',
+};
+
+export interface InstagramUploadProgress {
+  phase: InstagramUploadPhase;
+  stageLabel: string;
+  percent: number;
+  bytesUploaded: number;
+  totalBytes: number;
+  message: string;
+}
+
+export interface InstagramMediaUploadResult {
+  status: number;
+  mediaId?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  errorMessage?: string;
+}
+
+export interface InstagramUploadTransport {
+  uploadMediaStream: (params: {
+    endpointUrl: string;
+    idToken: string;
+    file: Blob;
+    fileName: string;
+    mimeType: string;
+    onProgress: (loadedBytes: number) => void;
+  }) => Promise<InstagramMediaUploadResult>;
+}
+
+const MAX_IG_UPLOAD_RETRIES = 2;
+
+class NonRetryableInstagramUploadError extends Error {}
+
+function parseBackendErrorText(responseText: string, status: number): string {
+  try {
+    const parsed = JSON.parse(responseText) as {
+      error?: {message?: string};
+    };
+    if (parsed?.error?.message) {
+      return parsed.error.message;
+    }
+  } catch {
+    // Ignore non-JSON body
+  }
+  return `Instagram video upload failed (HTTP ${status}).`;
+}
+
+export function createInstagramBrowserXhrTransport(
+  createXhr: () => XMLHttpRequest = () => new XMLHttpRequest()
+): InstagramUploadTransport {
+  return {
+    uploadMediaStream({endpointUrl, idToken, file, fileName, mimeType, onProgress}) {
+      return new Promise<InstagramMediaUploadResult>((resolve, reject) => {
+        const xhr = createXhr();
+        xhr.open('POST', endpointUrl, true);
+        xhr.setRequestHeader('Authorization', `Bearer ${idToken}`);
+        xhr.setRequestHeader('Content-Type', mimeType || 'video/mp4');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(fileName || 'reel.mp4'));
+
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable) {
+            onProgress(event.loaded);
+          }
+        };
+
+        xhr.onload = () => {
+          if (xhr.status >= 200 && xhr.status < 300) {
+            try {
+              const json = JSON.parse(xhr.responseText || '{}') as {
+                data?: {
+                  mediaId?: string;
+                  mimeType?: string;
+                  fileSizeBytes?: number;
+                };
+              };
+              resolve({
+                status: xhr.status,
+                mediaId: json.data?.mediaId,
+                mimeType: json.data?.mimeType,
+                fileSizeBytes: json.data?.fileSizeBytes,
+              });
+              return;
+            } catch {
+              resolve({status: xhr.status});
+              return;
+            }
+          }
+          resolve({
+            status: xhr.status,
+            errorMessage: parseBackendErrorText(xhr.responseText || '', xhr.status),
+          });
+        };
+
+        xhr.onerror = () => {
+          reject(new Error('Network interruption while uploading video for Instagram Reel.'));
+        };
+
+        xhr.onabort = () => {
+          reject(new Error('Instagram Reel upload was cancelled.'));
+        };
+
+        xhr.send(file);
+      });
+    },
+  };
+}
+
+export async function uploadVideoFileToInstagramRelay(params: {
+  backendBaseUrl: string;
+  jobId: string;
+  idToken: string;
+  file: Blob;
+  fileName: string;
+  mimeType?: string;
+  onProgress?: (progress: InstagramUploadProgress) => void;
+  transport?: InstagramUploadTransport;
+  retryDelayMs?: number;
+}): Promise<{mediaId: string; totalBytes: number}> {
+  const totalBytes = params.file.size;
+  if (totalBytes <= 0) {
+    throw new Error('Selected video file is empty (0 bytes) and cannot be published to Instagram.');
+  }
+
+  const transport = params.transport ?? createInstagramBrowserXhrTransport();
+  const retryDelayMs = params.retryDelayMs ?? 900;
+  const resolvedMime = params.mimeType || params.file.type || 'video/mp4';
+  const endpointUrl = `${params.backendBaseUrl}/api/v1/publishing/jobs/${encodeURIComponent(
+    params.jobId
+  )}/instagram/media`;
+
+  params.onProgress?.({
+    phase: 'preparing',
+    stageLabel: INSTAGRAM_STAGE_LABELS.preparing,
+    percent: 0,
+    bytesUploaded: 0,
+    totalBytes,
+    message: 'Preparing Video for Instagram Reels...',
+  });
+
+  params.onProgress?.({
+    phase: 'uploading',
+    stageLabel: INSTAGRAM_STAGE_LABELS.uploading,
+    percent: 0,
+    bytesUploaded: 0,
+    totalBytes,
+    message: 'Uploading Video...',
+  });
+
+  let retries = 0;
+  while (true) {
+    try {
+      const response = await transport.uploadMediaStream({
+        endpointUrl,
+        idToken: params.idToken,
+        file: params.file,
+        fileName: params.fileName,
+        mimeType: resolvedMime,
+        onProgress: (loadedBytes) => {
+          const clamped = Math.min(totalBytes, loadedBytes);
+          const pct = Math.min(
+            99,
+            Math.max(0, Math.round((clamped / totalBytes) * 100))
+          );
+          params.onProgress?.({
+            phase: 'uploading',
+            stageLabel: INSTAGRAM_STAGE_LABELS.uploading,
+            percent: pct,
+            bytesUploaded: clamped,
+            totalBytes,
+            message: `Uploading Video (${pct}%)...`,
+          });
+        },
+      });
+
+      if (response.status >= 200 && response.status < 300 && response.mediaId) {
+        params.onProgress?.({
+          phase: 'ready',
+          stageLabel: INSTAGRAM_STAGE_LABELS.ready,
+          percent: 100,
+          bytesUploaded: totalBytes,
+          totalBytes,
+          message: 'Ready for Instagram Reel publishing...',
+        });
+        return {mediaId: response.mediaId, totalBytes};
+      }
+
+      if (
+        response.status >= 500 &&
+        response.status < 600 &&
+        retries < MAX_IG_UPLOAD_RETRIES
+      ) {
+        retries += 1;
+        await new Promise((r) => setTimeout(r, retryDelayMs * retries));
+        continue;
+      }
+
+      throw new NonRetryableInstagramUploadError(
+        response.errorMessage ||
+          `Instagram video upload failed (HTTP ${response.status}).`
+      );
+    } catch (error) {
+      if (error instanceof NonRetryableInstagramUploadError) {
+        throw error;
+      }
+      if (retries < MAX_IG_UPLOAD_RETRIES) {
+        retries += 1;
+        await new Promise((r) => setTimeout(r, retryDelayMs * retries));
+        continue;
+      }
+      throw error instanceof Error
+        ? error
+        : new Error('Instagram Reel upload stream failed.');
+    }
+  }
+}
+
 export function getInstagramPreflightStatus(params: {
   sourceType: PublishingSourceType;
   video: VideoFileReference | null;
@@ -33,7 +265,12 @@ export function getInstagramPreflightStatus(params: {
       tags: [],
       privacy: 'public',
     },
-    facebookContent: {enabled: false, caption: '', hashtags: [], publishingType: 'video'},
+    facebookContent: {
+      enabled: false,
+      caption: '',
+      hashtags: [],
+      publishingType: 'reel',
+    },
     instagramContent: params.content,
   });
 

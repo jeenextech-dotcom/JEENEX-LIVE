@@ -10,6 +10,10 @@ import {
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
 import {
+  openEphemeralMediaForDelivery,
+  stageEphemeralInstagramVideoStream,
+} from '../../services/media/ephemeralMediaRelayService.js';
+import {
   checkHttpsMediaUrlAccessibility,
   getMediaStorageCapabilities,
 } from '../../services/media/mediaStorageService.js';
@@ -20,14 +24,19 @@ import {
   uploadFacebookThumbnailToVideo,
 } from '../../services/platforms/facebookPublishingService.js';
 import type {YouTubeConnectionStore} from '../../services/platforms/youtubeOAuthService.js';
-import {uploadYouTubeThumbnailToVideo} from '../../services/platforms/youtubePublishingService.js';
+import {
+  uploadYouTubeThumbnailToVideo,
+  type PlatformConnectionDoc,
+} from '../../services/platforms/youtubePublishingService.js';
 import {validateMultiPlatformPublishing} from '../../services/publishing/mediaValidationService.js';
 import {
   createAndExecutePublishingJobWithSession,
   failFacebookClientUpload,
+  failInstagramClientUpload,
   failYouTubeClientUpload,
   finalizeFacebookClientUpload,
   finalizeYouTubeClientUpload,
+  publishStagedInstagramMedia,
   retryPublishingJobPlatformsWithSession,
   type PlatformPublishAdapters,
 } from '../../services/publishing/multiPlatformPublishService.js';
@@ -152,6 +161,7 @@ const createJobPayloadSchema = z
     instagramContent: instagramContentSchema,
     deferYouTubeClientUpload: z.boolean().optional(),
     deferFacebookClientUpload: z.boolean().optional(),
+    deferInstagramClientUpload: z.boolean().optional(),
   })
   .strict();
 
@@ -219,6 +229,7 @@ const retryPayloadSchema = z
     platforms: z.array(platformEnum).min(1).max(3).optional(),
     deferYouTubeClientUpload: z.boolean().optional(),
     deferFacebookClientUpload: z.boolean().optional(),
+    deferInstagramClientUpload: z.boolean().optional(),
   })
   .strict();
 
@@ -278,8 +289,31 @@ export interface PublishRouterDependencies {
   verifyMediaUrlAccessibility?: MediaUrlAccessibilityChecker;
   youtubeConnectionStore?: YouTubeConnectionStore;
   facebookConnectionStore?: FacebookConnectionStore;
+  loadInstagramConnection?: (userId: string) => Promise<PlatformConnectionDoc | null>;
   fetchFn?: typeof fetch;
   schedulerSecret?: string;
+  ephemeralStorageDir?: string;
+  publicRelayOrigin?: string | null;
+  mediaRelayRoutePrefix?: string;
+  allowInsecureRelayForTest?: boolean;
+  instagramMaxPollAttempts?: number;
+  instagramPollIntervalMs?: number;
+}
+
+const mediaIdParamsSchema = z
+  .object({
+    mediaId: z.string().trim().min(6).max(120),
+  })
+  .strict();
+
+function decodeHeaderFileName(raw: string | undefined, fallback: string): string {
+  const candidate = raw?.trim();
+  if (!candidate) return fallback;
+  try {
+    return decodeURIComponent(candidate).slice(0, 300) || fallback;
+  } catch {
+    return candidate.slice(0, 300) || fallback;
+  }
 }
 
 function constantTimeSecretMatches(provided: string, expected: string): boolean {
@@ -393,6 +427,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             instagramContent: body.instagramContent,
             deferYouTubeClientUpload: body.deferYouTubeClientUpload,
             deferFacebookClientUpload: body.deferFacebookClientUpload,
+            deferInstagramClientUpload: body.deferInstagramClientUpload,
             frontendOrigin: req.header('origin') ?? null,
           },
           {
@@ -400,10 +435,15 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             adapters: deps.adapters,
             deferYouTubeClientUpload: body.deferYouTubeClientUpload,
             deferFacebookClientUpload: body.deferFacebookClientUpload,
+            deferInstagramClientUpload: body.deferInstagramClientUpload,
             frontendOrigin: req.header('origin') ?? null,
             youtubeConnectionStore: deps.youtubeConnectionStore,
             facebookConnectionStore: deps.facebookConnectionStore,
+            loadInstagramConnection: deps.loadInstagramConnection,
             fetchFn: deps.fetchFn,
+            publicRelayOrigin: deps.publicRelayOrigin,
+            mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
           }
         );
 
@@ -417,6 +457,9 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
               : {}),
             ...(result.facebookUploadSession
               ? {facebookUploadSession: result.facebookUploadSession}
+              : {}),
+            ...(result.instagramUploadSession
+              ? {instagramUploadSession: result.instagramUploadSession}
               : {}),
           },
           body.mode === 'draft' ? 201 : 200
@@ -569,10 +612,15 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             adapters: deps.adapters,
             deferYouTubeClientUpload: body.deferYouTubeClientUpload,
             deferFacebookClientUpload: body.deferFacebookClientUpload,
+            deferInstagramClientUpload: body.deferInstagramClientUpload,
             frontendOrigin: req.header('origin') ?? null,
             youtubeConnectionStore: deps.youtubeConnectionStore,
             facebookConnectionStore: deps.facebookConnectionStore,
+            loadInstagramConnection: deps.loadInstagramConnection,
             fetchFn: deps.fetchFn,
+            publicRelayOrigin: deps.publicRelayOrigin,
+            mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
           }
         );
         sendSuccess(req, res, {
@@ -582,6 +630,9 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             : {}),
           ...(result.facebookUploadSession
             ? {facebookUploadSession: result.facebookUploadSession}
+            : {}),
+          ...(result.instagramUploadSession
+            ? {instagramUploadSession: result.instagramUploadSession}
             : {}),
         });
       } catch (error) {
@@ -956,6 +1007,192 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
         next(error);
       }
     }
+  );
+
+  router.post(
+    '/jobs/:jobId/instagram/media',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+        if (!job.instagramContent.enabled) {
+          throw new AppError('Instagram is not enabled on this publishing job.', {
+            statusCode: 400,
+            code: 'INSTAGRAM_NOT_ENABLED_ON_JOB',
+            expose: true,
+          });
+        }
+        if (
+          (job.platformStatuses.instagram === 'published' ||
+            job.platformStatuses.instagram === 'scheduled') &&
+          job.platformPostIds.instagram
+        ) {
+          throw new AppError(
+            'This publishing job already has a published Instagram Reel.',
+            {
+              statusCode: 409,
+              code: 'INSTAGRAM_ALREADY_PUBLISHED',
+              expose: true,
+            }
+          );
+        }
+
+        const fileName = decodeHeaderFileName(
+          req.header('x-file-name'),
+          job.videoFileReference.fileName
+        );
+        const mimeType =
+          req.header('content-type') || job.videoFileReference.mimeType;
+
+        const staged = await stageEphemeralInstagramVideoStream(
+          {
+            userId: req.authUser!.uid,
+            jobId,
+            fileName,
+            mimeType,
+            sourceStream: Buffer.isBuffer(req.body) ? req.body : req,
+          },
+          {storageDir: deps.ephemeralStorageDir}
+        );
+
+        sendSuccess(req, res, staged, 201);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/instagram/publish',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const job = await publishStagedInstagramMedia(jobId, req.authUser!.uid, {
+          store,
+          adapters: deps.adapters,
+          loadInstagramConnection: deps.loadInstagramConnection,
+          fetchFn: deps.fetchFn,
+          publicRelayOrigin: deps.publicRelayOrigin,
+          mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+          allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+          maxPollAttempts: deps.instagramMaxPollAttempts,
+          pollIntervalMs: deps.instagramPollIntervalMs,
+        });
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/instagram/fail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, body: youtubeFailPayloadSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const body = req.body as z.infer<typeof youtubeFailPayloadSchema>;
+        const job = await failInstagramClientUpload(
+          jobId,
+          req.authUser!.uid,
+          body,
+          {store}
+        );
+        sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  const handleEphemeralMediaDelivery =
+    (isHeadOnly: boolean) =>
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {mediaId} = req.params as z.infer<typeof mediaIdParamsSchema>;
+        const rawToken =
+          typeof req.query.token === 'string' ? req.query.token : undefined;
+        const opened = await openEphemeralMediaForDelivery(
+          mediaId,
+          rawToken,
+          req.header('range')
+        );
+
+        if (opened.status === 'not_found') {
+          res.status(404).end();
+          return;
+        }
+        if (opened.status === 'unauthorized') {
+          res.status(403).end();
+          return;
+        }
+        if (opened.status === 'expired') {
+          res.status(410).end();
+          return;
+        }
+        if (opened.status === 'range_not_satisfiable') {
+          res.setHeader('Content-Range', `bytes */${opened.totalBytes}`);
+          res.setHeader('Accept-Ranges', 'bytes');
+          res.status(416).end();
+          return;
+        }
+
+        res.setHeader('Content-Type', opened.mimeType);
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'no-store, private');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('X-Robots-Tag', 'noindex');
+        res.setHeader('Content-Length', String(opened.contentLength));
+        if (opened.isPartial) {
+          res.setHeader(
+            'Content-Range',
+            `bytes ${opened.start}-${opened.end}/${opened.totalBytes}`
+          );
+        }
+
+        res.status(opened.isPartial ? 206 : 200);
+        if (isHeadOnly) {
+          res.end();
+          return;
+        }
+
+        const stream = opened.createStream();
+        const cleanup = () => {
+          stream.destroy();
+        };
+        res.on('close', cleanup);
+        stream.on('error', (err) => {
+          res.off('close', cleanup);
+          if (!res.headersSent) {
+            next(err);
+          } else {
+            res.destroy(err);
+          }
+        });
+        stream.pipe(res);
+      } catch (error) {
+        next(error);
+      }
+    };
+
+  router.head(
+    '/media/ig/:mediaId',
+    validateRequest({params: mediaIdParamsSchema}),
+    handleEphemeralMediaDelivery(true)
+  );
+
+  router.get(
+    '/media/ig/:mediaId',
+    validateRequest({params: mediaIdParamsSchema}),
+    handleEphemeralMediaDelivery(false)
   );
 
   router.post(

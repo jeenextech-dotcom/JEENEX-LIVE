@@ -44,11 +44,11 @@ const PLATFORM_IDS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
 const FAQ_ITEMS = [
   {
     q: 'Which platform features are connected to real APIs?',
-    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), Instagram Unified Login (Professional account connection & HTTPS-URL Reel publishing), and Live Studio real-time WebSocket + FFmpeg RTMPS multi-streaming all use live backend integrations.',
+    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), Instagram Unified Login (Professional account connection & automatic Reel publishing from your device video), and Live Studio real-time WebSocket + FFmpeg RTMPS multi-streaming all use live backend integrations.',
   },
   {
-    q: 'Why does Instagram Reel publishing ask for a public HTTPS video URL?',
-    a: 'Meta’s Instagram Graph API requires a publicly reachable HTTPS video URL to ingest Reels, whereas YouTube and Facebook support direct binary uploads from your browser IndexedDB storage. If no HTTPS URL is provided, Instagram falls back to Reminder Mode.',
+    q: 'How does automatic Instagram Reels publishing work without pasting links?',
+    a: 'Select a video from your device and publish directly from JEENEX LIVE. When Instagram Reels is selected, your video is streamed automatically through a temporary short-lived HTTPS relay during publishing and deleted immediately once Instagram confirms ingestion—zero manual links and zero permanent server storage.',
   },
   {
     q: 'Where are my videos, schedules, and publishing history stored?',

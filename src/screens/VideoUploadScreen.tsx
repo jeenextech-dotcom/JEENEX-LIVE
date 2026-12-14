@@ -17,6 +17,7 @@ import {
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
 import type {FacebookUploadProgress} from '../services/facebookService';
+import type {InstagramUploadProgress} from '../services/instagramService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
 import type {
@@ -49,9 +50,6 @@ export function VideoUploadScreen({
 }: VideoUploadScreenProps) {
   const [video, setVideo] = useState<LocalVideoSelection | null>(null);
   const [thumbnail, setThumbnail] = useState<LocalThumbnailSelection | null>(null);
-  const [temporaryMediaUrl, setTemporaryMediaUrl] = useState(
-    initialDraft?.videoFileReference.temporaryMediaUrl ?? ''
-  );
   const [videoTitle, setVideoTitle] = useState(
     initialDraft?.youtubeContent.title ?? ''
   );
@@ -104,6 +102,7 @@ export function VideoUploadScreen({
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
+  const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [thumbnailWarning, setThumbnailWarning] = useState<string | null>(null);
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
   const [sessionIdempotencyKey] = useState(
@@ -245,12 +244,12 @@ export function VideoUploadScreen({
     const effectiveVideoRef = video
       ? {
           ...video.reference,
-          temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+          temporaryMediaUrl: null,
         }
       : initialDraft?.videoFileReference
         ? {
             ...initialDraft.videoFileReference,
-            temporaryMediaUrl: temporaryMediaUrl.trim() || null,
+            temporaryMediaUrl: null,
           }
         : null;
 
@@ -287,6 +286,7 @@ export function VideoUploadScreen({
     setIsSubmitting(true);
     setYoutubeProgress(null);
     setFacebookProgress(null);
+    setInstagramProgress(null);
     setThumbnailWarning(null);
     try {
       const result = await publishToSelectedPlatforms({
@@ -312,6 +312,7 @@ export function VideoUploadScreen({
           setThumbnailWarning(warn);
           onNotify(warn);
         },
+        onInstagramProgress: setInstagramProgress,
       });
       setActiveJob(result);
       onJobSaved(result);
@@ -335,6 +336,9 @@ export function VideoUploadScreen({
       setFacebookProgress(null);
       setThumbnailWarning(null);
     }
+    if (platform === 'instagram') {
+      setInstagramProgress(null);
+    }
     try {
       const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
         localVideoFile: video?.file,
@@ -349,6 +353,7 @@ export function VideoUploadScreen({
           setThumbnailWarning(warn);
           onNotify(warn);
         },
+        onInstagramProgress: setInstagramProgress,
       });
       setActiveJob(updated);
       onJobSaved(updated);
@@ -392,12 +397,9 @@ export function VideoUploadScreen({
             sourceType="video"
             video={video}
             thumbnail={thumbnail}
-            temporaryMediaUrl={temporaryMediaUrl}
             missingDeviceMediaNotice={missingDeviceMediaNotice}
             onVideoSelected={setVideo}
             onThumbnailSelected={setThumbnail}
-            onTemporaryMediaUrlChange={setTemporaryMediaUrl}
-            showInstagramUrlField={instagramContent.enabled}
           />
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
@@ -534,6 +536,26 @@ export function VideoUploadScreen({
               </div>
             )}
 
+          {instagramProgress &&
+            instagramProgress.phase !== 'completed' &&
+            instagramProgress.phase !== 'failed' && (
+              <div className="rounded-2xl border border-[#0A1E4D]/30 bg-white p-4 shadow-xs space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0A1E4D] tabular-nums">
+                  <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
+                  <span>
+                    {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
+                    {formatFileSize(instagramProgress.totalBytes)})
+                  </span>
+                </div>
+                <progress
+                  value={instagramProgress.percent}
+                  max={100}
+                  aria-label="Instagram Reels automatic upload progress"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                />
+              </div>
+            )}
+
           {thumbnailWarning && (
             <div
               role="status"
@@ -550,6 +572,7 @@ export function VideoUploadScreen({
                 retryingPlatform={retryingPlatform}
                 youtubeUploadProgress={youtubeProgress}
                 facebookUploadProgress={facebookProgress}
+                instagramUploadProgress={instagramProgress}
                 onRetryPlatform={handleRetry}
               />
               <button
