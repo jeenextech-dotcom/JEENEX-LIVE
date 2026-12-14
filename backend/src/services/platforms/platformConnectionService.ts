@@ -31,6 +31,7 @@ interface RawConnectionDoc {
   encryptedAccessToken?: string | null;
   encryptedRefreshToken?: string | null;
   tokenExpiry?: string | null;
+  grantedScopes?: string[];
 }
 
 export async function listUserPlatformConnections(

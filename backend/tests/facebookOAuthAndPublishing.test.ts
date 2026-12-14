@@ -97,12 +97,17 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
     | 'declined_permission'
     | 'declined_live_only'
     | 'discovery_minimal'
+    | 'discovery_minimal_403'
     | 'empty_permissions'
     | 'no_pages'
+    | 'granular_zero_targets'
+    | 'selected_page_inaccessible_no_biz'
+    | 'listed_page_missing_token'
     | 'profile_only_missing_pages_show_list'
     | 'paginated_accounts'
     | 'granular_target_ids_fallback'
     | 'business_owned_pages_fallback'
+    | 'business_granular_id_only_fallback'
     | 'token_error' = 'success_two_pages';
 
   let uploadErrorScenario:
@@ -196,7 +201,13 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         );
       }
 
-      if (oauthScenario === 'discovery_minimal') {
+      if (
+        oauthScenario === 'discovery_minimal' ||
+        oauthScenario === 'discovery_minimal_403' ||
+        oauthScenario === 'granular_zero_targets' ||
+        oauthScenario === 'selected_page_inaccessible_no_biz' ||
+        oauthScenario === 'listed_page_missing_token'
+      ) {
         return new Response(
           JSON.stringify({
             data: [{permission: 'pages_show_list', status: 'granted'}],
@@ -214,7 +225,10 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         );
       }
 
-      if (oauthScenario === 'business_owned_pages_fallback') {
+      if (
+        oauthScenario === 'business_owned_pages_fallback' ||
+        oauthScenario === 'business_granular_id_only_fallback'
+      ) {
         return new Response(
           JSON.stringify({
             data: [
@@ -275,7 +289,41 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
           {status: 200, headers: {'Content-Type': 'application/json'}}
         );
       }
-      if (oauthScenario === 'no_pages') {
+      if (oauthScenario === 'selected_page_inaccessible_no_biz') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile', 'pages_show_list', 'pages_manage_posts'],
+              granular_scopes: [
+                {scope: 'pages_show_list', target_ids: ['909080807070']},
+                {scope: 'pages_manage_posts', target_ids: ['909080807070']},
+              ],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (oauthScenario === 'business_granular_id_only_fallback') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile', 'pages_show_list', 'business_management'],
+              granular_scopes: [
+                {scope: 'pages_show_list', target_ids: []},
+                {scope: 'business_management', target_ids: ['biz_granular_77']},
+              ],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (oauthScenario === 'granular_zero_targets') {
         return new Response(
           JSON.stringify({
             data: {
@@ -284,6 +332,20 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
               is_valid: true,
               scopes: ['public_profile', 'pages_show_list'],
               granular_scopes: [{scope: 'pages_show_list', target_ids: []}],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (oauthScenario === 'no_pages') {
+        return new Response(
+          JSON.stringify({
+            data: {
+              app_id: TEST_META_APP_ID,
+              type: 'USER',
+              is_valid: true,
+              scopes: ['public_profile', 'pages_show_list'],
+              granular_scopes: [],
             },
           }),
           {status: 200, headers: {'Content-Type': 'application/json'}}
@@ -307,13 +369,31 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       const parsedAccounts = new URL(urlStr);
       if (
         oauthScenario === 'no_pages' ||
+        oauthScenario === 'granular_zero_targets' ||
+        oauthScenario === 'selected_page_inaccessible_no_biz' ||
         oauthScenario === 'granular_target_ids_fallback' ||
-        oauthScenario === 'business_owned_pages_fallback'
+        oauthScenario === 'business_owned_pages_fallback' ||
+        oauthScenario === 'business_granular_id_only_fallback'
       ) {
         return new Response(JSON.stringify({data: []}), {
           status: 200,
           headers: {'Content-Type': 'application/json'},
         });
+      }
+
+      if (oauthScenario === 'listed_page_missing_token') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: '5151515151',
+                name: 'vajan.fit',
+                tasks: ['ANALYZE'],
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
       }
 
       if (oauthScenario === 'paginated_accounts') {
@@ -352,9 +432,11 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       }
 
       if (
-        oauthScenario === 'discovery_minimal' &&
+        (oauthScenario === 'discovery_minimal' ||
+          oauthScenario === 'discovery_minimal_403') &&
         urlStr.includes('picture%7Burl%7D')
       ) {
+        const errStatus = oauthScenario === 'discovery_minimal_403' ? 403 : 400;
         return new Response(
           JSON.stringify({
             error: {
@@ -362,11 +444,14 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
               code: 10,
             },
           }),
-          {status: 400, headers: {'Content-Type': 'application/json'}}
+          {status: errStatus, headers: {'Content-Type': 'application/json'}}
         );
       }
 
-      if (oauthScenario === 'discovery_minimal') {
+      if (
+        oauthScenario === 'discovery_minimal' ||
+        oauthScenario === 'discovery_minimal_403'
+      ) {
         return new Response(
           JSON.stringify({
             data: [
@@ -418,7 +503,35 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       );
     }
 
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/909080807070')) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: '(#200) Missing permission business_management for Page asset',
+            code: 200,
+          },
+        }),
+        {status: 403, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/5151515151')) {
+      return new Response(
+        JSON.stringify({
+          id: '5151515151',
+          name: 'vajan.fit',
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
     if (urlStr.startsWith('https://graph.facebook.com/v25.0/me/businesses')) {
+      if (oauthScenario === 'business_granular_id_only_fallback') {
+        return new Response(JSON.stringify({data: []}), {
+          status: 200,
+          headers: {'Content-Type': 'application/json'},
+        });
+      }
       return new Response(
         JSON.stringify({
           data: [{id: 'biz_9001', name: 'JEENEX Media Portfolio'}],
@@ -443,8 +556,25 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       );
     }
 
+    if (urlStr.startsWith('https://graph.facebook.com/v25.0/biz_granular_77/owned_pages')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: '607080901010',
+              name: 'vajan.fit',
+              access_token: 'fb_vajan_fit_secret_token',
+              tasks: ['MANAGE', 'CREATE_CONTENT'],
+            },
+          ],
+        }),
+        {status: 200, headers: {'Content-Type': 'application/json'}}
+      );
+    }
+
     if (
       urlStr.startsWith('https://graph.facebook.com/v25.0/biz_9001/client_pages') ||
+      urlStr.startsWith('https://graph.facebook.com/v25.0/biz_granular_77/client_pages') ||
       urlStr.startsWith('https://graph.facebook.com/v25.0/me/assigned_pages')
     ) {
       return new Response(JSON.stringify({data: []}), {
@@ -1794,4 +1924,196 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       oauthScenario = 'success_two_pages';
     }
   });
+
+  it('9. Handles 403 minimal-fields fallback, distinct inaccessible/missing-token/unselected Page errors, business_management granular_scopes, config_id connection refresh, and zero log leaks', async () => {
+    const emittedLogs: string[] = [];
+    const origLog = console.log;
+    const origWarn = console.warn;
+    const origError = console.error;
+    console.log = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origLog(...args);
+    };
+    console.warn = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origWarn(...args);
+    };
+    console.error = (...args: unknown[]) => {
+      emittedLogs.push(args.map((a) => String(a)).join(' '));
+      origError(...args);
+    };
+
+    try {
+      process.env.FACEBOOK_LOGIN_CONFIG_ID = 'fb_pages_cfg_999';
+      resetEnvCacheForTests();
+
+      // 1. HTTP 403 on extended /me/accounts fields retries minimal id,name,access_token and succeeds
+      oauthScenario = 'discovery_minimal_403';
+      const flow403 = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'discovery'},
+        {stateStore}
+      );
+      const cb403 = await handleFacebookOAuthCallback(
+        {code: 'fb_403_fallback', state: flow403.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(cb403.ok, true);
+      if (cb403.ok) {
+        assert.equal(cb403.connection.accountName, 'JEENEX Discovery Page');
+      }
+
+      // 2. Selected Page ID present in granular_scopes but /me/accounts is [] and /{pageId} returns 403 -> FACEBOOK_SELECTED_PAGE_INACCESSIBLE
+      oauthScenario = 'selected_page_inaccessible_no_biz';
+      const inaccFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const inaccCb = await handleFacebookOAuthCallback(
+        {code: 'fb_inacc_code', state: inaccFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(inaccCb.ok, false);
+      if (!inaccCb.ok) {
+        assert.equal(inaccCb.errorCode, 'FACEBOOK_SELECTED_PAGE_INACCESSIBLE');
+        assert.match(inaccCb.userMessage, /business_management/i);
+        assert.match(inaccCb.userMessage, /granular_scopes/i);
+      }
+
+      // 3. Page listed in /me/accounts without access_token -> FACEBOOK_PAGE_TOKEN_MISSING
+      oauthScenario = 'listed_page_missing_token';
+      const noTokenFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const noTokenCb = await handleFacebookOAuthCallback(
+        {code: 'fb_missing_page_token', state: noTokenFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(noTokenCb.ok, false);
+      if (!noTokenCb.ok) {
+        assert.equal(noTokenCb.errorCode, 'FACEBOOK_PAGE_TOKEN_MISSING');
+        assert.match(noTokenCb.userMessage, /did not return a Page access token/i);
+      }
+
+      // 4. granular_scopes has empty target_ids -> FACEBOOK_NO_PAGE_SELECTED
+      oauthScenario = 'granular_zero_targets';
+      const zeroTargetFlow = await startFacebookOAuthFlow(
+        {userId: 'fb-user-2', scopeMode: 'config'},
+        {stateStore}
+      );
+      const zeroTargetCb = await handleFacebookOAuthCallback(
+        {code: 'fb_zero_targets', state: zeroTargetFlow.state},
+        {stateStore, connectionStore: facebookConnectionStore, fetchFn: mockFetch}
+      );
+      assert.equal(zeroTargetCb.ok, false);
+      if (!zeroTargetCb.ok) {
+        assert.equal(zeroTargetCb.errorCode, 'FACEBOOK_NO_PAGE_SELECTED');
+        assert.match(zeroTargetCb.userMessage, /0 Page assets/i);
+      }
+
+      // 5. Business Login Config HTTP start + callback resolves vajan.fit via granular business_management target_ids even when /me/accounts & /me/businesses are empty
+      oauthScenario = 'business_granular_id_only_fallback';
+      const cfgHttpStart = await fetch(
+        `${baseUrl}/api/v1/test-platforms/facebook/oauth/start`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer valid-fb-user-2',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            origin: 'https://jeenex-live.onrender.com',
+            scopeMode: 'config',
+          }),
+        }
+      );
+      assert.equal(cfgHttpStart.status, 200);
+      const cfgHttpStartJson = (await cfgHttpStart.json()) as {
+        data: {authorizeUrl: string; usingConfigId: boolean; effectiveMode: string};
+      };
+      assert.equal(cfgHttpStartJson.data.usingConfigId, true);
+      assert.equal(cfgHttpStartJson.data.effectiveMode, 'config');
+      const cfgState = new URL(cfgHttpStartJson.data.authorizeUrl).searchParams.get('state')!;
+
+      const cfgCbRes = await fetch(
+        `${baseUrl}/api/v1/test-platforms/facebook/oauth/callback?code=fb_secret_auth_code_vajan&state=${encodeURIComponent(cfgState)}`,
+        {redirect: 'manual'}
+      );
+      assert.equal(cfgCbRes.status, 302);
+      const cfgRedirect = new URL(cfgCbRes.headers.get('location')!);
+      assert.equal(cfgRedirect.searchParams.get('facebook_oauth'), 'connected');
+      assert.equal(cfgRedirect.searchParams.get('fb_page'), 'vajan.fit');
+      assert.equal(cfgRedirect.searchParams.get('fb_pages'), '1');
+
+      // Verify persisted tokens (encrypted) + /connections + /facebook/pages
+      const persisted = await facebookConnectionStore.getFacebookConnectionRecord('fb-user-2');
+      assert.equal(persisted?.connectionStatus, 'connected');
+      assert.equal(persisted?.accountId, '607080901010');
+      assert.equal(persisted?.accountName, 'vajan.fit');
+      assert.deepEqual(persisted?.grantedScopes, ['pages_show_list', 'business_management']);
+      assert.ok(persisted?.encryptedAccessToken);
+      assert.equal(
+        decryptToken(persisted.encryptedAccessToken, {aad: 'fb-user-2:facebook'}),
+        'fb_vajan_fit_secret_token'
+      );
+
+      const connRefreshRes = await fetch(`${baseUrl}/api/v1/test-platforms/connections`, {
+        headers: {Authorization: 'Bearer valid-fb-user-2'},
+      });
+      assert.equal(connRefreshRes.status, 200);
+      const connRefreshJson = (await connRefreshRes.json()) as {
+        data: {
+          connections: Array<{
+            platform: string;
+            connectionStatus: string;
+            accountId: string | null;
+            accountName: string | null;
+            grantedScopes?: string[];
+          }>;
+        };
+      };
+      const fbSummary = connRefreshJson.data.connections.find(
+        (c) => c.platform === 'facebook'
+      );
+      assert.equal(fbSummary?.connectionStatus, 'connected');
+      assert.equal(fbSummary?.accountId, '607080901010');
+      assert.equal(fbSummary?.accountName, 'vajan.fit');
+      assert.deepEqual(fbSummary?.grantedScopes, [
+        'pages_show_list',
+        'business_management',
+      ]);
+
+      const pagesListRes = await fetch(`${baseUrl}/api/v1/test-platforms/facebook/pages`, {
+        headers: {Authorization: 'Bearer valid-fb-user-2'},
+      });
+      assert.equal(pagesListRes.status, 200);
+      const pagesListJson = (await pagesListRes.json()) as {
+        data: {activePageId: string; pages: Array<{pageId: string; pageName: string}>};
+      };
+      assert.equal(pagesListJson.data.activePageId, '607080901010');
+      assert.equal(pagesListJson.data.pages[0]?.pageName, 'vajan.fit');
+
+      // 6. Verify ZERO secret/token/code values appear in captured logs
+      const allLogs = emittedLogs.join('\n');
+      for (const secret of [
+        TEST_META_APP_SECRET,
+        'fb_secret_auth_code_vajan',
+        'fb_short_lived_user_token',
+        'fb_long_lived_user_token_secret',
+        'fb_page_disc_secret_token',
+        'fb_vajan_fit_secret_token',
+      ]) {
+        assert.ok(!allLogs.includes(secret), `Secret leaked in logs: ${secret}`);
+      }
+      assert.match(allLogs, /Facebook OAuth permissions and debug metadata inspected/);
+    } finally {
+      console.log = origLog;
+      console.warn = origWarn;
+      console.error = origError;
+      delete process.env.FACEBOOK_LOGIN_CONFIG_ID;
+      resetEnvCacheForTests();
+      oauthScenario = 'success_two_pages';
+    }
+  });
 });
+

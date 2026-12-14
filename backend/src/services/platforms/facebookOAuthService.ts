@@ -990,16 +990,12 @@ interface FacebookTokenInspection {
   scopes: string[];
   granularScopes: Array<{scope: string; targetIds: string[]}>;
   granularPageTargetIds: string[];
+  granularBusinessTargetIds: string[];
 }
 
-const PAGE_GRANULAR_SCOPE_NAMES = new Set([
-  'pages_show_list',
-  'pages_read_engagement',
-  'pages_manage_posts',
-  'pages_manage_metadata',
-  'pages_read_user_content',
-  'publish_video',
-]);
+function isPageGranularScopeName(scopeName: string): boolean {
+  return scopeName.startsWith('pages_') || scopeName === 'publish_video';
+}
 
 async function fetchFacebookPermissions(
   fetchFn: typeof fetch,
@@ -1087,6 +1083,7 @@ async function inspectFacebookAccessToken(
         scopes: [],
         granularScopes: [],
         granularPageTargetIds: [],
+        granularBusinessTargetIds: [],
       };
     }
 
@@ -1102,6 +1099,7 @@ async function inspectFacebookAccessToken(
 
     const granularScopes: Array<{scope: string; targetIds: string[]}> = [];
     const targetIdSet = new Set<string>();
+    const businessTargetIdSet = new Set<string>();
     if (Array.isArray(json.data.granular_scopes)) {
       for (const entry of json.data.granular_scopes) {
         const scopeName = typeof entry?.scope === 'string' ? entry.scope.trim() : '';
@@ -1116,9 +1114,14 @@ async function inspectFacebookAccessToken(
             )
           : [];
         granularScopes.push({scope: scopeName, targetIds});
-        if (PAGE_GRANULAR_SCOPE_NAMES.has(scopeName)) {
+        if (isPageGranularScopeName(scopeName)) {
           for (const id of targetIds) {
             targetIdSet.add(id);
+          }
+        }
+        if (scopeName === 'business_management') {
+          for (const id of targetIds) {
+            businessTargetIdSet.add(id);
           }
         }
       }
@@ -1134,6 +1137,7 @@ async function inspectFacebookAccessToken(
       scopes,
       granularScopes,
       granularPageTargetIds: Array.from(targetIdSet),
+      granularBusinessTargetIds: Array.from(businessTargetIdSet),
     };
   } catch {
     return {
@@ -1146,6 +1150,7 @@ async function inspectFacebookAccessToken(
       scopes: [],
       granularScopes: [],
       granularPageTargetIds: [],
+      granularBusinessTargetIds: [],
     };
   }
 }
@@ -1685,7 +1690,7 @@ export async function handleFacebookOAuthCallback(
       };
     }
 
-    // Stage 1: Paginated GET /me/accounts (with minimal-fields retry on 400)
+    // Stage 1: Paginated GET /me/accounts (with minimal-fields retry on 400 or 403)
     let accountsFetch = await fetchPaginatedMetaPages(
       fetchFn,
       '/me/accounts',
@@ -1693,7 +1698,10 @@ export async function handleFacebookOAuthCallback(
       userAccessToken,
       timeoutMs
     );
-    if (!accountsFetch.ok && accountsFetch.httpStatus === 400) {
+    if (
+      !accountsFetch.ok &&
+      (accountsFetch.httpStatus === 400 || accountsFetch.httpStatus === 403)
+    ) {
       logger.warn('Extended /me/accounts fields failed; retrying with minimal discovery fields', {
         userId: stateRecord.userId,
         httpStatus: accountsFetch.httpStatus,
@@ -1757,6 +1765,7 @@ export async function handleFacebookOAuthCallback(
     let directLookupAttempted = 0;
     let directLookupLastStatus = 0;
     let directLookupLastErrorCode: number | null = null;
+    let directLookupSawPageWithoutToken = false;
     if (discoveredPagesById.size === 0 && directCandidateIds.length > 0) {
       for (const candidatePageId of directCandidateIds) {
         directLookupAttempted += 1;
@@ -1779,7 +1788,7 @@ export async function handleFacebookOAuthCallback(
           let pageJson = (await pageRes.json().catch(() => null)) as
             | (MetaRawPageEntry & MetaGraphErrorJson)
             | null;
-          if (!pageRes.ok && pageRes.status === 400) {
+          if (!pageRes.ok && (pageRes.status === 400 || pageRes.status === 403)) {
             pageRes = await fetchFn(
               buildDirectPageUrl('id,name,access_token'),
               {
@@ -1798,12 +1807,20 @@ export async function handleFacebookOAuthCallback(
             continue;
           }
           if (pageJson) {
+            const beforeMissing = missingCredentialPageIds.size;
             collectDiscoveredPagesFromRawRows(
               [pageJson],
               stateRecord.userId,
               discoveredPagesById,
               missingCredentialPageIds
             );
+            if (
+              pageJson.id &&
+              !pageJson.access_token?.trim() &&
+              missingCredentialPageIds.size >= beforeMissing
+            ) {
+              directLookupSawPageWithoutToken = true;
+            }
           }
         } catch {
           // Non-fatal fallback diagnostic
@@ -1811,10 +1828,11 @@ export async function handleFacebookOAuthCallback(
       }
     }
 
-    // Stage 3: Business Portfolio fallback when business_management is granted and /me/accounts was empty
+    // Stage 3: Business Portfolio fallback when business_management is granted (or granular business IDs exist) and /me/accounts was empty
     const hasBusinessManagement =
       perms.granted.includes('business_management') ||
-      debugInfo.scopes.includes('business_management');
+      debugInfo.scopes.includes('business_management') ||
+      debugInfo.granularBusinessTargetIds.length > 0;
     let businessFallbackAttempted = false;
     let businessesCount = 0;
     let ownedPagesRawCount = 0;
@@ -1823,6 +1841,9 @@ export async function handleFacebookOAuthCallback(
     if (discoveredPagesById.size === 0 && hasBusinessManagement) {
       businessFallbackAttempted = true;
       try {
+        const discoveredBusinessIds = new Set<string>(
+          debugInfo.granularBusinessTargetIds
+        );
         const bizUrl = new URL(`${META_GRAPH_BASE_URL}/me/businesses`);
         bizUrl.searchParams.set('fields', 'id,name');
         bizUrl.searchParams.set('limit', '50');
@@ -1835,34 +1856,50 @@ export async function handleFacebookOAuthCallback(
           | ({data?: Array<{id?: string; name?: string}>} & MetaGraphErrorJson)
           | null;
         if (bizRes.ok && Array.isArray(bizJson?.data)) {
-          const businesses = bizJson.data
-            .map((b) => b.id?.trim())
-            .filter((id): id is string => Boolean(id))
-            .slice(0, 10);
-          businessesCount = businesses.length;
-          for (const bizId of businesses) {
-            for (const edge of ['owned_pages', 'client_pages'] as const) {
-              const edgeRes = await fetchPaginatedMetaPages(
+          for (const biz of bizJson.data) {
+            const id = biz.id?.trim();
+            if (id) discoveredBusinessIds.add(id);
+          }
+        }
+
+        const businesses = Array.from(discoveredBusinessIds).slice(0, 10);
+        businessesCount = businesses.length;
+        for (const bizId of businesses) {
+          for (const edge of ['owned_pages', 'client_pages'] as const) {
+            let edgeRes = await fetchPaginatedMetaPages(
+              fetchFn,
+              `/${encodeURIComponent(bizId)}/${edge}`,
+              'id,name,access_token,picture{url},link,tasks',
+              userAccessToken,
+              timeoutMs,
+              3
+            ).catch(() => null);
+            if (
+              edgeRes &&
+              !edgeRes.ok &&
+              (edgeRes.httpStatus === 400 || edgeRes.httpStatus === 403)
+            ) {
+              edgeRes = await fetchPaginatedMetaPages(
                 fetchFn,
                 `/${encodeURIComponent(bizId)}/${edge}`,
-                'id,name,access_token,picture{url},link,tasks',
+                'id,name,access_token',
                 userAccessToken,
                 timeoutMs,
                 3
               ).catch(() => null);
-              if (edgeRes?.ok) {
-                if (edge === 'owned_pages') {
-                  ownedPagesRawCount += edgeRes.rows.length;
-                } else {
-                  clientPagesRawCount += edgeRes.rows.length;
-                }
-                collectDiscoveredPagesFromRawRows(
-                  edgeRes.rows,
-                  stateRecord.userId,
-                  discoveredPagesById,
-                  missingCredentialPageIds
-                );
+            }
+            if (edgeRes?.ok) {
+              if (edge === 'owned_pages') {
+                ownedPagesRawCount += edgeRes.rows.length;
+              } else {
+                clientPagesRawCount += edgeRes.rows.length;
               }
+              collectDiscoveredPagesFromRawRows(
+                edgeRes.rows,
+                stateRecord.userId,
+                discoveredPagesById,
+                missingCredentialPageIds
+              );
             }
           }
         }
@@ -1890,7 +1927,10 @@ export async function handleFacebookOAuthCallback(
           timeoutMs,
           3
         );
-        if (!assignedFetch.ok && assignedFetch.httpStatus === 400) {
+        if (
+          !assignedFetch.ok &&
+          (assignedFetch.httpStatus === 400 || assignedFetch.httpStatus === 403)
+        ) {
           assignedFetch = await fetchPaginatedMetaPages(
             fetchFn,
             '/me/assigned_pages',
@@ -1930,6 +1970,7 @@ export async function handleFacebookOAuthCallback(
         debugKind: debugInfo.kind,
         debugScopes: debugInfo.scopes,
         granularScopesSummary: granularSummary,
+        granularBusinessTargetCount: debugInfo.granularBusinessTargetIds.length,
         accountsHttpStatus: accountsFetch.httpStatus,
         accountsBatchesFetched: accountsFetch.batchesFetched,
         accountsResponseKeys: accountsFetch.responseKeys,
@@ -1938,6 +1979,7 @@ export async function handleFacebookOAuthCallback(
         directLookupAttempted,
         directLookupLastStatus,
         directLookupLastErrorCode,
+        directLookupSawPageWithoutToken,
         businessFallbackAttempted,
         businessesCount,
         ownedPagesRawCount,
@@ -1948,26 +1990,49 @@ export async function handleFacebookOAuthCallback(
         assignedPagesRawCount,
       });
 
+      const hadListedPageWithoutToken =
+        accountsFetch.rows.length > 0 ||
+        ownedPagesRawCount > 0 ||
+        clientPagesRawCount > 0 ||
+        assignedPagesRawCount > 0 ||
+        missingCredentialPageIds.size > 0 ||
+        directLookupSawPageWithoutToken;
+      const hadGranularSelectedPageIds = debugInfo.granularPageTargetIds.length > 0;
       const hadGranularOptInZeroTargets =
         debugInfo.ok &&
         debugInfo.granularScopes.some(
-          (g) => PAGE_GRANULAR_SCOPE_NAMES.has(g.scope) && g.targetIds.length === 0
+          (g) => isPageGranularScopeName(g.scope) && g.targetIds.length === 0
         );
       const usedNonConfigWithBusinessConfig =
         Boolean(creds.configId) && stateRecord.scopeMode !== 'config';
 
+      let errorCode: string;
       let userMessage: string;
-      if (accountsFetch.rows.length > 0 || missingCredentialPageIds.size > 0) {
-        userMessage =
-          'Facebook Pages were listed, but Meta did not return a Page access token. Re-open Meta Login, opt into your managed Facebook Page, and ensure your Facebook account has Full Control / Page task access.';
+      if (hadListedPageWithoutToken) {
+        errorCode = 'FACEBOOK_PAGE_TOKEN_MISSING';
+        userMessage = !hasBusinessManagement
+          ? 'Meta listed your Facebook Page, but did not return a Page access token. Confirm your Facebook account has Full Control / Page task access, and if your Page belongs to a Meta Business Portfolio enable business_management and pages_read_engagement in your Facebook Login for Business configuration.'
+          : 'Meta listed your Facebook Page, but did not return a Page access token. Ensure your Facebook account has Full Control / task access on the Page and re-approve Page permissions in Meta Login.';
+      } else if (hadGranularSelectedPageIds) {
+        errorCode = 'FACEBOOK_SELECTED_PAGE_INACCESSIBLE';
+        userMessage = !hasBusinessManagement
+          ? `Meta confirmed ${debugInfo.granularPageTargetIds.length} selected Facebook Page(s) in granular_scopes, but filtered them out of /me/accounts (direct Page lookup status ${directLookupLastStatus}${directLookupLastErrorCode ? `, Meta code ${directLookupLastErrorCode}` : ''}). This happens when a Page belongs to a Meta Business Portfolio — add business_management (alongside pages_show_list, pages_read_engagement, and pages_manage_posts) to your Facebook Login for Business configuration.`
+          : `Meta confirmed ${debugInfo.granularPageTargetIds.length} selected Facebook Page(s) in granular_scopes, but Page lookup returned no usable Page access token (status ${directLookupLastStatus}${directLookupLastErrorCode ? `, Meta code ${directLookupLastErrorCode}` : ''}). Verify Full Control / Page task assignment in Meta Business Suite.`;
       } else if (usedNonConfigWithBusinessConfig) {
+        errorCode = 'FACEBOOK_NO_PAGES_FOUND';
         userMessage =
           'Meta returned 0 Facebook Pages via Page Discovery Only (pages_show_list). Because your Meta App uses Facebook Login for Business, select "Business Login Config (FACEBOOK_LOGIN_CONFIG_ID)", explicitly check/select your Page during Meta Login, and verify business_management / Page asset permissions in Meta App Dashboard.';
+      } else if (hadGranularOptInZeroTargets) {
+        errorCode = 'FACEBOOK_NO_PAGE_SELECTED';
+        userMessage = !hasBusinessManagement
+          ? 'Meta authenticated your Facebook profile, but 0 Page assets were bound to this login (granular_scopes target_ids is empty). Reconnect and check your Facebook Page in Meta Login, and if your Page is inside a Meta Business Portfolio / New Pages Experience add business_management to your Meta Business Login configuration.'
+          : 'Meta authenticated your Facebook profile, but 0 Page assets were bound to this login (granular_scopes target_ids is empty). Reconnect and select your Facebook Page(s) in the Meta permission prompt.';
       } else if (!hasBusinessManagement) {
-        userMessage = hadGranularOptInZeroTargets
-          ? 'Meta authenticated your Facebook profile, but 0 Facebook Pages were shared with JEENEX LIVE. Reconnect, select your Page in the Meta permission dialog, and if your Page belongs to a Meta Business Portfolio / New Pages Experience, enable business_management in your Meta Business Login configuration.'
-          : 'No Facebook Page with access was found on this account. During Meta Login, select your Facebook Page(s) when prompted; if your Page is inside a Meta Business Portfolio, add business_management to your Meta Facebook Login for Business configuration and ensure your account is an App Admin/Developer/Tester (if the app is in Development mode).';
+        errorCode = 'FACEBOOK_NO_PAGES_FOUND';
+        userMessage =
+          'No Facebook Page with access was found on this account. During Meta Login, select your Facebook Page(s) when prompted; if your Page is inside a Meta Business Portfolio, add business_management to your Meta Facebook Login for Business configuration and ensure your account is an App Admin/Developer/Tester (if the app is in Development mode).';
       } else {
+        errorCode = 'FACEBOOK_NO_PAGES_FOUND';
         userMessage =
           'No Facebook Page with access was found on this account or its Business Portfolios. Verify that your Facebook Page is selected during Meta Login and that your Meta account holds Full Control / task access on that Page.';
       }
@@ -1975,7 +2040,7 @@ export async function handleFacebookOAuthCallback(
       return {
         ok: false,
         httpStatus: 400,
-        errorCode: 'FACEBOOK_NO_PAGES_FOUND',
+        errorCode,
         userMessage,
         frontendOrigin: returnOrigin,
       };

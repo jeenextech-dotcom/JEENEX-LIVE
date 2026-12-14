@@ -323,3 +323,98 @@ test('reconcilePlatformAccountAfterSync never falls back to requiredScopes for c
   assert.equal(fullSummary.canStreamLive, true);
   assert.equal(fullSummary.warningMessage, null);
 });
+
+test('parseOAuthReturnSearch & reconcilePlatformAccountAfterSync distinguish Page error codes and transition Facebook Page cleanly on status refresh', () => {
+  const disconnectedFacebook: PlatformAccount = {
+    id: 'facebook',
+    name: 'Facebook',
+    status: 'disconnected',
+    accountHandle: 'Not Connected',
+    accountId: null,
+    profilePictureUrl: null,
+  };
+
+  for (const errorCode of [
+    'FACEBOOK_SELECTED_PAGE_INACCESSIBLE',
+    'FACEBOOK_PAGE_TOKEN_MISSING',
+    'FACEBOOK_NO_PAGE_SELECTED',
+    'FACEBOOK_PAGES_PERMISSION_MISSING',
+  ]) {
+    const msg = `Diagnostic message for ${errorCode}`;
+    const parsed = parseOAuthReturnSearch(
+      `?facebook_oauth=error&oauth_error_code=${encodeURIComponent(errorCode)}&oauth_error=${encodeURIComponent(msg)}`
+    );
+    assert.equal(parsed?.platform, 'facebook');
+    assert.equal(parsed?.status, 'error');
+    assert.equal(parsed?.errorCode, errorCode);
+
+    const reconciled = reconcilePlatformAccountAfterSync({
+      platformId: 'facebook',
+      fallbackAccount: disconnectedFacebook,
+      backendConnections: [
+        {
+          platform: 'facebook',
+          accountId: null,
+          accountName: null,
+          connectionStatus: 'disconnected',
+          apiConfigured: true,
+          requiredScopes: ['pages_show_list'],
+          note: 'Meta Graph API is configured; authorize a Facebook Page via Meta OAuth.',
+        },
+      ],
+      backendFetchError: null,
+      recentOAuthReturn: parsed,
+    });
+    assert.equal(reconciled.status, 'disconnected');
+    assert.equal(reconciled.accountHandle, 'Not Connected');
+    assert.equal(reconciled.note, `[${errorCode}] ${msg}`);
+  }
+
+  // Successful callback + backend /connections refresh links the real selected Page (e.g. vajan.fit)
+  const successReturn = parseOAuthReturnSearch(
+    '?facebook_oauth=connected&fb_page=vajan.fit&fb_pages=1'
+  );
+  assert.deepEqual(successReturn, {
+    platform: 'facebook',
+    status: 'connected',
+    handle: 'vajan.fit',
+    pageCount: 1,
+    message: undefined,
+  });
+
+  const connectedReconciled = reconcilePlatformAccountAfterSync({
+    platformId: 'facebook',
+    fallbackAccount: disconnectedFacebook,
+    backendConnections: [
+      {
+        platform: 'facebook',
+        accountId: '607080901010',
+        accountName: 'vajan.fit',
+        profilePictureUrl: 'https://graph.facebook.com/vajan.fit/picture.jpg',
+        pageCount: 1,
+        connectionStatus: 'connected',
+        apiConfigured: true,
+        requiredScopes: [
+          'pages_show_list',
+          'pages_read_engagement',
+          'pages_manage_posts',
+          'publish_video',
+        ],
+        grantedScopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts'],
+        note: 'Facebook Page connected (vajan.fit) for Video & Reels.',
+      },
+    ],
+    backendFetchError: null,
+    recentOAuthReturn: successReturn,
+  });
+
+  assert.equal(connectedReconciled.status, 'connected');
+  assert.equal(connectedReconciled.accountId, '607080901010');
+  assert.equal(connectedReconciled.accountHandle, 'vajan.fit');
+  assert.deepEqual(connectedReconciled.scopes, [
+    'pages_show_list',
+    'pages_read_engagement',
+    'pages_manage_posts',
+  ]);
+});
+

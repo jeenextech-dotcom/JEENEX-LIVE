@@ -67,7 +67,7 @@ export function PlatformConnectModal({
   const [selectingPageId, setSelectingPageId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
   const [selectedFacebookMode, setSelectedFacebookMode] =
-    useState<FacebookOAuthScopeMode>('discovery');
+    useState<FacebookOAuthScopeMode>('config');
   const [hasUserPickedFbMode, setHasUserPickedFbMode] = useState(false);
 
   useEffect(() => {
@@ -573,10 +573,19 @@ export function PlatformConnectModal({
               </button>
               <button
                 type="button"
-                onClick={() => handleStartOAuth('facebook', selectedFacebookMode)}
+                onClick={() =>
+                  handleStartOAuth(
+                    'facebook',
+                    hasUserPickedFbMode || backendCapabilities
+                      ? selectedFacebookMode
+                      : undefined
+                  )
+                }
                 disabled={
                   isStartingOAuth ||
+                  isLoadingBackendCapabilities ||
                   (selectedFacebookMode === 'config' &&
+                    Boolean(backendCapabilities) &&
                     (!businessConfigEnabled || businessConfigConflict))
                 }
                 className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-sm font-semibold text-white hover:bg-[#E65F00] disabled:opacity-60 cursor-pointer"
