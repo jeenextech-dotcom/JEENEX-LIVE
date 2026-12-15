@@ -33,7 +33,7 @@ function getStatusBadge(status: PlatformPublishStatus): {
     case 'published':
       return {
         label: 'Published',
-        classes: 'bg-[#0D47A1] text-white',
+        classes: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35',
       };
     case 'uploading':
       return {
@@ -43,7 +43,7 @@ function getStatusBadge(status: PlatformPublishStatus): {
     case 'processing':
       return {
         label: 'Processing',
-        classes: 'bg-[#0A1E4D] text-white',
+        classes: 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35',
       };
     case 'failed':
       return {
@@ -52,38 +52,38 @@ function getStatusBadge(status: PlatformPublishStatus): {
       };
     case 'integration_pending':
       return {
-        label: 'Integration Pending',
-        classes: 'bg-[#FF6A00]/15 text-[#B44500] border border-[#FF6A00]/30',
+        label: 'Attention Needed',
+        classes: 'bg-amber-500/20 text-amber-200 border border-amber-400/35',
       };
     case 'scheduled':
       return {
         label: 'Scheduled',
-        classes: 'bg-[#FF6A00]/15 text-[#B44500] border border-[#FF6A00]/30',
+        classes: 'bg-[#FF6A00]/20 text-orange-200 border border-[#FF6A00]/35',
       };
     case 'reminder_pending':
       return {
         label: 'Reminder Scheduled',
-        classes: 'bg-[#0D47A1]/10 text-[#0D47A1] border border-[#0D47A1]/25',
+        classes: 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/30',
       };
     case 'cancelled':
       return {
         label: 'Cancelled',
-        classes: 'bg-slate-200 text-slate-600',
+        classes: 'bg-white/10 text-slate-300',
       };
     case 'draft':
       return {
         label: 'Draft Saved',
-        classes: 'bg-slate-200 text-slate-700',
+        classes: 'bg-white/10 text-slate-200',
       };
     case 'waiting':
       return {
         label: 'Waiting',
-        classes: 'bg-slate-200 text-slate-700',
+        classes: 'bg-white/10 text-slate-300',
       };
     case 'not_selected':
       return {
         label: 'Not Selected',
-        classes: 'bg-slate-100 text-slate-400',
+        classes: 'bg-white/5 text-slate-400',
       };
   }
 }
@@ -97,18 +97,18 @@ export function PublishStatusCard({
   onRetryPlatform,
 }: PublishStatusCardProps) {
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+    <div className="studio-glass rounded-2xl p-5 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="font-display text-base font-bold text-[#0A1E4D]">
+          <h3 className="font-display text-base font-bold text-white">
             Multi-Platform Publishing Status
           </h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-400">
             Independent status per platform · Job {job.jobId.slice(0, 16)}
           </p>
         </div>
 
-        <span className="rounded-lg bg-[#0A1E4D]/10 px-3 py-1 text-xs font-bold uppercase tracking-wide text-[#0A1E4D]">
+        <span className="rounded-lg border border-cyan-400/25 bg-cyan-500/15 px-3 py-1 text-xs font-bold uppercase tracking-wide text-cyan-200">
           {job.overallStatus.replace('_', ' ')}
         </span>
       </div>
@@ -132,14 +132,14 @@ export function PublishStatusCard({
                   classes:
                     instagramUploadProgress.phase === 'publishing' ||
                     instagramUploadProgress.phase === 'ready'
-                      ? 'bg-[#0A1E4D] text-white'
+                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
                       : 'bg-[#FF6A00] text-white',
                 };
               }
               if (status === 'published') {
                 return {
-                  label: 'Published Successfully',
-                  classes: 'bg-[#0D47A1] text-white',
+                  label: 'Published',
+                  classes: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35',
                 };
               }
               if (status === 'failed') {
@@ -183,13 +183,13 @@ export function PublishStatusCard({
           return (
             <div
               key={platform}
-              className="rounded-xl border border-slate-200 bg-slate-50 p-3.5"
+              className="rounded-xl border border-white/10 bg-[#050D22]/80 p-3.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <PlatformIcon platform={platform} size="sm" />
                   <div className="min-w-0">
-                    <p className="font-display text-sm font-bold capitalize text-slate-900">
+                    <p className="font-display text-sm font-bold capitalize text-white">
                       {platform}
                     </p>
                     {publishedUrl ? (
@@ -197,7 +197,7 @@ export function PublishStatusCard({
                         href={publishedUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[#0D47A1] hover:underline"
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-300 hover:underline"
                       >
                         {status === 'scheduled'
                           ? platform === 'youtube'
@@ -209,11 +209,11 @@ export function PublishStatusCard({
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     ) : retryInfo.lastError ? (
-                      <p className="text-xs text-slate-600">
+                      <p className="text-xs text-rose-200">
                         {retryInfo.lastError}
                       </p>
                     ) : (
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-slate-400">
                         {status === 'not_selected'
                           ? 'Excluded from this publish job'
                           : activeProgress
@@ -240,7 +240,7 @@ export function PublishStatusCard({
                       type="button"
                       disabled={retryingPlatform === platform}
                       onClick={() => onRetryPlatform(job, platform)}
-                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#0D47A1] px-2.5 text-xs font-semibold text-white hover:bg-[#0A1E4D] disabled:opacity-50 cursor-pointer"
+                      className="btn-studio-blue inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
                     >
                       <RefreshCw
                         className={`h-3 w-3 ${
@@ -254,8 +254,8 @@ export function PublishStatusCard({
               </div>
 
               {activeProgress && (
-                <div className="mt-3 space-y-1.5 border-t border-slate-200 pt-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 tabular-nums">
+                <div className="mt-3 space-y-1.5 border-t border-white/10 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300 tabular-nums">
                     <span>{activeProgress.message}</span>
                     <span>
                       {activeProgress.percent}% ({formatFileSize(activeProgress.bytesUploaded)} /{' '}
@@ -266,7 +266,7 @@ export function PublishStatusCard({
                     value={activeProgress.percent}
                     max={100}
                     aria-label={`${platform} video upload progress`}
-                    className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                    className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                   />
                 </div>
               )}

@@ -28,6 +28,11 @@ export interface SyncUserProfileResult {
 
 const inFlightSyncByUid = new Map<string, Promise<SyncUserProfileResult>>();
 
+function getConfiguredBackendBaseUrl(): string | null {
+  const raw = (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim();
+  return raw ? raw.replace(/\/+$/, '') : null;
+}
+
 function sanitizeDisplayName(raw: string | null | undefined, email: string): string {
   const trimmed = raw?.trim();
   if (trimmed && trimmed.length >= 1) {
@@ -60,16 +65,104 @@ function sanitizePhotoUrl(raw: string | null | undefined): string | null {
   return trimmed ? trimmed.slice(0, 1000) : null;
 }
 
+async function syncUserProfileViaBackendFallback(
+  firebaseUser: FirebaseUser,
+  preferredDisplayName?: string
+): Promise<SyncUserProfileResult | null> {
+  const baseUrl = getConfiguredBackendBaseUrl();
+  if (!baseUrl) return null;
+
+  try {
+    const idToken = await firebaseUser.getIdToken();
+    if (!idToken) return null;
+
+    const getRes = await fetch(`${baseUrl}/api/v1/user/profile`, {
+      headers: {Authorization: `Bearer ${idToken}`},
+    });
+    if (!getRes.ok) return null;
+    const getJson = (await getRes.json()) as {
+      success?: boolean;
+      data?: {profile?: FirestoreUserRecord & {createdAt?: string | null; updatedAt?: string | null}};
+    };
+    let profile = getJson.data?.profile;
+    if (!getJson.success || !profile) return null;
+
+    const cleanedPreferred = preferredDisplayName?.trim();
+    if (cleanedPreferred && cleanedPreferred !== profile.displayName) {
+      const putRes = await fetch(`${baseUrl}/api/v1/user/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          displayName: cleanedPreferred.slice(0, 100),
+          photoURL: sanitizePhotoUrl(firebaseUser.photoURL),
+        }),
+      });
+      if (putRes.ok) {
+        const putJson = (await putRes.json()) as {
+          success?: boolean;
+          data?: {profile?: FirestoreUserRecord};
+        };
+        if (putJson.success && putJson.data?.profile) {
+          profile = putJson.data.profile;
+        }
+      }
+    }
+
+    return {
+      isNewUser: false,
+      profile: {
+        uid: profile.uid || firebaseUser.uid,
+        displayName: sanitizeDisplayName(
+          preferredDisplayName || profile.displayName,
+          profile.email || resolveFirebaseUserEmail(firebaseUser)
+        ),
+        email: sanitizeEmail(profile.email || resolveFirebaseUserEmail(firebaseUser)),
+        photoURL: sanitizePhotoUrl(profile.photoURL ?? firebaseUser.photoURL),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function performUserProfileSync(
-  firebaseUser: FirebaseUser
+  firebaseUser: FirebaseUser,
+  preferredDisplayName?: string
 ): Promise<SyncUserProfileResult> {
   const db = getFirebaseDb();
   const uid = firebaseUser.uid;
   const email = resolveFirebaseUserEmail(firebaseUser);
-  const fallbackName = sanitizeDisplayName(firebaseUser.displayName, email);
+  const fallbackName = sanitizeDisplayName(
+    preferredDisplayName || firebaseUser.displayName,
+    email
+  );
   const photoURL = sanitizePhotoUrl(firebaseUser.photoURL);
 
   if (!db) {
+    return {
+      isNewUser: false,
+      profile: {
+        uid,
+        displayName: fallbackName,
+        email,
+        photoURL,
+      },
+    };
+  }
+
+  // Unverified Email/Password signups cannot write directly under strict firestore.rules
+  // (which require email_verified == true). Sync through the authenticated backend Admin API cleanly.
+  if (!firebaseUser.emailVerified) {
+    const backendSynced = await syncUserProfileViaBackendFallback(
+      firebaseUser,
+      preferredDisplayName || firebaseUser.displayName || undefined
+    );
+    if (backendSynced) {
+      return backendSynced;
+    }
     return {
       isNewUser: false,
       profile: {
@@ -88,6 +181,11 @@ async function performUserProfileSync(
   try {
     existingSnap = await getDoc(userRef);
   } catch (error) {
+    const backendFallback = await syncUserProfileViaBackendFallback(
+      firebaseUser,
+      preferredDisplayName
+    );
+    if (backendFallback) return backendFallback;
     handleFirestoreError(error, OperationType.GET, userDocPath);
   }
 
@@ -120,6 +218,16 @@ async function performUserProfileSync(
       }
 
       if (!serverSnapAfterCreateError?.exists()) {
+        const backendFallback = await syncUserProfileViaBackendFallback(
+          firebaseUser,
+          preferredDisplayName
+        );
+        if (backendFallback) {
+          return {
+            ...backendFallback,
+            isNewUser: true,
+          };
+        }
         handleFirestoreError(createError, OperationType.CREATE, userDocPath);
       }
       existingSnap = serverSnapAfterCreateError;
@@ -129,7 +237,7 @@ async function performUserProfileSync(
   const existingData = existingSnap.data() as Partial<FirestoreUserRecord>;
   const resolvedEmail = sanitizeEmail(email || existingData.email);
   const resolvedDisplayName = sanitizeDisplayName(
-    existingData.displayName || fallbackName,
+    preferredDisplayName || existingData.displayName || fallbackName,
     resolvedEmail
   );
   const resolvedPhotoUrl =
@@ -143,6 +251,11 @@ async function performUserProfileSync(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    const backendFallback = await syncUserProfileViaBackendFallback(
+      firebaseUser,
+      resolvedDisplayName
+    );
+    if (backendFallback) return backendFallback;
     handleFirestoreError(error, OperationType.UPDATE, userDocPath);
   }
 
@@ -158,21 +271,26 @@ async function performUserProfileSync(
 }
 
 export async function syncUserProfileOnLogin(
-  firebaseUser: FirebaseUser
+  firebaseUser: FirebaseUser,
+  options?: {preferredDisplayName?: string}
 ): Promise<SyncUserProfileResult> {
   const uid = firebaseUser.uid;
-  const existingPromise = inFlightSyncByUid.get(uid);
+  const preferredDisplayName = options?.preferredDisplayName?.trim();
+  const cacheKey = preferredDisplayName ? `${uid}:${preferredDisplayName}` : uid;
+  const existingPromise = inFlightSyncByUid.get(cacheKey);
   if (existingPromise) {
     return existingPromise;
   }
 
-  const syncPromise = performUserProfileSync(firebaseUser).finally(() => {
-    if (inFlightSyncByUid.get(uid) === syncPromise) {
-      inFlightSyncByUid.delete(uid);
+  const syncPromise = performUserProfileSync(firebaseUser, preferredDisplayName).finally(
+    () => {
+      if (inFlightSyncByUid.get(cacheKey) === syncPromise) {
+        inFlightSyncByUid.delete(cacheKey);
+      }
     }
-  });
+  );
 
-  inFlightSyncByUid.set(uid, syncPromise);
+  inFlightSyncByUid.set(cacheKey, syncPromise);
   return syncPromise;
 }
 
@@ -185,10 +303,6 @@ export async function updateFirestoreUserProfile(
   }
 ): Promise<void> {
   const db = getFirebaseDb();
-  if (!db) return;
-
-  const userDocPath = `users/${uid}`;
-  const userRef = doc(db, 'users', uid);
   const currentAuthUser = getFirebaseAuth()?.currentUser ?? null;
   const authEmail = currentAuthUser ? resolveFirebaseUserEmail(currentAuthUser) : '';
   const rawInputEmail = sanitizeEmail(updates.email);
@@ -198,10 +312,43 @@ export async function updateFirestoreUserProfile(
   );
   const sanitizedPhotoUrl = sanitizePhotoUrl(updates.photoURL ?? null);
 
+  // Route through authenticated backend API when unverified or when Firestore client write is unavailable
+  const updateViaBackend = async (): Promise<boolean> => {
+    const baseUrl = getConfiguredBackendBaseUrl();
+    if (!baseUrl || !currentAuthUser) return false;
+    try {
+      const idToken = await currentAuthUser.getIdToken();
+      if (!idToken) return false;
+      const response = await fetch(`${baseUrl}/api/v1/user/profile`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          displayName: sanitizedDisplayName,
+          photoURL: sanitizedPhotoUrl,
+        }),
+      });
+      return response.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  if (!db || (currentAuthUser && !currentAuthUser.emailVerified)) {
+    const ok = await updateViaBackend();
+    if (ok || !db) return;
+  }
+
+  const userDocPath = `users/${uid}`;
+  const userRef = doc(db, 'users', uid);
+
   let existingSnap;
   try {
     existingSnap = await getDoc(userRef);
   } catch (error) {
+    if (await updateViaBackend()) return;
     handleFirestoreError(error, OperationType.GET, userDocPath);
   }
 
@@ -217,6 +364,7 @@ export async function updateFirestoreUserProfile(
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
+      if (await updateViaBackend()) return;
       handleFirestoreError(error, OperationType.CREATE, userDocPath);
     }
     return;
@@ -239,6 +387,7 @@ export async function updateFirestoreUserProfile(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    if (await updateViaBackend()) return;
     handleFirestoreError(error, OperationType.UPDATE, userDocPath);
   }
 }

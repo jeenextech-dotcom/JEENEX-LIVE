@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {AppShell} from './components/AppShell';
+import {AppShell, type ShellActivityItem} from './components/AppShell';
+import {ConnectAllPlatformsModal} from './components/ConnectAllPlatformsModal';
 import {OfflineIndicator} from './components/OfflineIndicator';
 import {PlatformConnectModal} from './components/PlatformConnectModal';
 import {
@@ -11,17 +12,24 @@ import {
   ActiveBroadcastScreen,
   type WebSocketIngestState,
 } from './screens/ActiveBroadcastScreen';
+import {AnalyticsScreen} from './screens/AnalyticsScreen';
 import {AuthScreen} from './screens/AuthScreen';
 import {HomeDashboardScreen} from './screens/HomeDashboardScreen';
 import {LiveCompletedScreen} from './screens/LiveCompletedScreen';
 import {LiveHistoryScreen} from './screens/LiveHistoryScreen';
 import {LiveScheduleScreen} from './screens/LiveScheduleScreen';
 import {LiveStudioScreen} from './screens/LiveStudioScreen';
+import {PlatformConnectionsScreen} from './screens/PlatformConnectionsScreen';
 import {PublishingHistoryScreen} from './screens/PublishingHistoryScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
 import {ShortsUploadScreen} from './screens/ShortsUploadScreen';
 import {SplashScreen} from './screens/SplashScreen';
 import {VideoUploadScreen} from './screens/VideoUploadScreen';
+import {
+  clearConnectAllSession,
+  persistConnectAllSession,
+  readConnectAllSession,
+} from './services/connectAllFlow';
 import {
   getFirebaseAuth,
   initializeFirebaseServices,
@@ -34,6 +42,7 @@ import {
 } from './services/firestoreUserService';
 import {
   createScopedUserId,
+  resolveFirebaseAuthProvider,
   signOutFirebase,
   subscribeToFirebaseAuthState,
 } from './services/googleAuthService';
@@ -60,6 +69,8 @@ import {
   type OAuthReturnHint,
 } from './services/platformConnectionSync';
 import {
+  buildCleanCustomerDefaults,
+  clearActivePrototypeSessionStorage,
   loadPrototypeState,
   PrototypePersistedState,
   savePrototypeState,
@@ -86,6 +97,7 @@ import {
 import {
   AppScreen,
   AppSettingsState,
+  type AuthProvider,
   GoogleIdentityProfile,
   HistorySessionItem,
   PlatformAccount,
@@ -98,7 +110,11 @@ import type {PublishingJobRecord} from './types/publishing';
 
 const SAMPLE_HISTORY_IDS = new Set(['hist-01', 'hist-02', 'hist-03']);
 
-function sanitizePlatformsForGoogleUser(
+function isCustomerFirebaseSession(authProvider?: AuthProvider): boolean {
+  return authProvider === 'google' || authProvider === 'email';
+}
+
+function sanitizePlatformsForCustomer(
   platforms: Record<PlatformId, PlatformAccount>
 ): Record<PlatformId, PlatformAccount> {
   const clean = (id: PlatformId): PlatformAccount => {
@@ -109,6 +125,8 @@ function sanitizePlatformsForGoogleUser(
       accountId: null,
       profilePictureUrl: null,
       status: 'disconnected',
+      connectionState: 'disconnected',
+      isExpired: false,
       accountHandle: 'Not Connected',
       note: 'Connect via official OAuth in Connected Platforms.',
     };
@@ -152,7 +170,9 @@ const SCREEN_TITLES: Record<AppScreen, string> = {
   content: 'My Content & History',
   schedule: 'Live Schedule',
   history: 'Live Broadcast Logs',
-  settings: 'Settings',
+  analytics: 'Analytics & Activity',
+  connections: 'Platform Connections',
+  settings: 'Account Settings',
 };
 
 function formatDurationClock(totalSeconds: number): string {
@@ -186,6 +206,10 @@ export default function App() {
   }));
   const [connectModalPlatform, setConnectModalPlatform] =
     useState<PlatformAccount | null>(null);
+  const [connectAllModalOpen, setConnectAllModalOpen] = useState(false);
+  const [connectAllSkipped, setConnectAllSkipped] = useState<PlatformId[]>(
+    () => readConnectAllSession()?.skipped ?? []
+  );
   const [facebookPages, setFacebookPages] = useState<FacebookPublicPageItem[]>([]);
   const [isLoadingFacebookPages, setIsLoadingFacebookPages] = useState(false);
   const [backendCapabilities, setBackendCapabilities] =
@@ -264,6 +288,8 @@ export default function App() {
             youtube: {
               ...prev.platforms.youtube,
               status: 'connected',
+              connectionState: 'connected',
+              isExpired: false,
               accountHandle: handleLabel,
               note: `YouTube channel connected (${handleLabel}).`,
             },
@@ -284,6 +310,8 @@ export default function App() {
               accountId: null,
               profilePictureUrl: null,
               status: 'disconnected',
+              connectionState: 'disconnected',
+              isExpired: false,
               accountHandle: 'Not Connected',
               note: errorMsg,
             },
@@ -303,6 +331,8 @@ export default function App() {
             facebook: {
               ...prev.platforms.facebook,
               status: 'connected',
+              connectionState: 'connected',
+              isExpired: false,
               accountHandle: pageLabel,
               note: `Facebook Page connected (${pageLabel}).`,
             },
@@ -327,6 +357,8 @@ export default function App() {
               accountId: null,
               profilePictureUrl: null,
               status: 'disconnected',
+              connectionState: 'disconnected',
+              isExpired: false,
               accountHandle: 'Not Connected',
               note: errorMsg,
             },
@@ -344,6 +376,8 @@ export default function App() {
           instagram: {
             ...prev.platforms.instagram,
             status: 'connected',
+            connectionState: 'connected',
+            isExpired: false,
             accountHandle: handleLabel,
             note: `Connected via Instagram Unified Login (${handleLabel}).`,
           },
@@ -364,6 +398,8 @@ export default function App() {
             accountId: null,
             profilePictureUrl: null,
             status: 'disconnected',
+            connectionState: 'disconnected',
+            isExpired: false,
             accountHandle: 'Not Connected',
             note: errorMsg,
           },
@@ -382,14 +418,15 @@ export default function App() {
     const unsubscribe = subscribeToFirebaseAuthState((firebaseUser) => {
       if (!firebaseUser) {
         setPersisted((prev) =>
-          prev.user.authProvider === 'google' && prev.isAuthenticated
-            ? {...prev, isAuthenticated: false}
+          isCustomerFirebaseSession(prev.user.authProvider) && prev.isAuthenticated
+            ? buildCleanCustomerDefaults(INITIAL_PROTOTYPE_STATE)
             : prev
         );
         return;
       }
 
       void (async () => {
+        const authProvider = resolveFirebaseAuthProvider(firebaseUser);
         const fallbackEmail =
           firebaseUser.email?.trim() ||
           firebaseUser.providerData?.find((p) => Boolean(p?.email))?.email?.trim() ||
@@ -529,7 +566,8 @@ export default function App() {
             contact: profile.email || existingOrDefault.user.contact,
             email: profile.email,
             avatarUrl: profile.photoURL ?? undefined,
-            authProvider: 'google',
+            authProvider,
+            emailVerified: firebaseUser.emailVerified,
           },
         });
         setScreenStack((prev) =>
@@ -537,6 +575,20 @@ export default function App() {
             ? [existingOrDefault.settings.defaultStartScreen]
             : prev
         );
+
+        const connectAllSession = readConnectAllSession();
+        if (
+          connectAllSession?.active &&
+          (!connectAllSession.userId || connectAllSession.userId === scopedUid)
+        ) {
+          setConnectAllSkipped(connectAllSession.skipped);
+          setConnectAllModalOpen(true);
+          if (nextFacebookAccount.status === 'connected' && getBackendApiBaseUrl()) {
+            void fetchFacebookPagesFromBackend()
+              .then((res) => setFacebookPages(res.pages))
+              .catch(() => undefined);
+          }
+        }
 
         if (oauthReturnHint?.status === 'connected') {
           if (!connectionResult.ok) {
@@ -617,12 +669,19 @@ export default function App() {
     identity: GoogleIdentityProfile,
     isNewUser: boolean
   ) => {
+    const authProvider = identity.authProvider ?? 'google';
     const scopedUid = createScopedUserId(identity.googleSub);
     const existingOrDefault = loadPrototypeState(INITIAL_PROTOTYPE_STATE, scopedUid);
+    setFacebookPages([]);
+    setConnectModalPlatform(null);
+    setDraftToResume(null);
+    setLiveEligibility(null);
+    lastOAuthErrorByPlatformRef.current = {};
+
     setPersisted({
       ...existingOrDefault,
       isAuthenticated: true,
-      platforms: sanitizePlatformsForGoogleUser(existingOrDefault.platforms),
+      platforms: sanitizePlatformsForCustomer(existingOrDefault.platforms),
       history: filterRealHistoryItems(existingOrDefault.history),
       user: {
         ...existingOrDefault.user,
@@ -631,14 +690,17 @@ export default function App() {
         contact: identity.email,
         email: identity.email,
         avatarUrl: identity.avatarUrl,
-        authProvider: 'google',
+        authProvider,
+        emailVerified: identity.emailVerified,
       },
     });
     setScreenStack([existingOrDefault.settings.defaultStartScreen]);
     showToast(
       isNewUser
-        ? `JEENEX LIVE profile created for ${identity.name}`
-        : `Signed in with Google as ${identity.name}`
+        ? `JEENEX LIVE account created for ${identity.name}`
+        : authProvider === 'google'
+          ? `Signed in with Google as ${identity.name}`
+          : `Signed in as ${identity.name}`
     );
   };
 
@@ -719,8 +781,8 @@ export default function App() {
       return;
     }
     const hasFirebaseSession = Boolean(getFirebaseAuth()?.currentUser);
-    if (persisted.user.authProvider !== 'google' && !hasFirebaseSession) {
-      setToastMessage('Sign in with Google first to sync connected platforms.');
+    if (!isCustomerFirebaseSession(persisted.user.authProvider) && !hasFirebaseSession) {
+      setToastMessage('Please sign in first to sync connected platforms.');
       return;
     }
     setIsRefreshingConnections(true);
@@ -844,7 +906,7 @@ export default function App() {
         platform.id === 'facebook' &&
         platform.status === 'connected' &&
         getBackendApiBaseUrl() &&
-        persisted.user.authProvider === 'google'
+        isCustomerFirebaseSession(persisted.user.authProvider)
       ) {
         setIsLoadingFacebookPages(true);
         void fetchFacebookPagesFromBackend()
@@ -863,6 +925,87 @@ export default function App() {
     },
     [persisted.user.authProvider]
   );
+
+  const handleOpenConnectAll = useCallback(() => {
+    setConnectAllModalOpen(true);
+    if (getBackendApiBaseUrl() && !backendCapabilities) {
+      setIsLoadingBackendCapabilities(true);
+      void fetchBackendStatusCapabilities()
+        .then((caps) => setBackendCapabilities(caps))
+        .finally(() => setIsLoadingBackendCapabilities(false));
+    }
+    if (
+      persisted.platforms.facebook.status === 'connected' &&
+      getBackendApiBaseUrl() &&
+      isCustomerFirebaseSession(persisted.user.authProvider)
+    ) {
+      void fetchFacebookPagesFromBackend()
+        .then((res) => setFacebookPages(res.pages))
+        .catch(() => undefined);
+    }
+  }, [
+    backendCapabilities,
+    persisted.platforms.facebook.status,
+    persisted.user.authProvider,
+  ]);
+
+  const handleSkipConnectAllPlatform = useCallback(
+    (platformId: PlatformId) => {
+      setConnectAllSkipped((prev) => {
+        const next = prev.includes(platformId) ? prev : [...prev, platformId];
+        persistConnectAllSession({
+          active: true,
+          skipped: next,
+          userId: persisted.user.uid,
+        });
+        return next;
+      });
+    },
+    [persisted.user.uid]
+  );
+
+  const handleStartOAuthFromConnectAll = useCallback(
+    async (platformId: PlatformId): Promise<string | null> => {
+      if (platformId === 'youtube') {
+        return handleStartYouTubeOAuth();
+      }
+      if (platformId === 'instagram') {
+        return handleStartInstagramOAuth();
+      }
+      let caps = backendCapabilities;
+      if (!caps && getBackendApiBaseUrl()) {
+        caps = await fetchBackendStatusCapabilities();
+        if (caps) setBackendCapabilities(caps);
+      }
+      let mode: FacebookOAuthScopeMode | undefined;
+      if (caps) {
+        if (caps.facebookLoginConfigIdEnabled && !caps.facebookConfigIdConflict) {
+          mode = 'config';
+        } else if (caps.facebookCustomScopesConfigured) {
+          if (caps.effectiveFacebookScopes.includes('publish_video')) {
+            mode = 'full';
+          } else if (caps.effectiveFacebookScopes.includes('pages_manage_posts')) {
+            mode = 'publishing';
+          } else {
+            mode = 'discovery';
+          }
+        }
+      }
+      return handleStartFacebookOAuth(mode);
+    },
+    [
+      backendCapabilities,
+      handleStartFacebookOAuth,
+      handleStartInstagramOAuth,
+      handleStartYouTubeOAuth,
+    ]
+  );
+
+  const handleCloseConnectAll = useCallback(() => {
+    clearConnectAllSession();
+    setConnectAllSkipped([]);
+    setConnectAllModalOpen(false);
+  }, []);
 
   const handleSelectFacebookPage = useCallback(async (pageId: string) => {
     const result = await selectFacebookPageFromBackend(pageId);
@@ -949,7 +1092,7 @@ export default function App() {
     if (
       platformId === 'youtube' &&
       getBackendApiBaseUrl() &&
-      persisted.user.authProvider === 'google'
+      isCustomerFirebaseSession(persisted.user.authProvider)
     ) {
       void disconnectYouTubeFromBackend()
         .then((outcome) => {
@@ -962,6 +1105,8 @@ export default function App() {
                 accountId: null,
                 profilePictureUrl: null,
                 status: 'disconnected',
+                connectionState: 'disconnected',
+                isExpired: false,
                 accountHandle: 'Not Connected',
                 note: outcome.connection.note,
               },
@@ -989,7 +1134,7 @@ export default function App() {
     if (
       platformId === 'facebook' &&
       getBackendApiBaseUrl() &&
-      persisted.user.authProvider === 'google'
+      isCustomerFirebaseSession(persisted.user.authProvider)
     ) {
       void disconnectFacebookFromBackend()
         .then((outcome) => {
@@ -1003,6 +1148,8 @@ export default function App() {
                 accountId: null,
                 profilePictureUrl: null,
                 status: 'disconnected',
+                connectionState: 'disconnected',
+                isExpired: false,
                 accountHandle: 'Not Connected',
                 note: outcome.connection.note,
               },
@@ -1030,7 +1177,7 @@ export default function App() {
     if (
       platformId === 'instagram' &&
       getBackendApiBaseUrl() &&
-      persisted.user.authProvider === 'google'
+      isCustomerFirebaseSession(persisted.user.authProvider)
     ) {
       void disconnectInstagramFromBackend()
         .then((outcome) => {
@@ -1043,6 +1190,8 @@ export default function App() {
                 accountId: null,
                 profilePictureUrl: null,
                 status: 'disconnected',
+                connectionState: 'disconnected',
+                isExpired: false,
                 accountHandle: 'Not Connected',
                 note: outcome.connection.note,
               },
@@ -1074,6 +1223,8 @@ export default function App() {
         [platformId]: {
           ...prev.platforms[platformId],
           status: 'disconnected',
+          connectionState: 'disconnected',
+          isExpired: false,
           accountHandle: 'Not Connected',
         },
       },
@@ -1155,7 +1306,7 @@ export default function App() {
   ]);
 
   const refreshLiveEligibility = useCallback(async (forceRelay = false) => {
-    if (persisted.user.authProvider !== 'google' || !getBackendApiBaseUrl()) {
+    if (!isCustomerFirebaseSession(persisted.user.authProvider) || !getBackendApiBaseUrl()) {
       setLiveEligibility(null);
       return;
     }
@@ -1575,7 +1726,11 @@ export default function App() {
 
   const handleUpdateUser = (user: UserProfile) => {
     setPersisted((prev) => ({...prev, user}));
-    if (user.authProvider === 'google' && isFirebaseConfigured() && user.uid) {
+    if (
+      isCustomerFirebaseSession(user.authProvider) &&
+      isFirebaseConfigured() &&
+      user.uid
+    ) {
       void updateFirestoreUserProfile(user.uid, {
         displayName: user.name,
         email: user.email ?? user.contact,
@@ -1598,13 +1753,56 @@ export default function App() {
   const handleSignOut = () => {
     teardownLiveMediaTransport();
     setActiveLiveSession(null);
-    if (persisted.user.authProvider === 'google' && isFirebaseConfigured()) {
+    setFacebookPages([]);
+    setConnectModalPlatform(null);
+    setConnectAllModalOpen(false);
+    setConnectAllSkipped([]);
+    setDraftToResume(null);
+    setLiveEligibility(null);
+    recentOAuthReturnRef.current = null;
+    lastOAuthErrorByPlatformRef.current = {};
+    clearConnectAllSession();
+    clearActivePrototypeSessionStorage();
+    if (isCustomerFirebaseSession(persisted.user.authProvider) && isFirebaseConfigured()) {
       void signOutFirebase();
     }
-    setPersisted((prev) => ({...prev, isAuthenticated: false}));
+    setPersisted(buildCleanCustomerDefaults(INITIAL_PROTOTYPE_STATE));
     setScreenStack(['auth']);
     showToast('Signed out successfully');
   };
+
+  const activityAlerts: ShellActivityItem[] = [
+    ...persisted.publishingJobs
+      .filter(
+        (job) =>
+          job.overallStatus === 'failed' ||
+          job.overallStatus === 'partial_failed'
+      )
+      .slice(0, 3)
+      .map((job) => ({
+        id: `alert-job-${job.jobId}`,
+        title:
+          job.youtubeContent.title ||
+          job.facebookContent.title ||
+          job.facebookContent.caption ||
+          job.instagramContent.caption ||
+          job.videoFileReference.fileName ||
+          'Publishing Alert',
+        detail:
+          job.overallStatus === 'partial_failed'
+            ? 'One or more platforms reported a publishing error.'
+            : 'Publishing failed — open Content & History to review or retry.',
+        severity: 'error' as const,
+        targetScreen: 'content' as const,
+      })),
+    ...persisted.schedules.slice(0, 3).map((sched) => ({
+      id: `alert-sched-${sched.id}`,
+      title: sched.title,
+      detail: `Scheduled: ${sched.date} · ${sched.time}`,
+      severity: 'scheduled' as const,
+      targetScreen: 'schedule' as const,
+    })),
+  ];
 
   if (currentScreen === 'splash') {
     return <SplashScreen onContinue={handleSplashContinue} />;
@@ -1621,7 +1819,7 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 rounded-xl bg-[#0A1E4D] px-4 py-2.5 text-xs font-semibold text-white shadow-lg"
+            className="fixed bottom-5 right-5 z-50 rounded-xl border border-cyan-400/35 bg-[#071330]/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-md"
           >
             {toastMessage}
           </div>
@@ -1637,8 +1835,10 @@ export default function App() {
         title={SCREEN_TITLES[currentScreen]}
         userName={persisted.user.name}
         userEmail={persisted.user.email}
+        userAvatarUrl={persisted.user.avatarUrl}
         showBackButton={currentScreen !== 'dashboard'}
         hideBottomBar={currentScreen === 'broadcast'}
+        activityAlerts={activityAlerts}
         onBack={handleBack}
         onNavigate={navigateTo}
       >
@@ -1647,13 +1847,17 @@ export default function App() {
             user={persisted.user}
             platforms={persisted.platforms}
             upcomingCount={persisted.schedules.length}
+            schedules={persisted.schedules}
             history={persisted.history}
             publishingJobs={persisted.publishingJobs}
             latestCompletedLive={persisted.latestCompletedLive}
             isRefreshingConnections={isRefreshingConnections}
             onRefreshConnections={() => void handleRefreshPlatformConnections()}
             onOpenConnectFlow={handleOpenConnectModal}
+            onOpenConnectAll={handleOpenConnectAll}
             onDisconnectPlatform={handleDisconnectPlatform}
+            onDeleteSchedule={handleDeleteSchedule}
+            onLaunchScheduledInStudio={handleLaunchScheduledInStudio}
             onNavigate={navigateTo}
           />
         )}
@@ -1667,7 +1871,7 @@ export default function App() {
             isAcquiringCamera={isAcquiringCamera}
             eligibility={liveEligibility}
             isCheckingEligibility={isCheckingEligibility}
-            isGoogleSignedIn={persisted.user.authProvider === 'google'}
+            isGoogleSignedIn={isCustomerFirebaseSession(persisted.user.authProvider)}
             onRetryCamera={() => void acquireStudioCamera()}
             onRefreshEligibility={() => void refreshLiveEligibility(true)}
             onUpdateConfig={setStudioConfig}
@@ -1766,9 +1970,30 @@ export default function App() {
         {currentScreen === 'history' && (
           <LiveHistoryScreen
             sessions={persisted.history}
-            isRealCloudHistory={persisted.user.authProvider === 'google'}
+            isRealCloudHistory={isCustomerFirebaseSession(persisted.user.authProvider)}
             onReuseInStudio={handleReuseHistoryInStudio}
             onOpenStudio={() => navigateTo('studio')}
+          />
+        )}
+
+        {currentScreen === 'analytics' && (
+          <AnalyticsScreen
+            platforms={persisted.platforms}
+            publishingJobs={persisted.publishingJobs}
+            liveHistory={persisted.history}
+            schedules={persisted.schedules}
+            onNavigate={navigateTo}
+          />
+        )}
+
+        {currentScreen === 'connections' && (
+          <PlatformConnectionsScreen
+            platforms={persisted.platforms}
+            isRefreshingConnections={isRefreshingConnections}
+            onRefreshConnections={() => void handleRefreshPlatformConnections()}
+            onOpenConnectFlow={handleOpenConnectModal}
+            onOpenConnectAll={handleOpenConnectAll}
+            onDisconnectPlatform={handleDisconnectPlatform}
           />
         )}
 
@@ -1782,6 +2007,7 @@ export default function App() {
             onUpdateUser={handleUpdateUser}
             onUpdateSettings={handleUpdateSettings}
             onOpenConnectFlow={handleOpenConnectModal}
+            onOpenConnectAll={handleOpenConnectAll}
             onDisconnectPlatform={handleDisconnectPlatform}
             onReplaySplash={() => setScreenStack(['splash'])}
             onSignOut={handleSignOut}
@@ -1807,13 +2033,25 @@ export default function App() {
         isLoadingBackendCapabilities={isLoadingBackendCapabilities}
       />
 
+      <ConnectAllPlatformsModal
+        open={connectAllModalOpen}
+        userId={persisted.user.uid}
+        platforms={persisted.platforms}
+        facebookPages={facebookPages}
+        skippedPlatforms={connectAllSkipped}
+        onSkipPlatform={handleSkipConnectAllPlatform}
+        onStartOAuth={handleStartOAuthFromConnectAll}
+        onSelectFacebookPage={handleSelectFacebookPage}
+        onClose={handleCloseConnectAll}
+      />
+
       <OfflineIndicator />
 
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 right-4 z-50 rounded-xl bg-[#0A1E4D] px-4 py-2.5 text-xs font-semibold text-white shadow-lg lg:bottom-5 lg:right-6"
+          className="fixed bottom-16 right-4 z-50 rounded-xl border border-cyan-400/35 bg-[#071330]/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-md lg:bottom-5 lg:right-6"
         >
           {toastMessage}
         </div>

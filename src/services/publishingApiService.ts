@@ -1904,7 +1904,7 @@ export async function startInstagramOAuthFromBackend(): Promise<{
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
     throw new Error(
-      'Sign in with your Google account first to connect your Instagram Professional account.'
+      'Please sign in first to connect your Instagram Professional account.'
     );
   }
 
@@ -1963,7 +1963,7 @@ export async function disconnectInstagramFromBackend(): Promise<{
 
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
-    throw new Error('Sign in with Google first to disconnect Instagram.');
+    throw new Error('Please sign in first to disconnect Instagram.');
   }
 
   const response = await fetch(`${baseUrl}/api/v1/platforms/instagram/disconnect`, {
@@ -2016,7 +2016,7 @@ export async function startYouTubeOAuthFromBackend(): Promise<{
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
     throw new Error(
-      'Sign in with your Google account first to connect your YouTube channel.'
+      'Please sign in first to connect your YouTube channel.'
     );
   }
 
@@ -2075,7 +2075,7 @@ export async function disconnectYouTubeFromBackend(): Promise<{
 
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
-    throw new Error('Sign in with Google first to disconnect YouTube.');
+    throw new Error('Please sign in first to disconnect YouTube.');
   }
 
   const response = await fetch(`${baseUrl}/api/v1/platforms/youtube/disconnect`, {
@@ -2192,7 +2192,7 @@ export async function startFacebookOAuthFromBackend(
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
     throw new Error(
-      'Sign in with your Google account first to connect your Facebook Page.'
+      'Please sign in first to connect your Facebook Page.'
     );
   }
 
@@ -2297,7 +2297,7 @@ export async function selectFacebookPageFromBackend(pageId: string): Promise<{
 
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
-    throw new Error('Sign in with Google first to select a Facebook Page.');
+    throw new Error('Please sign in first to select a Facebook Page.');
   }
 
   const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/pages/select`, {
@@ -2365,7 +2365,7 @@ export async function verifyFacebookPermissionsFromBackend(): Promise<VerifyFace
 
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
-    throw new Error('Sign in with Google first to verify Facebook Page permissions.');
+    throw new Error('Please sign in first to verify Facebook Page permissions.');
   }
 
   const response = await fetch(
@@ -2410,7 +2410,7 @@ export async function disconnectFacebookFromBackend(): Promise<{
 
   const idToken = await getCurrentFirebaseIdToken();
   if (!idToken) {
-    throw new Error('Sign in with Google first to disconnect Facebook Page.');
+    throw new Error('Please sign in first to disconnect Facebook Page.');
   }
 
   const response = await fetch(`${baseUrl}/api/v1/platforms/facebook/disconnect`, {

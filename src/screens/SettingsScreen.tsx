@@ -1,18 +1,23 @@
-import {FormEvent, useState} from 'react';
+import {FormEvent, useEffect, useState} from 'react';
 import {
   Bell,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   HelpCircle,
   Info,
   LogOut,
+  Mail,
   RefreshCw,
   Sliders,
+  Sparkles,
   User,
 } from 'lucide-react';
-import {PlatformIcon} from '../components/BrandLogo';
-import {PWAInstallButton} from '../components/PWAInstallButton';
-import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
+import {JeenexLogo, PlatformIcon} from '../components/BrandLogo';
+import {
+  resendCustomerVerificationEmail,
+  sendCustomerPasswordReset,
+} from '../services/googleAuthService';
 import {
   AppLanguageOption,
   AppSettingsState,
@@ -34,8 +39,9 @@ interface SettingsScreenProps {
   onUpdateUser: (next: UserProfile) => void;
   onUpdateSettings: (next: AppSettingsState) => void;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
+  onOpenConnectAll?: () => void;
   onDisconnectPlatform: (id: PlatformId) => void;
-  onReplaySplash: () => void;
+  onReplaySplash?: () => void;
   onSignOut: () => void;
   onNotify: (msg: string) => void;
 }
@@ -44,18 +50,41 @@ const PLATFORM_IDS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
 
 const FAQ_ITEMS = [
   {
-    q: 'Which platform features are connected to real APIs?',
-    a: 'YouTube (channel OAuth, direct resumable Video/Shorts uploads, custom thumbnails & scheduling), Facebook Pages (Meta OAuth, Page selection, direct Page Video & Reels upload, thumbnails & scheduling), Instagram Unified Login (Professional account connection & automatic Reel publishing from your device video), and Live Studio real-time WebSocket + FFmpeg RTMPS multi-streaming all use live backend integrations.',
+    q: 'Which platforms can I publish and stream to?',
+    a: 'Connect your YouTube Channel, Facebook Page, and Instagram Professional account to go live across multiple platforms simultaneously, upload long-form videos, publish Shorts & Reels, and schedule upcoming broadcasts.',
   },
   {
-    q: 'How does automatic Instagram Reels publishing work without pasting links?',
-    a: 'Select a video from your device and publish directly from JEENEX LIVE. When Instagram Reels is selected, your video is streamed automatically through a temporary short-lived HTTPS relay during publishing and deleted immediately once Instagram confirms ingestion—zero manual links and zero permanent server storage.',
+    q: 'How does Instagram Reels publishing work from my device?',
+    a: 'Select any clip from your device and publish directly from JEENEX LIVE. When Instagram is selected, your video is delivered securely during publishing with no manual links required.',
   },
   {
-    q: 'Where are my videos, schedules, and publishing history stored?',
-    a: 'Selected videos and thumbnails stay in your own device browser storage (IndexedDB) — never stored on JEENEX LIVE servers or Firestore. Publishing history, schedules, and connected account summaries persist in Cloud Firestore when signed in with Google.',
+    q: 'How are my account data and video drafts handled?',
+    a: 'Your selected video files and thumbnails stay privately on your device until you publish. Your profile, connected platforms, schedules, and publishing history remain synced to your personal JEENEX LIVE account.',
   },
 ];
+
+function isGenuineSettingsErrorNote(note?: string): boolean {
+  if (!note) return false;
+  if (
+    note.startsWith('Connect ') ||
+    note.startsWith('Subject to ') ||
+    note.startsWith('Meta Graph API is configured') ||
+    note.startsWith('YouTube Data API') ||
+    note.startsWith('Instagram Graph API')
+  ) {
+    return false;
+  }
+  const lower = note.toLowerCase();
+  return (
+    note.startsWith('[') ||
+    lower.includes('expired') ||
+    lower.includes('revoked') ||
+    lower.includes('failed') ||
+    lower.includes('denied') ||
+    lower.includes('not found') ||
+    lower.includes('error')
+  );
+}
 
 export function SettingsScreen({
   user,
@@ -66,8 +95,8 @@ export function SettingsScreen({
   onUpdateUser,
   onUpdateSettings,
   onOpenConnectFlow,
+  onOpenConnectAll,
   onDisconnectPlatform,
-  onReplaySplash,
   onSignOut,
   onNotify,
 }: SettingsScreenProps) {
@@ -75,6 +104,17 @@ export function SettingsScreen({
   const [contactInput, setContactInput] = useState(user.contact);
   const [bioInput, setBioInput] = useState(user.bio);
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
+  const [isSendingAuthEmail, setIsSendingAuthEmail] = useState(false);
+
+  useEffect(() => {
+    setNameInput(user.name);
+    setContactInput(user.contact);
+    setBioInput(user.bio);
+  }, [user.uid, user.name, user.contact, user.bio]);
+
+  const connectedCount = PLATFORM_IDS.filter(
+    (id) => platforms[id].status === 'connected'
+  ).length;
 
   const handleSaveProfile = (e: FormEvent) => {
     e.preventDefault();
@@ -85,6 +125,27 @@ export function SettingsScreen({
       bio: bioInput.trim(),
     });
     onNotify('Profile preferences saved');
+  };
+
+  const handleResendVerification = async () => {
+    if (isSendingAuthEmail) return;
+    setIsSendingAuthEmail(true);
+    const result = await resendCustomerVerificationEmail();
+    setIsSendingAuthEmail(false);
+    onNotify(result.message);
+  };
+
+  const handleSendPasswordReset = async () => {
+    if (isSendingAuthEmail) return;
+    const targetEmail = user.email || user.contact;
+    if (!targetEmail || !targetEmail.includes('@')) {
+      onNotify('Add a valid account email first.');
+      return;
+    }
+    setIsSendingAuthEmail(true);
+    const result = await sendCustomerPasswordReset(targetEmail);
+    setIsSendingAuthEmail(false);
+    onNotify(result.message);
   };
 
   const ToggleRow = ({
@@ -100,16 +161,18 @@ export function SettingsScreen({
   }) => (
     <div className="flex items-center justify-between gap-4 py-3">
       <div>
-        <p className="text-sm font-semibold text-slate-900">{label}</p>
-        <p className="text-xs text-slate-500">{description}</p>
+        <p className="text-sm font-semibold text-white">{label}</p>
+        <p className="text-xs text-slate-400">{description}</p>
       </div>
       <button
         type="button"
         role="switch"
         aria-checked={checked}
         onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-          checked ? 'bg-[#FF6A00]' : 'bg-slate-300'
+        className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+          checked
+            ? 'border-orange-400/50 bg-[#FF6A00] shadow-md shadow-orange-500/20'
+            : 'border-white/15 bg-white/10'
         }`}
       >
         <span
@@ -125,18 +188,32 @@ export function SettingsScreen({
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left Column */}
       <div className="space-y-6 lg:col-span-6">
-        {/* 1. My Profile */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-4 flex items-center gap-2.5">
-            <User className="h-5 w-5 text-[#0D47A1]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              1. My Profile
-            </h2>
+        {/* Creator Profile */}
+        <section className="studio-glass rounded-2xl p-5 sm:p-6">
+          <div className="mb-4 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
+                <User className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <h2 className="font-display text-base font-bold text-white">
+                My Profile
+              </h2>
+            </div>
+            <span className="rounded-md border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-slate-200">
+              {user.authProvider === 'google'
+                ? 'Google Account'
+                : user.authProvider === 'email'
+                  ? 'Email Account'
+                  : 'Guest Session'}
+            </span>
           </div>
 
-          <form onSubmit={handleSaveProfile} className="space-y-3">
+          <form onSubmit={handleSaveProfile} className="space-y-3.5">
             <div>
-              <label htmlFor="prof-name" className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="prof-name"
+                className="block text-xs font-semibold text-slate-300"
+              >
                 Display Name
               </label>
               <input
@@ -144,12 +221,15 @@ export function SettingsScreen({
                 type="text"
                 value={nameInput}
                 onChange={(e) => setNameInput(e.target.value)}
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm"
               />
             </div>
 
             <div>
-              <label htmlFor="prof-contact" className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="prof-contact"
+                className="block text-xs font-semibold text-slate-300"
+              >
                 Email or Mobile
               </label>
               <input
@@ -157,12 +237,15 @@ export function SettingsScreen({
                 type="text"
                 value={contactInput}
                 onChange={(e) => setContactInput(e.target.value)}
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm"
               />
             </div>
 
             <div>
-              <label htmlFor="prof-bio" className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="prof-bio"
+                className="block text-xs font-semibold text-slate-300"
+              >
                 Creator Bio
               </label>
               <input
@@ -170,21 +253,70 @@ export function SettingsScreen({
                 type="text"
                 value={bioInput}
                 onChange={(e) => setBioInput(e.target.value)}
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                placeholder="Tell viewers about your channel"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm"
               />
             </div>
+
+            {user.authProvider === 'email' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2">
+                  {user.emailVerified ? (
+                    <>
+                      <CheckCircle2
+                        className="h-4 w-4 text-emerald-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold text-emerald-300">
+                        Email Verified
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Mail
+                        className="h-4 w-4 text-amber-400 shrink-0"
+                        aria-hidden="true"
+                      />
+                      <span className="font-semibold text-amber-200">
+                        Email Verification Pending
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  {!user.emailVerified && (
+                    <button
+                      type="button"
+                      disabled={isSendingAuthEmail}
+                      onClick={() => void handleResendVerification()}
+                      className="font-semibold text-cyan-300 hover:underline disabled:opacity-50 cursor-pointer"
+                    >
+                      Resend Verification
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isSendingAuthEmail}
+                    onClick={() => void handleSendPasswordReset()}
+                    className="font-semibold text-slate-300 hover:text-white hover:underline disabled:opacity-50 cursor-pointer"
+                  >
+                    Reset Password
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="submit"
-                className="h-11 rounded-xl bg-[#0D47A1] px-5 text-xs font-bold text-white hover:bg-[#0A1E4D] cursor-pointer"
+                className="btn-studio-orange h-11 rounded-xl px-5 text-xs font-bold text-white cursor-pointer"
               >
                 Save Profile
               </button>
               <button
                 type="button"
                 onClick={onSignOut}
-                className="inline-flex h-11 items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/5 cursor-pointer"
+                className="inline-flex h-11 items-center gap-2 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 cursor-pointer"
               >
                 <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
                 Sign Out
@@ -193,78 +325,91 @@ export function SettingsScreen({
           </form>
         </section>
 
-        {/* 2. Platform Connections */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <div className="mb-3 flex items-center justify-between gap-2">
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              2. Platform Connections
-            </h2>
-            {onRefreshConnections && (
-              <button
-                type="button"
-                onClick={onRefreshConnections}
-                disabled={isRefreshingConnections}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-[#0D47A1] hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
-              >
-                <RefreshCw
-                  className={`h-3.5 w-3.5 ${isRefreshingConnections ? 'animate-spin' : ''}`}
-                  aria-hidden="true"
-                />
-                {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
-              </button>
-            )}
+        {/* Platform Connections */}
+        <section className="studio-glass rounded-2xl p-5 sm:p-6">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-bold text-white">
+                Platform Connections
+              </h2>
+              <p className="text-xs text-slate-400">
+                {connectedCount} of 3 destinations connected
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {connectedCount < 3 && onOpenConnectAll && (
+                <button
+                  type="button"
+                  onClick={onOpenConnectAll}
+                  className="btn-studio-blue inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  Connect All
+                </button>
+              )}
+              {onRefreshConnections && (
+                <button
+                  type="button"
+                  onClick={onRefreshConnections}
+                  disabled={isRefreshingConnections}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-cyan-200 transition hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isRefreshingConnections ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
+                </button>
+              )}
+            </div>
           </div>
-          <div className="divide-y divide-slate-100">
+
+          <div className="divide-y divide-white/10">
             {PLATFORM_IDS.map((id) => {
               const p = platforms[id];
               const isConnected = p.status === 'connected';
-              const fbPerm =
-                id === 'facebook' && isConnected
-                  ? getFacebookPermissionSummary(p)
-                  : null;
-              const fbPublishBlocked = Boolean(fbPerm && !fbPerm.canPublishVideos);
-              const lowerNote = p.note?.toLowerCase() ?? '';
-              const showStatusNote =
-                Boolean(p.note) &&
-                !p.note?.startsWith('Connect via official') &&
-                (!isConnected ||
-                  fbPublishBlocked ||
-                  lowerNote.includes('missing') ||
-                  lowerNote.includes('without') ||
-                  lowerNote.includes('requires') ||
-                  lowerNote.includes('discovery only') ||
-                  lowerNote.includes('did not confirm') ||
-                  lowerNote.includes('granular_scopes') ||
-                  lowerNote.includes('create_content') ||
-                  lowerNote.includes('invalid'));
+              const isExpired = Boolean(p.isExpired);
+              const showDisconnectedNote =
+                !isConnected && isGenuineSettingsErrorNote(p.note);
+
               return (
                 <div
                   key={id}
-                  className="flex items-center justify-between gap-3 py-3"
+                  className="flex flex-wrap items-center justify-between gap-3 py-3.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
                     {p.profilePictureUrl && isConnected ? (
                       <img
                         src={p.profilePictureUrl}
                         alt={p.accountHandle}
-                        className="h-9 w-9 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                        className="h-10 w-10 rounded-full object-cover border border-white/20 shrink-0 bg-[#0A1838]"
                       />
                     ) : (
                       <PlatformIcon platform={id} size="sm" />
                     )}
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900">{p.name}</p>
-                      <p className="truncate text-xs text-slate-500">
-                        {isConnected
-                          ? fbPublishBlocked
-                            ? `${p.accountHandle} · Publishing Blocked`
-                            : p.accountHandle
-                          : 'Disconnected'}
+                      <p className="text-sm font-semibold text-white">
+                        {p.name}
                       </p>
-                      {showStatusNote && (
+                      <p
+                        className={`truncate text-xs ${
+                          isConnected
+                            ? 'font-medium text-emerald-400'
+                            : isExpired
+                              ? 'font-medium text-amber-300'
+                              : 'text-slate-400'
+                        }`}
+                      >
+                        {isConnected
+                          ? `Connected · ${p.accountHandle}`
+                          : isExpired
+                            ? 'Session Expired'
+                            : 'Not Connected'}
+                      </p>
+                      {showDisconnectedNote && (
                         <p
                           className={`mt-0.5 text-[11px] leading-snug ${
-                            isConnected ? 'text-amber-700' : 'text-rose-700'
+                            isExpired ? 'text-amber-300/90' : 'text-rose-300'
                           }`}
                         >
                           {p.note}
@@ -278,7 +423,7 @@ export function SettingsScreen({
                         <button
                           type="button"
                           onClick={() => onOpenConnectFlow(p)}
-                          className="h-10 rounded-xl border border-[#0D47A1]/25 bg-[#0D47A1]/5 px-3 text-xs font-semibold text-[#0D47A1] hover:bg-[#0D47A1]/10 whitespace-nowrap cursor-pointer"
+                          className="h-9 rounded-xl border border-cyan-400/30 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-200 transition hover:bg-cyan-500/20 whitespace-nowrap cursor-pointer"
                         >
                           Switch Page
                         </button>
@@ -286,7 +431,7 @@ export function SettingsScreen({
                       <button
                         type="button"
                         onClick={() => onDisconnectPlatform(id)}
-                        className="h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/10 whitespace-nowrap shrink-0 cursor-pointer"
+                        className="h-9 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/20 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Disconnect
                       </button>
@@ -295,9 +440,9 @@ export function SettingsScreen({
                     <button
                       type="button"
                       onClick={() => onOpenConnectFlow(p)}
-                      className="h-10 rounded-xl bg-[#0D47A1] px-3 text-xs font-semibold text-white hover:bg-[#0A1E4D] whitespace-nowrap shrink-0 cursor-pointer"
+                      className="btn-studio-blue h-9 rounded-xl px-3.5 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Connect
+                      {isExpired ? 'Reconnect' : 'Connect'}
                     </button>
                   )}
                 </div>
@@ -306,18 +451,20 @@ export function SettingsScreen({
           </div>
         </section>
 
-        {/* 3. Live Stream Settings + 4. Video Quality + 5. Resolution + 6. Bitrate + 7. Camera Orientation */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
+        {/* Live Stream & Video Encoding */}
+        <section className="studio-glass rounded-2xl p-5 sm:p-6 space-y-5">
           <div className="flex items-center gap-2.5">
-            <Sliders className="h-5 w-5 text-[#FF6A00]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              3–7. Live Stream &amp; Video Encoding
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FF6A00]/15 text-orange-300 border border-[#FF6A00]/30">
+              <Sliders className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 className="font-display text-base font-bold text-white">
+              Live Stream &amp; Video Encoding
             </h2>
           </div>
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-white/10">
             <ToggleRow
-              label="3. Auto-Record Local Copy"
+              label="Auto-Record Local Copy"
               description="Save a local stream recording preference for Studio sessions"
               checked={settings.autoRecordLocalCopy}
               onChange={(val) =>
@@ -342,10 +489,13 @@ export function SettingsScreen({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="set-quality" className="block text-xs font-semibold text-slate-700">
-                4. Video Quality
+              <label
+                htmlFor="set-quality"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Video Quality
               </label>
               <select
                 id="set-quality"
@@ -356,7 +506,7 @@ export function SettingsScreen({
                     videoQuality: e.target.value as VideoQualityOption,
                   })
                 }
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
                 <option value="Standard (SD)">Standard (SD)</option>
                 <option value="High (HD)">High (HD)</option>
@@ -365,8 +515,11 @@ export function SettingsScreen({
             </div>
 
             <div>
-              <label htmlFor="set-res" className="block text-xs font-semibold text-slate-700">
-                5. Resolution
+              <label
+                htmlFor="set-res"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Resolution
               </label>
               <select
                 id="set-res"
@@ -377,7 +530,7 @@ export function SettingsScreen({
                     resolution: e.target.value as VideoResolutionOption,
                   })
                 }
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
                 <option value="480p">480p</option>
                 <option value="720p">720p</option>
@@ -386,8 +539,11 @@ export function SettingsScreen({
             </div>
 
             <div>
-              <label htmlFor="set-bitrate" className="block text-xs font-semibold text-slate-700">
-                6. Bitrate
+              <label
+                htmlFor="set-bitrate"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Bitrate
               </label>
               <select
                 id="set-bitrate"
@@ -398,7 +554,7 @@ export function SettingsScreen({
                     bitrate: e.target.value as BitrateOption,
                   })
                 }
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
                 <option value="2500 kbps">2500 kbps</option>
                 <option value="4500 kbps">4500 kbps</option>
@@ -407,8 +563,11 @@ export function SettingsScreen({
             </div>
 
             <div>
-              <label htmlFor="set-orient" className="block text-xs font-semibold text-slate-700">
-                7. Camera Orientation
+              <label
+                htmlFor="set-orient"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Camera Orientation
               </label>
               <select
                 id="set-orient"
@@ -416,10 +575,11 @@ export function SettingsScreen({
                 onChange={(e) =>
                   onUpdateSettings({
                     ...settings,
-                    cameraOrientation: e.target.value as CameraOrientationOption,
+                    cameraOrientation: e.target
+                      .value as CameraOrientationOption,
                   })
                 }
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
                 <option value="Portrait (9:16)">Portrait (9:16)</option>
                 <option value="Landscape (16:9)">Landscape (16:9)</option>
@@ -432,27 +592,29 @@ export function SettingsScreen({
 
       {/* Right Column */}
       <div className="space-y-6 lg:col-span-6">
-        {/* 8. App Preferences + 9. Notifications + 10. Language */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-5">
+        {/* App Preferences, Notifications & Language */}
+        <section className="studio-glass rounded-2xl p-5 sm:p-6 space-y-5">
           <div className="flex items-center gap-2.5">
-            <Bell className="h-5 w-5 text-[#0D47A1]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              8–10. App Preferences, Notifications &amp; Language
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-cyan-500/15 text-cyan-300 border border-cyan-400/25">
+              <Bell className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 className="font-display text-base font-bold text-white">
+              App Preferences &amp; Notifications
             </h2>
           </div>
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-white/10">
             <ToggleRow
-              label="8. Confirm Before Going Live"
-              description="Show pre-flight confirmation modal before starting RTMPS broadcast"
+              label="Confirm Before Going Live"
+              description="Show pre-flight confirmation before starting a live broadcast"
               checked={settings.confirmBeforeGoingLive}
               onChange={(val) =>
                 onUpdateSettings({...settings, confirmBeforeGoingLive: val})
               }
             />
             <ToggleRow
-              label="9. Scheduled Stream Reminders"
-              description="Notify 15 minutes before scheduled live broadcasts"
+              label="Scheduled Stream Reminders"
+              description="Remind you ahead of upcoming scheduled broadcasts"
               checked={settings.scheduledReminders}
               onChange={(val) =>
                 onUpdateSettings({...settings, scheduledReminders: val})
@@ -460,7 +622,7 @@ export function SettingsScreen({
             />
             <ToggleRow
               label="Platform Connection Alerts"
-              description="Alert if a live destination reports a relay error or drops"
+              description="Alert if a live destination reports an error or disconnects"
               checked={settings.connectionAlerts}
               onChange={(val) =>
                 onUpdateSettings({...settings, connectionAlerts: val})
@@ -468,9 +630,12 @@ export function SettingsScreen({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
-              <label htmlFor="set-start" className="block text-xs font-semibold text-slate-700">
+              <label
+                htmlFor="set-start"
+                className="block text-xs font-semibold text-slate-300"
+              >
                 Default Start Screen
               </label>
               <select
@@ -479,19 +644,24 @@ export function SettingsScreen({
                 onChange={(e) =>
                   onUpdateSettings({
                     ...settings,
-                    defaultStartScreen: e.target.value as 'dashboard' | 'studio',
+                    defaultStartScreen: e.target.value as
+                      | 'dashboard'
+                      | 'studio',
                   })
                 }
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
-                <option value="dashboard">Home Dashboard</option>
+                <option value="dashboard">Creator Dashboard</option>
                 <option value="studio">Live Studio</option>
               </select>
             </div>
 
             <div>
-              <label htmlFor="set-lang" className="block text-xs font-semibold text-slate-700">
-                10. Language
+              <label
+                htmlFor="set-lang"
+                className="block text-xs font-semibold text-slate-300"
+              >
+                Language
               </label>
               <select
                 id="set-lang"
@@ -501,7 +671,7 @@ export function SettingsScreen({
                   onUpdateSettings({...settings, language: lang});
                   onNotify(`Language preference set to ${lang}`);
                 }}
-                className="mt-1 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none cursor-pointer"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm cursor-pointer"
               >
                 <option value="English">English</option>
                 <option value="Hindi">Hindi</option>
@@ -512,16 +682,18 @@ export function SettingsScreen({
           </div>
         </section>
 
-        {/* 11. Help & Support */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+        {/* Help & Support */}
+        <section className="studio-glass rounded-2xl p-5 sm:p-6">
           <div className="mb-3 flex items-center gap-2.5">
-            <HelpCircle className="h-5 w-5 text-[#FF6A00]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              11. Help &amp; Support
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FF6A00]/15 text-orange-300 border border-[#FF6A00]/30">
+              <HelpCircle className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 className="font-display text-base font-bold text-white">
+              Help &amp; Support
             </h2>
           </div>
 
-          <div className="divide-y divide-slate-100">
+          <div className="divide-y divide-white/10">
             {FAQ_ITEMS.map((faq, idx) => {
               const isOpen = openFaqIndex === idx;
               return (
@@ -529,17 +701,19 @@ export function SettingsScreen({
                   <button
                     type="button"
                     onClick={() => setOpenFaqIndex(isOpen ? null : idx)}
-                    className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left text-sm font-semibold text-slate-900 cursor-pointer"
+                    className="flex min-h-[44px] w-full items-center justify-between gap-3 text-left text-sm font-semibold text-white cursor-pointer"
                   >
                     <span>{faq.q}</span>
                     {isOpen ? (
-                      <ChevronUp className="h-4 w-4 shrink-0 text-slate-500" />
+                      <ChevronUp className="h-4 w-4 shrink-0 text-cyan-300" />
                     ) : (
-                      <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" />
+                      <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
                     )}
                   </button>
                   {isOpen && (
-                    <p className="pb-2 text-xs leading-relaxed text-slate-600">{faq.a}</p>
+                    <p className="pb-2 text-xs leading-relaxed text-slate-300">
+                      {faq.a}
+                    </p>
                   )}
                 </div>
               );
@@ -547,75 +721,44 @@ export function SettingsScreen({
           </div>
         </section>
 
-        {/* 12. Plan Architecture (No Payment Processing Yet) */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-            12. Plan &amp; Access Capabilities
-          </h2>
-          <p className="mt-1 text-xs text-slate-500">
-            Personal Creator tier active (no payment processing enabled). Architecture supports multi-tier expansion:
-          </p>
-          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3">
-            {[
-              {name: 'Free Personal', detail: 'Active · Live + Video + Shorts'},
-              {name: 'Creator Plan', detail: 'Future · Up to 3 seats'},
-              {name: 'Professional', detail: 'Future · Team & Priority Queue'},
-            ].map((tier, index) => (
-              <div
-                key={tier.name}
-                className={`rounded-xl border p-3 text-xs ${
-                  index === 0
-                    ? 'border-[#0D47A1] bg-[#0D47A1]/5'
-                    : 'border-slate-200 bg-slate-50'
-                }`}
-              >
-                <p className="font-bold text-[#0A1E4D]">{tier.name}</p>
-                <p className="mt-0.5 text-[11px] text-slate-600">{tier.detail}</p>
+        {/* About JEENEX LIVE */}
+        <section className="studio-glass relative overflow-hidden rounded-2xl border border-cyan-400/25 p-5 sm:p-6 text-white">
+          <div
+            className="pointer-events-none absolute -right-12 -top-12 h-36 w-36 rounded-full bg-cyan-500/15 blur-2xl"
+            aria-hidden="true"
+          />
+          <div className="relative z-10 flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#FF6A00]/20 text-orange-300 border border-[#FF6A00]/35">
+                <Info className="h-4 w-4" aria-hidden="true" />
               </div>
-            ))}
+              <h2 className="font-display text-base font-bold text-white">
+                About JEENEX LIVE
+              </h2>
+            </div>
+            <JeenexLogo size="sm" />
           </div>
-        </section>
 
-        {/* 13. Install Mobile App (PWA) */}
-        <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#0A1E4D]">
-              13. Install JEENEX LIVE App (PWA)
-            </h2>
-            <p className="mt-1 text-xs text-slate-500">
-              Install JEENEX LIVE on Android Chrome, desktop Chrome/Edge, or iPhone/iPad Safari (Add to Home Screen) for a standalone creator studio experience.
+          <div className="relative z-10 mt-4 space-y-2 text-xs text-slate-300">
+            <p className="font-display text-sm font-bold text-white">
+              JEENEX LIVE —{' '}
+              <span className="text-[#FF7A18]">One App. Live Everywhere.</span>
             </p>
-          </div>
-          <PWAInstallButton variant="card" />
-        </section>
-
-        {/* 14. About JEENEX LIVE */}
-        <section className="rounded-2xl border border-slate-200 bg-[#0A1E4D] p-5 text-white shadow-xs">
-          <div className="flex items-center gap-2.5">
-            <Info className="h-5 w-5 text-[#FF6A00]" aria-hidden="true" />
-            <h2 className="font-display text-base font-bold">
-              14. About JEENEX LIVE
-            </h2>
-          </div>
-
-          <div className="mt-3 space-y-1.5 text-xs text-slate-300">
-            <p className="text-sm font-bold text-white">
-              JEENEX LIVE — Phase 2 Creator Studio
+            <p className="leading-relaxed text-slate-300">
+              All-in-one creator studio for live multi-platform broadcasting,
+              long-form video publishing, Shorts &amp; Reels creation, and
+              scheduled releases across YouTube, Facebook, and Instagram.
             </p>
-            <p>Developer Brand: JEENEX.TECH</p>
-            <p>Tagline: One App. Live Everywhere.</p>
-            <p className="pt-2 leading-relaxed text-slate-300">
-              Multi-platform live streaming, normal video publishing, and Shorts/Reels workflows built on Firebase Auth, Cloud Firestore, and Render Web/Static hosting.
-            </p>
+            <div className="mt-3 rounded-xl border border-white/10 bg-[#040B1D]/70 px-3.5 py-2.5 text-[11px] font-medium text-slate-300">
+              Created by{' '}
+              <span className="font-bold text-amber-300">JEENEX.TECH</span>
+              <span className="mx-2 text-slate-500">|</span>
+              Developed by{' '}
+              <span className="font-bold text-white">
+                JITENDRA GOVIND GOAR
+              </span>
+            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onReplaySplash}
-            className="mt-4 h-11 rounded-xl bg-[#FF6A00] px-4 text-xs font-bold text-white hover:bg-[#E65F00] cursor-pointer"
-          >
-            Preview Splash Screen
-          </button>
         </section>
       </div>
     </div>

@@ -1,8 +1,13 @@
 import {
+  createUserWithEmailAndPassword,
   GoogleAuthProvider,
   onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {GoogleIdentityProfile} from '../types/app';
@@ -41,6 +46,16 @@ export function createScopedUserId(firebaseUid: string): string {
   return normalized || 'unknown_uid';
 }
 
+export function resolveFirebaseAuthProvider(
+  firebaseUser: Pick<FirebaseUser, 'providerData'> | null | undefined
+): 'google' | 'email' {
+  const providers = firebaseUser?.providerData ?? [];
+  if (providers.some((p) => p?.providerId === 'google.com')) {
+    return 'google';
+  }
+  return 'email';
+}
+
 function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
   const code =
     typeof error === 'object' && error !== null && 'code' in error
@@ -51,7 +66,7 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
     return {
       status: 'cancelled',
       code,
-      message: 'Google Sign-In was cancelled before completion.',
+      message: 'Sign-In was cancelled before completion.',
     };
   }
 
@@ -73,11 +88,65 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
     };
   }
 
+  if (code === 'auth/email-already-in-use') {
+    return {
+      status: 'error',
+      code,
+      message:
+        'An account already exists with this email address. Please sign in instead.',
+    };
+  }
+
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found'
+  ) {
+    return {
+      status: 'error',
+      code,
+      message: 'Incorrect email or password. Please check your credentials and try again.',
+    };
+  }
+
+  if (code === 'auth/invalid-email') {
+    return {
+      status: 'error',
+      code,
+      message: 'Please enter a valid email address.',
+    };
+  }
+
+  if (code === 'auth/weak-password') {
+    return {
+      status: 'error',
+      code,
+      message: 'Password must be at least 6 characters long.',
+    };
+  }
+
+  if (code === 'auth/operation-not-allowed') {
+    return {
+      status: 'error',
+      code,
+      message:
+        'Email/Password sign-in is not yet enabled in Firebase Authentication. Enable Email/Password in Firebase Console or continue with Google.',
+    };
+  }
+
+  if (code === 'auth/too-many-requests') {
+    return {
+      status: 'error',
+      code,
+      message: 'Too many attempts. Please wait a few minutes and try again.',
+    };
+  }
+
   if (code === 'auth/network-request-failed') {
     return {
       status: 'error',
       code,
-      message: 'Network error during Google Sign-In. Check your connection and try again.',
+      message: 'Network error during sign-in. Check your connection and try again.',
     };
   }
 
@@ -90,7 +159,7 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
       status: 'error',
       code: 'firestore/permission-denied',
       message:
-        'Google Sign-In succeeded, but Firestore blocked profile sync (Missing or insufficient permissions). Deploy firestore.rules to Firebase project "jeenex-live" and verify your account email is verified.',
+        'Sign-In succeeded, but profile sync was blocked by Firestore rules.',
     };
   }
 
@@ -99,23 +168,27 @@ function mapFirebaseAuthError(error: unknown): GoogleAuthStartResult {
     code: code || 'auth/unknown',
     message:
       rawMessage ||
-      'Unable to complete Google Sign-In right now. Please try again.',
+      'Unable to complete sign-in right now. Please try again.',
+  };
+}
+
+function buildUnconfiguredResult(): GoogleAuthStartResult {
+  return {
+    status: 'unconfigured_prototype',
+    message:
+      'Firebase Web configuration environment variables (VITE_FIREBASE_*) are not configured in this build.',
+    requiredSetup: [
+      'Add VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_STORAGE_BUCKET, VITE_FIREBASE_MESSAGING_SENDER_ID, and VITE_FIREBASE_APP_ID to Render Static Site environment variables.',
+      'Authorize your Render domain in Firebase Console -> Authentication -> Settings -> Authorized domains.',
+      'Enable Google and Email/Password providers in Firebase Authentication -> Sign-in method.',
+    ],
   };
 }
 
 export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
   const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
   if (!auth) {
-    return {
-      status: 'unconfigured_prototype',
-      message:
-        'Firebase Web configuration environment variables (VITE_FIREBASE_*) are not configured in this build.',
-      requiredSetup: [
-        'Add VITE_FIREBASE_API_KEY, VITE_FIREBASE_AUTH_DOMAIN, VITE_FIREBASE_PROJECT_ID, VITE_FIREBASE_STORAGE_BUCKET, VITE_FIREBASE_MESSAGING_SENDER_ID, and VITE_FIREBASE_APP_ID to Render Static Site environment variables.',
-        'Authorize your Render domain in Firebase Console -> Authentication -> Settings -> Authorized domains.',
-        'Keep YouTube, Facebook, and Instagram channel authorizations separate from basic Google sign-in.',
-      ],
-    };
+    return buildUnconfiguredResult();
   }
 
   const provider = new GoogleAuthProvider();
@@ -133,10 +206,194 @@ export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
         email: synced.profile.email,
         name: synced.profile.displayName,
         avatarUrl: synced.profile.photoURL ?? undefined,
+        authProvider: 'google',
+        emailVerified: credential.user.emailVerified,
       },
     };
   } catch (error) {
     return mapFirebaseAuthError(error);
+  }
+}
+
+export async function signUpWithEmail(params: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<GoogleAuthStartResult> {
+  const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
+  if (!auth) {
+    return buildUnconfiguredResult();
+  }
+
+  const trimmedName = params.name.trim();
+  const trimmedEmail = params.email.trim();
+  if (!trimmedName) {
+    return {
+      status: 'error',
+      code: 'auth/invalid-display-name',
+      message: 'Please enter your name or channel name.',
+    };
+  }
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    return {
+      status: 'error',
+      code: 'auth/invalid-email',
+      message: 'Please enter a valid email address.',
+    };
+  }
+  if (params.password.length < 6) {
+    return {
+      status: 'error',
+      code: 'auth/weak-password',
+      message: 'Password must be at least 6 characters long.',
+    };
+  }
+
+  try {
+    const credential = await createUserWithEmailAndPassword(
+      auth,
+      trimmedEmail,
+      params.password
+    );
+    await updateProfile(credential.user, {displayName: trimmedName.slice(0, 100)}).catch(
+      () => undefined
+    );
+    // Send verification email in background without blocking immediate onboarding
+    void sendEmailVerification(credential.user).catch(() => undefined);
+
+    const synced = await syncUserProfileOnLogin(credential.user, {
+      preferredDisplayName: trimmedName.slice(0, 100),
+    });
+
+    return {
+      status: 'authenticated',
+      isNewUser: true,
+      identity: {
+        googleSub: synced.profile.uid,
+        email: synced.profile.email || trimmedEmail,
+        name: synced.profile.displayName || trimmedName,
+        avatarUrl: synced.profile.photoURL ?? undefined,
+        authProvider: 'email',
+        emailVerified: credential.user.emailVerified,
+      },
+    };
+  } catch (error) {
+    return mapFirebaseAuthError(error);
+  }
+}
+
+export async function signInWithEmail(params: {
+  email: string;
+  password: string;
+}): Promise<GoogleAuthStartResult> {
+  const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
+  if (!auth) {
+    return buildUnconfiguredResult();
+  }
+
+  const trimmedEmail = params.email.trim();
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    return {
+      status: 'error',
+      code: 'auth/invalid-email',
+      message: 'Please enter a valid email address.',
+    };
+  }
+  if (!params.password) {
+    return {
+      status: 'error',
+      code: 'auth/missing-password',
+      message: 'Please enter your password.',
+    };
+  }
+
+  try {
+    const credential = await signInWithEmailAndPassword(
+      auth,
+      trimmedEmail,
+      params.password
+    );
+    const synced = await syncUserProfileOnLogin(credential.user);
+
+    return {
+      status: 'authenticated',
+      isNewUser: synced.isNewUser,
+      identity: {
+        googleSub: synced.profile.uid,
+        email: synced.profile.email || trimmedEmail,
+        name: synced.profile.displayName,
+        avatarUrl: synced.profile.photoURL ?? undefined,
+        authProvider: 'email',
+        emailVerified: credential.user.emailVerified,
+      },
+    };
+  } catch (error) {
+    return mapFirebaseAuthError(error);
+  }
+}
+
+export async function sendCustomerPasswordReset(
+  email: string
+): Promise<{ok: boolean; message: string}> {
+  const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
+  if (!auth) {
+    return {
+      ok: false,
+      message: 'Authentication service is not configured in this build.',
+    };
+  }
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail || !trimmedEmail.includes('@')) {
+    return {
+      ok: false,
+      message: 'Enter your account email address to receive a reset link.',
+    };
+  }
+  try {
+    await sendPasswordResetEmail(auth, trimmedEmail);
+    return {
+      ok: true,
+      message: `Password reset email sent to ${trimmedEmail}. Check your inbox and spam folder.`,
+    };
+  } catch (error) {
+    const mapped = mapFirebaseAuthError(error);
+    return {
+      ok: false,
+      message:
+        mapped.status === 'error'
+          ? mapped.message
+          : 'Unable to send password reset email right now.',
+    };
+  }
+}
+
+export async function resendCustomerVerificationEmail(): Promise<{
+  ok: boolean;
+  message: string;
+}> {
+  const auth = getFirebaseAuth();
+  const user = auth?.currentUser;
+  if (!user) {
+    return {ok: false, message: 'Sign in first to verify your email address.'};
+  }
+  if (user.emailVerified) {
+    return {ok: true, message: 'Your email address is already verified.'};
+  }
+  try {
+    await sendEmailVerification(user);
+    return {
+      ok: true,
+      message: `Verification link sent to ${user.email || 'your email'}.`,
+    };
+  } catch (error) {
+    const mapped = mapFirebaseAuthError(error);
+    return {
+      ok: false,
+      message:
+        mapped.status === 'error'
+          ? mapped.message
+          : 'Unable to send verification email right now.',
+    };
   }
 }
 

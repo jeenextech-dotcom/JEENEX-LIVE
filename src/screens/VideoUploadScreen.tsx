@@ -370,28 +370,28 @@ export function VideoUploadScreen({
 
   return (
     <div className="space-y-6">
-      {/* Top Format Switcher matching Screen 4 of mockup */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-        <div className="grid w-full grid-cols-2 gap-2 sm:w-auto">
+      {/* Format Switcher */}
+      <div className="studio-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-2.5 sm:p-3">
+        <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl bg-[#040B1D]/80 p-1 sm:w-auto sm:min-w-[300px]">
           <button
             type="button"
             onClick={() => onNavigate('upload_video')}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-4 text-xs font-bold text-white cursor-pointer"
+            className="btn-studio-orange inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
           >
-            <UploadCloud className="h-4 w-4" aria-hidden="true" />
-            Video Upload (Long Video)
+            <UploadCloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Video</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('upload_shorts')}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-slate-100 px-4 text-xs font-bold text-[#0A1E4D] hover:bg-slate-200 cursor-pointer"
+            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
           >
-            <Clapperboard className="h-4 w-4" aria-hidden="true" />
-            Shorts / Reels (Up to 3 min)
+            <Clapperboard className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+            <span>Shorts / Reels</span>
           </button>
         </div>
-        <p className="px-2 text-xs text-slate-500">
-          Upload normal videos without starting a live stream
+        <p className="hidden px-2 text-xs text-slate-400 sm:block">
+          Direct multi-platform upload from your device
         </p>
       </div>
 
@@ -407,10 +407,10 @@ export function VideoUploadScreen({
             onThumbnailSelected={setThumbnail}
           />
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+          <div className="studio-glass rounded-2xl p-5 space-y-3">
             <label
               htmlFor="video-upload-title"
-              className="block text-xs font-bold text-[#0A1E4D]"
+              className="block text-xs font-bold text-white"
             >
               Video Title *
             </label>
@@ -421,7 +421,7 @@ export function VideoUploadScreen({
               value={videoTitle}
               onChange={(e) => syncTitle(e.target.value)}
               placeholder="Enter main video title (auto-syncs to YouTube & Facebook)"
-              className="h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+              className="studio-input h-11 w-full rounded-xl px-3.5 text-sm"
             />
           </div>
 
@@ -454,22 +454,22 @@ export function VideoUploadScreen({
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-[#E53935]/30 bg-[#E53935]/10 p-4 text-xs font-medium text-[#B71C1C]"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-4 text-xs font-medium text-rose-200"
             >
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
               <span>{validationError}</span>
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+          <div className="studio-glass rounded-2xl p-5 space-y-3">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSubmit('publish', true)}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-5 text-sm font-bold text-white shadow-sm hover:bg-[#E65F00] disabled:opacity-60 cursor-pointer"
+              className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold disabled:opacity-60 cursor-pointer"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              PUBLISH TO ALL THREE PLATFORMS
+              {isSubmitting ? 'Publishing...' : 'Publish to All Connected Platforms'}
             </button>
 
             <div className="grid grid-cols-2 gap-3">
@@ -477,7 +477,7 @@ export function VideoUploadScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('publish', false)}
-                className="h-11 rounded-xl bg-[#0D47A1] px-4 text-xs font-bold text-white hover:bg-[#0A1E4D] disabled:opacity-60 cursor-pointer"
+                className="btn-studio-blue h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
               >
                 Publish Selected
               </button>
@@ -486,28 +486,25 @@ export function VideoUploadScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-[#0A1E4D] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 Save Draft
               </button>
             </div>
 
-            <p
-              role="note"
-              className="rounded-xl border border-amber-400/50 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-[#9A3412]"
-            >
-              IMPORTANT: Your videos are stored in your device&apos;s browser storage, not on JEENEX LIVE servers. Keep your original files backed up. Clearing browser data may delete them.
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              Selected videos stay in your device browser storage and upload directly to your authorized platforms.
             </p>
           </div>
 
           {youtubeProgress &&
             youtubeProgress.phase !== 'completed' &&
             youtubeProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#FF6A00]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{youtubeProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
                     {formatFileSize(youtubeProgress.totalBytes)})
                   </span>
@@ -516,7 +513,7 @@ export function VideoUploadScreen({
                   value={youtubeProgress.percent}
                   max={100}
                   aria-label="YouTube video upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -524,10 +521,10 @@ export function VideoUploadScreen({
           {facebookProgress &&
             facebookProgress.phase !== 'completed' &&
             facebookProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#0D47A1]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-cyan-400/35 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{facebookProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
                     {formatFileSize(facebookProgress.totalBytes)})
                   </span>
@@ -536,7 +533,7 @@ export function VideoUploadScreen({
                   value={facebookProgress.percent}
                   max={100}
                   aria-label="Facebook Page video upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -544,10 +541,10 @@ export function VideoUploadScreen({
           {instagramProgress &&
             instagramProgress.phase !== 'completed' &&
             instagramProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#0A1E4D]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-pink-400/35 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
                   <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
                     {formatFileSize(instagramProgress.totalBytes)})
                   </span>
@@ -556,7 +553,7 @@ export function VideoUploadScreen({
                   value={instagramProgress.percent}
                   max={100}
                   aria-label="Instagram Reels automatic upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -564,7 +561,7 @@ export function VideoUploadScreen({
           {thumbnailWarning && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
+              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs font-medium text-amber-200"
             >
               {thumbnailWarning}
             </div>
@@ -583,9 +580,9 @@ export function VideoUploadScreen({
               <button
                 type="button"
                 onClick={() => onNavigate('content')}
-                className="h-10 w-full rounded-xl border border-slate-300 bg-white text-xs font-bold text-[#0D47A1] hover:bg-slate-50 cursor-pointer"
+                className="h-10 w-full rounded-xl border border-cyan-400/30 bg-[#071330]/80 text-xs font-bold text-cyan-200 hover:bg-white/10 cursor-pointer"
               >
-                Open My Content &amp; History
+                Open Content &amp; History
               </button>
             </div>
           )}

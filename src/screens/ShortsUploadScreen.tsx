@@ -16,14 +16,16 @@ import {
   createFileFromDeviceMediaRecord,
   getDeviceMediaRecord,
 } from '../services/deviceMediaStorage';
-import {validatePublishingClient} from '../services/mediaValidationService';
+import {
+  formatFileSize,
+  validatePublishingClient,
+} from '../services/mediaValidationService';
 import {
   publishToSelectedPlatforms,
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
 import type {FacebookUploadProgress} from '../services/facebookService';
 import type {InstagramUploadProgress} from '../services/instagramService';
-import {formatFileSize} from '../services/mediaValidationService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
 import type {
@@ -56,8 +58,14 @@ export function ShortsUploadScreen({
 }: ShortsUploadScreenProps) {
   const [video, setVideo] = useState<LocalVideoSelection | null>(null);
   const [thumbnail, setThumbnail] = useState<LocalThumbnailSelection | null>(null);
+  const [quickTitle, setQuickTitle] = useState(
+    initialDraft?.youtubeContent.title ?? ''
+  );
   const [commonDescription, setCommonDescription] = useState(
     initialDraft?.instagramContent.caption ?? ''
+  );
+  const [quickHashtags, setQuickHashtags] = useState(
+    initialDraft?.instagramContent.hashtags.join(' ') ?? '#Shorts #Reels #JeenexLive'
   );
 
   const [youtubeContent, setYoutubeContent] = useState<YouTubeContentPayload>(
@@ -203,6 +211,31 @@ export function ShortsUploadScreen({
     instagramContent,
   });
 
+  const syncQuickFields = (nextTitle: string, nextCaption: string, nextTagsStr: string) => {
+    const parsedTags = nextTagsStr
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    setYoutubeContent((prev) => ({
+      ...prev,
+      title: nextTitle || prev.title,
+      description: nextCaption || prev.description,
+      hashtags: parsedTags.length > 0 ? parsedTags : prev.hashtags,
+    }));
+    setFacebookContent((prev) => ({
+      ...prev,
+      title: nextTitle || prev.title,
+      caption: nextCaption || prev.caption,
+      hashtags: parsedTags.length > 0 ? parsedTags : prev.hashtags,
+    }));
+    setInstagramContent((prev) => ({
+      ...prev,
+      caption: nextCaption ? nextCaption.slice(0, 2200) : prev.caption,
+      hashtags: parsedTags.length > 0 ? parsedTags : prev.hashtags,
+    }));
+  };
+
   const handleTogglePlatform = (id: PlatformId) => {
     if (id === 'youtube') {
       setYoutubeContent((prev) => ({...prev, enabled: !prev.enabled}));
@@ -219,10 +252,8 @@ export function ShortsUploadScreen({
       onNotify('Enter a caption first');
       return;
     }
-    setYoutubeContent((prev) => ({...prev, description: desc}));
-    setFacebookContent((prev) => ({...prev, caption: desc}));
-    setInstagramContent((prev) => ({...prev, caption: desc.slice(0, 2200)}));
-    onNotify('Copied common caption across YouTube Shorts, Facebook Reels & Instagram Reels');
+    syncQuickFields(quickTitle.trim(), desc, quickHashtags);
+    onNotify('Synced caption and hashtags across YouTube Shorts, Facebook Reels & Instagram Reels');
   };
 
   const handleSubmit = async (mode: 'draft' | 'publish', forceAllThree = false) => {
@@ -234,9 +265,17 @@ export function ShortsUploadScreen({
       return;
     }
 
+    const parsedQuickTags = quickHashtags
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
     const nextYoutube: YouTubeContentPayload = {
       ...youtubeContent,
       enabled: forceAllThree ? true : youtubeContent.enabled,
+      title: youtubeContent.title.trim() || quickTitle.trim(),
+      description: youtubeContent.description.trim() || commonDescription.trim(),
+      hashtags: youtubeContent.hashtags.length > 0 ? youtubeContent.hashtags : parsedQuickTags,
       thumbnailName: thumbnail?.reference.fileName ?? youtubeContent.thumbnailName ?? null,
     };
     const nextFacebook: FacebookContentPayload = {
@@ -247,12 +286,17 @@ export function ShortsUploadScreen({
         platforms.facebook.accountId
           ? platforms.facebook.accountHandle
           : facebookContent.pageName,
+      title: facebookContent.title?.trim() || quickTitle.trim(),
+      caption: facebookContent.caption.trim() || commonDescription.trim(),
+      hashtags: facebookContent.hashtags.length > 0 ? facebookContent.hashtags : parsedQuickTags,
       publishingType: 'reel',
       coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
     };
     const nextInstagram: InstagramContentPayload = {
       ...instagramContent,
       enabled: forceAllThree ? true : instagramContent.enabled,
+      caption: (instagramContent.caption.trim() || commonDescription.trim()).slice(0, 2200),
+      hashtags: instagramContent.hashtags.length > 0 ? instagramContent.hashtags : parsedQuickTags,
       coverImageName: thumbnail?.reference.fileName ?? instagramContent.coverImageName ?? null,
     };
 
@@ -366,39 +410,39 @@ export function ShortsUploadScreen({
 
   return (
     <div className="space-y-6">
-      {/* Top Format Switcher matching Screen 4 of mockup */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
-        <div className="grid w-full grid-cols-2 gap-2 sm:w-auto">
+      {/* Top Format Switcher */}
+      <div className="studio-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-2.5 sm:p-3">
+        <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl bg-[#040B1D]/80 p-1 sm:w-auto sm:min-w-[300px]">
           <button
             type="button"
             onClick={() => onNavigate('upload_video')}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-slate-100 px-4 text-xs font-bold text-[#0A1E4D] hover:bg-slate-200 cursor-pointer"
+            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
           >
-            <UploadCloud className="h-4 w-4" aria-hidden="true" />
-            Video Upload (Long Video)
+            <UploadCloud className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
+            <span>Video</span>
           </button>
           <button
             type="button"
             onClick={() => onNavigate('upload_shorts')}
-            className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#0A1E4D] px-4 text-xs font-bold text-white cursor-pointer"
+            className="btn-studio-orange inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
           >
-            <Clapperboard className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
-            Shorts / Reels (9:16 Vertical)
+            <Clapperboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>Shorts / Reels</span>
           </button>
         </div>
-        <p className="px-2 text-xs text-slate-500">
-          Platform limits checked automatically before upload
+        <p className="hidden px-2 text-xs text-slate-400 sm:block">
+          Vertical Shorts &amp; Reels specs verified once a clip is selected
         </p>
       </div>
 
-      {/* Platform Rules Checklist */}
+      {/* Neutral Platform Format Guidelines (No red pre-publish warnings) */}
       <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {(
           [
             {
               id: 'youtube' as PlatformId,
               label: 'YouTube Shorts',
-              rule: 'Vertical/Square · <= 180s · MP4/MOV/WebM',
+              rule: 'Vertical/Square · ≤ 180s · MP4/MOV/WebM',
             },
             {
               id: 'facebook' as PlatformId,
@@ -419,31 +463,45 @@ export function ShortsUploadScreen({
               : item.id === 'facebook'
                 ? facebookContent.enabled
                 : instagramContent.enabled;
+          const hasClipSelected = Boolean(effectiveVideoRef);
+          const hasFormatWarning =
+            hasClipSelected &&
+            enabled &&
+            !check.valid &&
+            check.errors.some(
+              (err) =>
+                err.toLowerCase().includes('duration') ||
+                err.toLowerCase().includes('aspect') ||
+                err.toLowerCase().includes('format') ||
+                err.toLowerCase().includes('size')
+            );
 
           return (
             <div
               key={item.id}
-              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
+              className="studio-glass rounded-2xl p-4"
             >
               <div className="flex items-center justify-between gap-2">
-                <p className="font-display text-sm font-bold text-[#0A1E4D]">
+                <p className="font-display text-sm font-bold text-white">
                   {item.label}
                 </p>
                 {!enabled ? (
                   <span className="text-[11px] font-semibold text-slate-400">Off</span>
-                ) : check.valid ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#0D47A1]">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Ready
+                ) : !hasClipSelected ? (
+                  <span className="text-[11px] font-medium text-cyan-300">Ready for clip</span>
+                ) : hasFormatWarning ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300">
+                    <AlertTriangle className="h-3.5 w-3.5" /> Check Clip Specs
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E53935]">
-                    <AlertTriangle className="h-3.5 w-3.5" /> Check Limit
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Clip Ready
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-[11px] text-slate-500">{item.rule}</p>
-              {enabled && check.errors.length > 0 && (
-                <p className="mt-2 text-[11px] font-medium text-[#B71C1C]">
+              <p className="mt-1 text-[11px] text-slate-400">{item.rule}</p>
+              {hasFormatWarning && check.errors[0] && (
+                <p className="mt-2 text-[11px] font-medium text-amber-200">
                   {check.errors[0]}
                 </p>
               )}
@@ -464,10 +522,56 @@ export function ShortsUploadScreen({
             onThumbnailSelected={setThumbnail}
           />
 
+          {/* Quick Reel Details Card matching mockup */}
+          <div className="studio-glass rounded-2xl p-5 space-y-3.5">
+            <h3 className="font-display text-sm font-bold text-white">
+              Quick Reel Title &amp; Hashtags
+            </h3>
+            <div>
+              <label htmlFor="short-quick-title" className="block text-xs font-semibold text-slate-200">
+                Title
+              </label>
+              <input
+                id="short-quick-title"
+                type="text"
+                maxLength={100}
+                value={quickTitle}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuickTitle(val);
+                  syncQuickFields(val, commonDescription, quickHashtags);
+                }}
+                placeholder="Enter Shorts / Reels title"
+                className="studio-input mt-1 h-11 w-full rounded-xl px-3.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="short-quick-hashtags" className="block text-xs font-semibold text-slate-200">
+                Hashtags
+              </label>
+              <input
+                id="short-quick-hashtags"
+                type="text"
+                value={quickHashtags}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setQuickHashtags(val);
+                  syncQuickFields(quickTitle, commonDescription, val);
+                }}
+                placeholder="#Shorts #Reels #JeenexLive"
+                className="studio-input mt-1 h-11 w-full rounded-xl px-3.5 text-sm"
+              />
+            </div>
+          </div>
+
           <PlatformContentEditors
             platforms={platforms}
             commonDescription={commonDescription}
-            onCommonDescriptionChange={setCommonDescription}
+            onCommonDescriptionChange={(val) => {
+              setCommonDescription(val);
+              syncQuickFields(quickTitle, val, quickHashtags);
+            }}
             onCopyCommonToAll={handleCopyCommonToAll}
             youtube={youtubeContent}
             facebook={facebookContent}
@@ -496,22 +600,22 @@ export function ShortsUploadScreen({
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-[#E53935]/30 bg-[#E53935]/10 p-4 text-xs font-medium text-[#B71C1C]"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-4 text-xs font-medium text-rose-200"
             >
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
               <span>{validationError}</span>
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-3">
+          <div className="studio-glass rounded-2xl p-5 space-y-3">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSubmit('publish', true)}
-              className="flex h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-5 text-sm font-bold text-white shadow-sm hover:bg-[#E65F00] disabled:opacity-60 cursor-pointer"
+              className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold disabled:opacity-60 cursor-pointer"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              PUBLISH TO ALL THREE PLATFORMS
+              {isSubmitting ? 'Publishing...' : 'Publish to All Platforms'}
             </button>
 
             <div className="grid grid-cols-2 gap-3">
@@ -519,7 +623,7 @@ export function ShortsUploadScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('publish', false)}
-                className="h-11 rounded-xl bg-[#0D47A1] px-4 text-xs font-bold text-white hover:bg-[#0A1E4D] disabled:opacity-60 cursor-pointer"
+                className="btn-studio-blue h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
               >
                 Publish Selected
               </button>
@@ -528,28 +632,25 @@ export function ShortsUploadScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-slate-300 bg-white px-4 text-xs font-bold text-[#0A1E4D] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 Save Draft
               </button>
             </div>
 
-            <p
-              role="note"
-              className="rounded-xl border border-amber-400/50 bg-amber-50 px-3.5 py-2.5 text-xs font-bold text-[#9A3412]"
-            >
-              IMPORTANT: Your videos are stored in your device&apos;s browser storage, not on JEENEX LIVE servers. Keep your original files backed up. Clearing browser data may delete them.
+            <p className="text-[11px] leading-relaxed text-slate-400">
+              Selected vertical clips stay on your device and publish directly via authorized YouTube, Facebook &amp; Instagram APIs.
             </p>
           </div>
 
           {youtubeProgress &&
             youtubeProgress.phase !== 'completed' &&
             youtubeProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#FF6A00]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{youtubeProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
                     {formatFileSize(youtubeProgress.totalBytes)})
                   </span>
@@ -558,7 +659,7 @@ export function ShortsUploadScreen({
                   value={youtubeProgress.percent}
                   max={100}
                   aria-label="YouTube Shorts upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -566,10 +667,10 @@ export function ShortsUploadScreen({
           {facebookProgress &&
             facebookProgress.phase !== 'completed' &&
             facebookProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#0D47A1]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-cyan-400/35 p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{facebookProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
                     {formatFileSize(facebookProgress.totalBytes)})
                   </span>
@@ -578,7 +679,7 @@ export function ShortsUploadScreen({
                   value={facebookProgress.percent}
                   max={100}
                   aria-label="Facebook Reels upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -586,10 +687,10 @@ export function ShortsUploadScreen({
           {instagramProgress &&
             instagramProgress.phase !== 'completed' &&
             instagramProgress.phase !== 'failed' && (
-              <div className="rounded-2xl border border-[#0A1E4D]/30 bg-white p-4 shadow-xs space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0A1E4D] tabular-nums">
+              <div className="studio-glass rounded-2xl border-pink-400/35 p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
                   <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
-                  <span>
+                  <span className="text-cyan-300">
                     {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
                     {formatFileSize(instagramProgress.totalBytes)})
                   </span>
@@ -598,7 +699,7 @@ export function ShortsUploadScreen({
                   value={instagramProgress.percent}
                   max={100}
                   aria-label="Instagram Reels automatic upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -606,7 +707,7 @@ export function ShortsUploadScreen({
           {thumbnailWarning && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900"
+              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs font-medium text-amber-200"
             >
               {thumbnailWarning}
             </div>
@@ -625,9 +726,9 @@ export function ShortsUploadScreen({
               <button
                 type="button"
                 onClick={() => onNavigate('content')}
-                className="h-10 w-full rounded-xl border border-slate-300 bg-white text-xs font-bold text-[#0D47A1] hover:bg-slate-50 cursor-pointer"
+                className="h-10 w-full rounded-xl border border-cyan-400/30 bg-[#071330]/80 text-xs font-bold text-cyan-200 hover:bg-white/10 cursor-pointer"
               >
-                View in My Content &amp; History
+                View in Content &amp; History
               </button>
             </div>
           )}

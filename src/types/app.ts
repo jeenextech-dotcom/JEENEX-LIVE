@@ -9,6 +9,8 @@ export type AppScreen =
   | 'upload_shorts'
   | 'content'
   | 'schedule'
+  | 'analytics'
+  | 'connections'
   | 'history'
   | 'settings';
 
@@ -33,13 +35,15 @@ export type BitrateOption = '2500 kbps' | '4500 kbps' | '6000 kbps';
 export type CameraOrientationOption = 'Portrait (9:16)' | 'Landscape (16:9)' | 'Auto';
 export type AppLanguageOption = 'English' | 'Hindi' | 'Spanish' | 'French';
 
-export type AuthProvider = 'google' | 'prototype_preview';
+export type AuthProvider = 'google' | 'email' | 'prototype_preview';
 
 export interface GoogleIdentityProfile {
   googleSub: string;
   email: string;
   name: string;
   avatarUrl?: string;
+  authProvider?: 'google' | 'email';
+  emailVerified?: boolean;
 }
 
 export interface UserProfile {
@@ -49,6 +53,7 @@ export interface UserProfile {
   email?: string;
   avatarUrl?: string;
   authProvider?: AuthProvider;
+  emailVerified?: boolean;
   bio: string;
   rememberMe: boolean;
 }
@@ -82,6 +87,8 @@ export interface PlatformAccount {
   id: PlatformId;
   name: string;
   status: PlatformConnectionState;
+  connectionState?: 'connected' | 'disconnected' | 'expired' | 'integration_pending';
+  isExpired?: boolean;
   accountId?: string | null;
   accountHandle: string;
   profilePictureUrl?: string | null;

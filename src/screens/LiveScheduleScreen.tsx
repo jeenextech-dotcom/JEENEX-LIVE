@@ -25,7 +25,7 @@ export function LiveScheduleScreen({
   const [formOpen, setFormOpen] = useState(true);
   const [editingId, setEditingId] = useState<string | null>(null);
 
-  const [date, setDate] = useState('2026-12-15');
+  const [date, setDate] = useState('2026-12-18');
   const [time, setTime] = useState('19:00');
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -37,7 +37,7 @@ export function LiveScheduleScreen({
 
   const resetForm = () => {
     setEditingId(null);
-    setDate('2026-12-15');
+    setDate('2026-12-18');
     setTime('19:00');
     setTitle('');
     setDescription('');
@@ -76,7 +76,7 @@ export function LiveScheduleScreen({
       return;
     }
     if (selectedPlatforms.length === 0) {
-      setErrorText('Select at least one platform for your scheduled live.');
+      setErrorText('Select at least one platform for your scheduled broadcast.');
       return;
     }
 
@@ -86,7 +86,7 @@ export function LiveScheduleScreen({
         date,
         time,
         title: title.trim(),
-        description: description.trim() || 'Scheduled multi-platform prototype stream.',
+        description: description.trim() || 'Scheduled multi-platform studio session.',
         platforms: selectedPlatforms,
       },
       Boolean(editingId)
@@ -97,13 +97,13 @@ export function LiveScheduleScreen({
   return (
     <div className="space-y-6">
       {/* Top Banner + Schedule Live Button */}
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:flex-row sm:items-center">
+      <div className="studio-glass flex flex-col justify-between gap-4 rounded-2xl p-5 sm:flex-row sm:items-center">
         <div>
-          <h2 className="font-display text-xl font-bold text-[#0A1E4D]">
-            Schedule Your Live
+          <h2 className="font-display text-xl font-bold text-white">
+            Schedule Your Broadcasts
           </h2>
-          <p className="mt-0.5 text-sm text-slate-600">
-            Plan upcoming multi-streams for YouTube, Facebook, and Instagram.
+          <p className="mt-0.5 text-sm text-slate-300">
+            Plan upcoming multi-platform streams for YouTube, Facebook, and Instagram.
           </p>
         </div>
 
@@ -115,7 +115,7 @@ export function LiveScheduleScreen({
             }
             setFormOpen((prev) => !prev);
           }}
-          className="inline-flex h-11 items-center justify-center gap-2 rounded-xl bg-[#FF6A00] px-5 text-sm font-bold text-white hover:bg-[#E65F00] whitespace-nowrap shrink-0 cursor-pointer"
+          className="btn-studio-orange inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="h-4 w-4" aria-hidden="true" />
           Schedule Live
@@ -127,17 +127,17 @@ export function LiveScheduleScreen({
         {formOpen && (
           <form
             onSubmit={handleSubmit}
-            className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs lg:col-span-5"
+            className="studio-glass space-y-4 rounded-2xl p-5 lg:col-span-5"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-bold text-[#0A1E4D]">
-                {editingId ? 'Edit Scheduled Live' : 'New Broadcast Schedule'}
+              <h3 className="font-display text-base font-bold text-white">
+                {editingId ? 'Edit Scheduled Stream' : 'New Broadcast Schedule'}
               </h3>
               {editingId && (
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  className="text-xs font-semibold text-cyan-300 hover:underline cursor-pointer"
                 >
                   Cancel Edit
                 </button>
@@ -147,7 +147,7 @@ export function LiveScheduleScreen({
             {errorText && (
               <div
                 role="alert"
-                className="rounded-xl border border-[#E53935]/30 bg-[#E53935]/10 px-3.5 py-2.5 text-xs font-medium text-[#B71C1C]"
+                className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
               >
                 {errorText}
               </div>
@@ -155,7 +155,7 @@ export function LiveScheduleScreen({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label htmlFor="sch-date" className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="sch-date" className="block text-xs font-semibold text-slate-200">
                   Date
                 </label>
                 <input
@@ -163,12 +163,12 @@ export function LiveScheduleScreen({
                   type="date"
                   value={date}
                   onChange={(e) => setDate(e.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                  className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm"
                 />
               </div>
 
               <div>
-                <label htmlFor="sch-time" className="block text-xs font-semibold text-slate-700">
+                <label htmlFor="sch-time" className="block text-xs font-semibold text-slate-200">
                   Time
                 </label>
                 <input
@@ -176,44 +176,44 @@ export function LiveScheduleScreen({
                   type="time"
                   value={time}
                   onChange={(e) => setTime(e.target.value)}
-                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                  className="studio-input mt-1.5 h-11 w-full rounded-xl px-3 text-sm"
                 />
               </div>
             </div>
 
             <div>
-              <label htmlFor="sch-title" className="block text-xs font-semibold text-slate-700">
-                Live Title
+              <label htmlFor="sch-title" className="block text-xs font-semibold text-slate-200">
+                Title
               </label>
               <input
                 id="sch-title"
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Weekly Product Demo"
+                placeholder="e.g., Weekly Creator Live"
                 maxLength={80}
-                className="mt-1.5 h-11 w-full rounded-xl border border-slate-300 bg-white px-3.5 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                className="studio-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm"
               />
             </div>
 
             <div>
-              <label htmlFor="sch-desc" className="block text-xs font-semibold text-slate-700">
-                Live Description
+              <label htmlFor="sch-desc" className="block text-xs font-semibold text-slate-200">
+                Description
               </label>
               <textarea
                 id="sch-desc"
                 rows={3}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="Describe topics for your audience"
+                placeholder="Live Q&A and Content Planning"
                 maxLength={200}
-                className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white p-3.5 text-sm text-slate-900 focus:border-[#0D47A1] focus:outline-none"
+                className="studio-input mt-1.5 w-full rounded-xl p-3.5 text-sm"
               />
             </div>
 
             <div>
-              <p className="mb-2 text-xs font-semibold text-slate-700">
-                Select Platforms
+              <p className="mb-2 text-xs font-semibold text-slate-200">
+                Target Platforms
               </p>
               <div className="grid grid-cols-3 gap-2">
                 {PLATFORM_OPTIONS.map(({id, label}) => {
@@ -225,8 +225,8 @@ export function LiveScheduleScreen({
                       onClick={() => handleTogglePlatform(id)}
                       className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border px-2 text-xs font-semibold transition-colors cursor-pointer ${
                         checked
-                          ? 'border-[#0D47A1] bg-[#0D47A1]/10 text-[#0A1E4D]'
-                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                          ? 'border-cyan-400/60 bg-cyan-500/20 text-white'
+                          : 'border-white/10 bg-[#050D22]/75 text-slate-400 hover:bg-white/10 hover:text-white'
                       }`}
                     >
                       <PlatformIcon platform={id} size="sm" />
@@ -239,7 +239,7 @@ export function LiveScheduleScreen({
 
             <button
               type="submit"
-              className="h-12 w-full rounded-xl bg-[#FF6A00] px-4 text-sm font-bold text-white hover:bg-[#E65F00] cursor-pointer"
+              className="btn-studio-orange h-12 w-full rounded-xl px-4 text-sm font-bold cursor-pointer"
             >
               {editingId ? 'Update Schedule' : 'Save Schedule'}
             </button>
@@ -253,19 +253,18 @@ export function LiveScheduleScreen({
           } space-y-4`}
         >
           <div className="flex items-center justify-between">
-            <h3 className="font-display text-base font-bold text-[#0A1E4D]">
-              Upcoming Live ({schedules.length})
+            <h3 className="font-display text-base font-bold text-white">
+              Upcoming Streams ({schedules.length})
             </h3>
-            <span className="text-xs text-slate-500">Local prototype state</span>
           </div>
 
           {schedules.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center shadow-xs">
-              <p className="font-display text-base font-bold text-[#0A1E4D]">
+            <div className="studio-glass rounded-2xl p-10 text-center">
+              <p className="font-display text-base font-bold text-white">
                 No upcoming streams scheduled
               </p>
-              <p className="mt-1 text-sm text-slate-500">
-                Use Schedule Live to add your next multi-platform broadcast.
+              <p className="mt-1 text-sm text-slate-400">
+                Use the schedule form to plan your next multi-platform broadcast.
               </p>
             </div>
           ) : (
@@ -273,25 +272,25 @@ export function LiveScheduleScreen({
               {schedules.map((item) => (
                 <article
                   key={item.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs"
+                  className="studio-glass rounded-2xl p-5"
                 >
                   <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
                     <div className="space-y-2 min-w-0">
-                      <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-slate-600 font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-3 text-xs font-medium text-cyan-300 font-mono tabular-nums">
                         <span className="inline-flex items-center gap-1.5">
-                          <Calendar className="h-3.5 w-3.5 text-[#0D47A1]" aria-hidden="true" />
+                          <Calendar className="h-3.5 w-3.5" aria-hidden="true" />
                           {item.date}
                         </span>
-                        <span className="inline-flex items-center gap-1.5">
-                          <Clock className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
+                        <span className="inline-flex items-center gap-1.5 text-[#FF6A00]">
+                          <Clock className="h-3.5 w-3.5" aria-hidden="true" />
                           {item.time}
                         </span>
                       </div>
 
-                      <h4 className="font-display text-base font-bold text-[#0A1E4D]">
+                      <h4 className="font-display text-base font-bold text-white">
                         {item.title}
                       </h4>
-                      <p className="text-sm text-slate-600">{item.description}</p>
+                      <p className="text-sm text-slate-300">{item.description}</p>
 
                       <div className="flex items-center gap-2 pt-1">
                         {item.platforms.map((p) => (
@@ -304,7 +303,7 @@ export function LiveScheduleScreen({
                       <button
                         type="button"
                         onClick={() => onLaunchInStudio(item)}
-                        className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#0D47A1] px-3 text-xs font-semibold text-white hover:bg-[#0A1E4D] whitespace-nowrap cursor-pointer"
+                        className="btn-studio-blue inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
                       >
                         <Radio className="h-3.5 w-3.5" aria-hidden="true" />
                         Open in Studio
@@ -314,7 +313,7 @@ export function LiveScheduleScreen({
                         type="button"
                         onClick={() => handleStartEdit(item)}
                         aria-label={`Edit ${item.title}`}
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/15 bg-white/5 text-slate-200 hover:bg-white/10 cursor-pointer"
                       >
                         <Edit3 className="h-4 w-4" />
                       </button>
@@ -323,7 +322,7 @@ export function LiveScheduleScreen({
                         type="button"
                         onClick={() => onDeleteSchedule(item.id)}
                         aria-label={`Delete ${item.title}`}
-                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-[#E53935] hover:bg-[#E53935]/10 cursor-pointer"
+                        className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-rose-400/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>

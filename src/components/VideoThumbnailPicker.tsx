@@ -67,9 +67,9 @@ export function VideoThumbnailPicker({
 
     setVideoStorageNote(
       saved.storedInIndexedDb
-        ? 'Saved in your device browser storage (IndexedDB) — not stored on JEENEX LIVE servers.'
+        ? 'Saved locally on your device — ready for direct multi-platform publishing.'
         : saved.errorMessage ??
-            'Active in this tab only (browser IndexedDB storage unavailable or full).'
+            'Active in this tab only (browser IndexedDB storage unavailable).'
     );
     onVideoSelected(nextSelection);
     e.target.value = '';
@@ -103,7 +103,7 @@ export function VideoThumbnailPicker({
 
     setThumbStorageNote(
       saved.storedInIndexedDb
-        ? 'Cover stored in browser IndexedDB on this device.'
+        ? 'Thumbnail ready on this device.'
         : saved.errorMessage ?? 'Cover active in current browser tab.'
     );
     onThumbnailSelected(nextSelection);
@@ -113,20 +113,20 @@ export function VideoThumbnailPicker({
   const isShort = sourceType === 'short';
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+    <div className="studio-glass space-y-4 rounded-2xl p-5">
       <div className="flex items-center justify-between gap-2">
         <div>
-          <h3 className="font-display text-base font-bold text-[#0A1E4D]">
+          <h3 className="font-display text-base font-bold text-white">
             {isShort
-              ? 'Select Vertical Short / Reel Video'
+              ? 'Select Vertical Short / Reel Clip'
               : sourceType === 'live_recording'
                 ? 'Select Recorded Live Video File'
                 : 'Select Video File'}
           </h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-slate-400">
             {isShort
-              ? 'MP4 or MOV · Vertical 9:16 recommended · Stored locally in device IndexedDB'
-              : 'MP4, MOV, or WebM stored in your browser IndexedDB (never stored on JEENEX LIVE servers)'}
+              ? 'MP4 or MOV · Vertical 9:16 recommended'
+              : 'Drag & drop or choose MP4, MOV, or WebM from your device'}
           </p>
         </div>
       </div>
@@ -134,7 +134,7 @@ export function VideoThumbnailPicker({
       {missingDeviceMediaNotice && !video && (
         <div
           role="status"
-          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900"
+          className="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 py-2.5 text-xs font-medium text-amber-200"
         >
           {missingDeviceMediaNotice}
         </div>
@@ -142,13 +142,15 @@ export function VideoThumbnailPicker({
 
       {/* Video Picker & Preview */}
       {!video ? (
-        <label className="flex min-h-[156px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#0D47A1]/35 bg-[#F4F6FA] p-6 text-center transition-colors hover:border-[#FF6A00] hover:bg-[#FF6A00]/5">
-          <UploadCloud className="mb-2.5 h-9 w-9 text-[#0D47A1]" aria-hidden="true" />
-          <span className="font-display text-sm font-bold text-[#0A1E4D]">
-            {isShort ? 'Choose Vertical Clip (MP4 / MOV)' : 'Choose Video from Device (MP4 / MOV)'}
+        <label className="flex min-h-[168px] cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed border-cyan-400/40 bg-[#050D22]/75 p-6 text-center transition-all hover:border-[#FF6A00] hover:bg-[#FF6A00]/10">
+          <UploadCloud className="mb-2.5 h-10 w-10 text-cyan-300" aria-hidden="true" />
+          <span className="font-display text-sm font-bold text-white">
+            {isShort
+              ? 'Choose Vertical Clip (MP4 / MOV)'
+              : 'Click to Select Video (MP4, MOV, WebM)'}
           </span>
-          <span className="mt-1 text-xs text-slate-500">
-            Saved in browser storage (IndexedDB) on your device · Zero server storage
+          <span className="mt-1 text-xs text-slate-400">
+            Processed directly from your device with zero permanent server video storage
           </span>
           <input
             type="file"
@@ -158,23 +160,23 @@ export function VideoThumbnailPicker({
           />
         </label>
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-slate-200 bg-slate-950">
+        <div className="overflow-hidden rounded-2xl border border-cyan-400/25 bg-[#040B1D]">
           <video
             src={video.previewObjectUrl}
             controls
             playsInline
             className={`w-full bg-black ${isShort ? 'mx-auto max-h-[360px] object-contain' : 'aspect-video object-contain'}`}
           />
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-white px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-[#071330]/90 px-4 py-3 text-xs">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0D47A1]/10 text-[#0D47A1] shrink-0">
+              <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-cyan-500/15 text-cyan-300 shrink-0">
                 <Film className="h-4 w-4" aria-hidden="true" />
               </span>
               <div className="min-w-0">
-                <p className="truncate font-semibold text-[#0A1E4D]">
+                <p className="truncate font-semibold text-white">
                   {video.reference.fileName}
                 </p>
-                <p className="text-slate-500 tabular-nums">
+                <p className="text-slate-300 tabular-nums">
                   {formatFileSize(video.reference.fileSizeBytes)} · Duration{' '}
                   {formatDurationLabel(video.reference.durationSeconds)}
                   {video.reference.width && video.reference.height
@@ -182,12 +184,9 @@ export function VideoThumbnailPicker({
                     : ''}
                   {video.reference.aspectRatio ? ` (${video.reference.aspectRatio})` : ''}
                 </p>
-                <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#0D47A1]">
+                <p className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300">
                   <HardDrive className="h-3 w-3 shrink-0" aria-hidden="true" />
-                  {videoStorageNote ??
-                    (video.reference.deviceMediaId
-                      ? 'Stored in device browser storage (IndexedDB)'
-                      : 'Selected from your device')}
+                  {videoStorageNote ?? 'Ready on this device'}
                 </p>
               </div>
             </div>
@@ -202,7 +201,7 @@ export function VideoThumbnailPicker({
                 setVideoStorageNote(null);
                 onVideoSelected(null);
               }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-[#E53935] hover:bg-[#E53935]/5 cursor-pointer"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-500/20 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Remove
@@ -212,17 +211,17 @@ export function VideoThumbnailPicker({
       )}
 
       {/* Custom Thumbnail / Cover Picker */}
-      <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div className="rounded-xl border border-white/10 bg-[#050D22]/80 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-bold text-[#0A1E4D]">Thumbnail / Cover Image</p>
-            <p className="text-[11px] text-slate-500">
-              Stored in browser IndexedDB on your device for YouTube, Facebook, or Instagram drafts
+            <p className="text-xs font-bold text-white">Thumbnail / Cover Image</p>
+            <p className="text-[11px] text-slate-400">
+              Custom cover image for YouTube, Facebook Page, or Instagram Reels
             </p>
           </div>
-          <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-[#0A1E4D] px-3.5 text-xs font-semibold text-white hover:bg-[#0D47A1]">
+          <label className="btn-studio-blue inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-3.5 text-xs font-semibold">
             <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
-            {thumbnail ? 'Change Cover' : 'Upload Thumbnail'}
+            {thumbnail ? 'Change Thumbnail' : 'Upload Thumbnail'}
             <input
               type="file"
               accept="image/jpeg,image/png,image/webp"
@@ -233,24 +232,24 @@ export function VideoThumbnailPicker({
         </div>
 
         {thumbnail && (
-          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2.5">
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#071330]/90 p-2.5">
             <div className="flex items-center gap-3 min-w-0">
               <img
                 src={thumbnail.previewObjectUrl}
                 alt="Selected custom thumbnail preview"
-                className="h-14 w-24 rounded-lg object-cover bg-slate-200 shrink-0"
+                className="h-14 w-24 rounded-lg object-cover bg-[#040B1D] shrink-0"
               />
               <div className="min-w-0 text-xs">
-                <p className="truncate font-semibold text-slate-900">
+                <p className="truncate font-semibold text-white">
                   {thumbnail.reference.fileName}
                 </p>
-                <p className="text-slate-500 tabular-nums">
+                <p className="text-slate-400 tabular-nums">
                   {thumbnail.reference.width && thumbnail.reference.height
                     ? `${thumbnail.reference.width}x${thumbnail.reference.height}px`
                     : thumbnail.reference.mimeType}
                 </p>
                 {thumbStorageNote && (
-                  <p className="text-[11px] font-medium text-[#0D47A1]">{thumbStorageNote}</p>
+                  <p className="text-[11px] font-medium text-cyan-300">{thumbStorageNote}</p>
                 )}
               </div>
             </div>
@@ -265,7 +264,7 @@ export function VideoThumbnailPicker({
                 onThumbnailSelected(null);
               }}
               aria-label="Remove thumbnail"
-              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#E53935] cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/15 hover:text-rose-200 cursor-pointer"
             >
               <Trash2 className="h-4 w-4" />
             </button>

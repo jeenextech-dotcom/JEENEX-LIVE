@@ -88,6 +88,17 @@ export function reconcilePlatformAccountAfterSync(params: {
   const backendConn = backendConnections?.find((c) => c.platform === platformId);
   if (backendConn) {
     const isConnected = backendConn.connectionStatus === 'connected';
+    const isExpired =
+      backendConn.connectionStatus === 'expired' ||
+      backendConn.connectionStatus === 'revoked';
+    const connectionState: NonNullable<PlatformAccount['connectionState']> =
+      isConnected
+        ? 'connected'
+        : isExpired
+          ? 'expired'
+          : backendConn.connectionStatus === 'integration_pending'
+            ? 'integration_pending'
+            : 'disconnected';
     // Never assume permissions are granted merely because they are listed in requiredScopes.
     const scopes = isConnected
       ? Array.isArray(backendConn.grantedScopes)
@@ -105,12 +116,16 @@ export function reconcilePlatformAccountAfterSync(params: {
           ? `${backendConn.note} (OAuth completed, but the backend could not verify a persisted connection — ensure backend Firestore Admin credentials are configured.)`
           : !isConnected && preservedOAuthError
             ? preservedOAuthError
-            : backendConn.note;
+            : isExpired && !backendConn.note
+              ? 'Session expired — reconnect to continue.'
+              : backendConn.note;
     return {
       ...fallbackAccount,
       accountId: backendConn.accountId,
       profilePictureUrl: backendConn.profilePictureUrl ?? null,
       status: isConnected ? 'connected' : 'disconnected',
+      connectionState,
+      isExpired,
       accountHandle:
         isConnected && backendConn.accountName
           ? backendConn.accountName
@@ -136,6 +151,8 @@ export function reconcilePlatformAccountAfterSync(params: {
       return {
         ...fallbackAccount,
         status: 'connected',
+        connectionState: 'connected',
+        isExpired: false,
         accountHandle: handleLabel,
         note: backendFetchError
           ? `Connected (${handleLabel}). Backend status refresh failed: ${backendFetchError}`
@@ -151,6 +168,8 @@ export function reconcilePlatformAccountAfterSync(params: {
       accountId: null,
       profilePictureUrl: null,
       status: 'disconnected',
+      connectionState: 'disconnected',
+      isExpired: false,
       accountHandle: 'Not Connected',
       facebookCapabilities: undefined,
       note: backendFetchError
@@ -169,6 +188,8 @@ export function reconcilePlatformAccountAfterSync(params: {
       accountId: null,
       profilePictureUrl: null,
       status: 'disconnected',
+      connectionState: 'disconnected',
+      isExpired: false,
       accountHandle: 'Not Connected',
       facebookCapabilities: undefined,
       note: diagnosticNote || 'Connect via official OAuth in Connected Platforms.',
