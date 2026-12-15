@@ -289,6 +289,7 @@ export interface FacebookConnectionRecord {
 }
 
 export interface FacebookPermissionMetadataUpdate {
+  encryptedAccessToken?: string;
   grantedScopes?: string[];
   declinedScopes?: string[];
   debugTokenScopes?: string[];
@@ -387,7 +388,10 @@ function normalizeGranularScopes(values: unknown): FacebookGranularScopeEntry[] 
 
 function hasRequiredPublishingPageTask(tasks: string[]): boolean {
   if (tasks.length === 0) return true;
-  return tasks.includes('CREATE_CONTENT') || tasks.includes('MANAGE');
+  return tasks.some((task) => {
+    const normalized = task.trim().toUpperCase();
+    return normalized === 'CREATE_CONTENT' || normalized === 'MANAGE';
+  });
 }
 
 function checkGranularPageAccess(params: {
@@ -397,11 +401,11 @@ function checkGranularPageAccess(params: {
 }): boolean {
   if (!params.isConnected) return false;
   const pageId = params.activePageId?.trim() || null;
-  const managePostsEntry = params.granularScopes.find(
-    (entry) => entry.scope === 'pages_manage_posts' && entry.targetIds.length > 0
-  );
-  if (managePostsEntry) {
-    return pageId ? managePostsEntry.targetIds.includes(pageId) : false;
+  const managePostsTargetIds = params.granularScopes
+    .filter((entry) => entry.scope === 'pages_manage_posts' && entry.targetIds.length > 0)
+    .flatMap((entry) => entry.targetIds);
+  if (managePostsTargetIds.length > 0) {
+    return pageId ? managePostsTargetIds.includes(pageId) : false;
   }
   const pageScopedEntries = params.granularScopes.filter(
     (entry) => isPageGranularScopeName(entry.scope) && entry.targetIds.length > 0
@@ -687,6 +691,9 @@ export class InMemoryFacebookConnectionStore implements FacebookConnectionStore 
     if (!existing) return;
     this.connections.set(docId, {
       ...existing,
+      ...(typeof update.encryptedAccessToken === 'string' && update.encryptedAccessToken
+        ? {encryptedAccessToken: update.encryptedAccessToken}
+        : {}),
       ...(Array.isArray(update.grantedScopes)
         ? {grantedScopes: [...update.grantedScopes]}
         : {}),
@@ -931,6 +938,9 @@ export class FirestoreFacebookConnectionStore implements FacebookConnectionStore
       .doc(`${userId}_facebook`)
       .set(
         {
+          ...(typeof update.encryptedAccessToken === 'string' && update.encryptedAccessToken
+            ? {encryptedAccessToken: update.encryptedAccessToken}
+            : {}),
           ...(Array.isArray(update.grantedScopes)
             ? {grantedScopes: update.grantedScopes}
             : {}),
@@ -2764,10 +2774,146 @@ export async function verifyAndRefreshFacebookPermissions(
       (pageDebug?.ok && pageDebug.isValid === false)
   );
 
-  // Also refresh active Page tasks non-destructively using the Page or User token
-  let refreshedPageTasks: string[] | null = null;
-  const pageInspectionToken = rawPageToken ?? rawUserToken;
-  if (pageInspectionToken && record.accountId) {
+  // Also refresh Page tokens & tasks non-destructively via /me/accounts (plus Business Portfolio fallbacks)
+  // when userAccessToken is available, so updated config_id / App Review permissions immediately issue a fresh Page token.
+  const discoveredOnRefresh = new Map<string, FacebookDiscoveredPageRecord>();
+  const refreshMissingCreds = new Set<string>();
+  if (rawUserToken && !tokenExpired) {
+    try {
+      let accFetch = await fetchPaginatedMetaPages(
+        fetchFn,
+        '/me/accounts',
+        'id,name,access_token,picture{url},link,tasks',
+        rawUserToken,
+        timeoutMs,
+        3
+      );
+      if (!accFetch.ok && (accFetch.httpStatus === 400 || accFetch.httpStatus === 403)) {
+        accFetch = await fetchPaginatedMetaPages(
+          fetchFn,
+          '/me/accounts',
+          'id,name,access_token',
+          rawUserToken,
+          timeoutMs,
+          3
+        );
+      }
+      if (accFetch.ok) {
+        collectDiscoveredPagesFromRawRows(
+          accFetch.rows,
+          userId,
+          discoveredOnRefresh,
+          refreshMissingCreds
+        );
+      }
+
+      const effectivePerms = perms?.ok ? perms.granted : (record.grantedScopes ?? []);
+      const effectiveDebugScopes = userDebug?.ok
+        ? userDebug.scopes
+        : (record.debugTokenScopes ?? []);
+      const refreshHasBusinessMgmt =
+        effectivePerms.includes('business_management') ||
+        effectiveDebugScopes.includes('business_management') ||
+        (userDebug?.granularBusinessTargetIds?.length ?? 0) > 0;
+
+      if (discoveredOnRefresh.size === 0 && refreshHasBusinessMgmt) {
+        const bizIds = new Set<string>(userDebug?.granularBusinessTargetIds ?? []);
+        const bizUrl = new URL(`${META_GRAPH_BASE_URL}/me/businesses`);
+        bizUrl.searchParams.set('fields', 'id,name');
+        bizUrl.searchParams.set('limit', '25');
+        const bizRes = await fetchFn(bizUrl.toString(), {
+          method: 'GET',
+          headers: {Authorization: `Bearer ${rawUserToken}`},
+          signal: AbortSignal.timeout(timeoutMs),
+        }).catch(() => null);
+        if (bizRes?.ok) {
+          const bizJson = (await bizRes.json().catch(() => null)) as
+            | {data?: Array<{id?: string}>}
+            | null;
+          for (const biz of bizJson?.data ?? []) {
+            const id = biz.id?.trim();
+            if (id) bizIds.add(id);
+          }
+        }
+        for (const bizId of Array.from(bizIds).slice(0, 5)) {
+          for (const edge of ['owned_pages', 'client_pages'] as const) {
+            const edgeRes = await fetchPaginatedMetaPages(
+              fetchFn,
+              `/${encodeURIComponent(bizId)}/${edge}`,
+              'id,name,access_token,picture{url},link,tasks',
+              rawUserToken,
+              timeoutMs,
+              2
+            ).catch(() => null);
+            if (edgeRes?.ok) {
+              collectDiscoveredPagesFromRawRows(
+                edgeRes.rows,
+                userId,
+                discoveredOnRefresh,
+                refreshMissingCreds
+              );
+            }
+          }
+        }
+      }
+
+      if (discoveredOnRefresh.size === 0) {
+        const assignedRes = await fetchPaginatedMetaPages(
+          fetchFn,
+          '/me/assigned_pages',
+          'id,name,access_token,picture{url},link,tasks',
+          rawUserToken,
+          timeoutMs,
+          2
+        ).catch(() => null);
+        if (assignedRes?.ok) {
+          collectDiscoveredPagesFromRawRows(
+            assignedRes.rows,
+            userId,
+            discoveredOnRefresh,
+            refreshMissingCreds
+          );
+        }
+      }
+    } catch {
+      // Non-fatal: preserve existing stored Page tokens & tasks
+    }
+  }
+
+  let refreshedActiveEncryptedPageToken: string | undefined;
+  let refreshedPageDebug: FacebookTokenInspection | null = null;
+  const refreshedActivePageRecord = record.accountId
+    ? discoveredOnRefresh.get(record.accountId)
+    : undefined;
+  if (refreshedActivePageRecord) {
+    try {
+      const freshRawPageToken = decryptToken(
+        refreshedActivePageRecord.encryptedAccessToken,
+        {aad: `${userId}:facebook:page:${refreshedActivePageRecord.pageId}`}
+      );
+      if (freshRawPageToken) {
+        refreshedActiveEncryptedPageToken = encryptToken(freshRawPageToken, {
+          aad: `${userId}:facebook`,
+        });
+        refreshedPageDebug = await inspectFacebookAccessToken(
+          fetchFn,
+          creds,
+          freshRawPageToken,
+          timeoutMs
+        );
+      }
+    } catch {
+      // Non-fatal: fall back to existing active Page token inspection
+    }
+  }
+
+  // Also refresh active Page tasks non-destructively using the User or Page token
+  let refreshedPageTasks: string[] | null =
+    refreshedActivePageRecord && refreshedActivePageRecord.tasks.length > 0
+      ? refreshedActivePageRecord.tasks
+      : null;
+  const pageInspectionToken = rawUserToken ?? rawPageToken;
+  if (refreshedPageTasks === null && pageInspectionToken && record.accountId) {
     try {
       const nodeUrl = new URL(
         `${META_GRAPH_BASE_URL}/${encodeURIComponent(record.accountId)}`
@@ -2827,6 +2973,7 @@ export async function verifyAndRefreshFacebookPermissions(
     };
   }
 
+  const effectivePageDebug = refreshedPageDebug?.ok ? refreshedPageDebug : pageDebug;
   const nextGrantedScopes = perms?.ok ? perms.granted : record.grantedScopes ?? [];
   const nextDeclinedScopes = perms?.ok
     ? perms.declined
@@ -2837,14 +2984,34 @@ export async function verifyAndRefreshFacebookPermissions(
   const nextGranularScopes = userDebug?.ok
     ? userDebug.granularScopes
     : (record.granularScopes ?? []);
-  const nextPageTokenScopes = pageDebug?.ok
-    ? pageDebug.scopes
+  const nextPageTokenScopes = effectivePageDebug?.ok
+    ? effectivePageDebug.scopes
     : (record.pageTokenScopes ?? []);
-  const nextPageTokenValid = pageDebug?.ok
-    ? pageDebug.isValid
+  const nextPageTokenValid = effectivePageDebug?.ok
+    ? effectivePageDebug.isValid
     : (record.pageTokenValid ?? null);
 
-  let nextPages = record.pages ?? [];
+  let nextPages: FacebookDiscoveredPageRecord[] =
+    discoveredOnRefresh.size > 0
+      ? [
+          ...(record.pages ?? []).map((existingPage) => {
+            const refreshed = discoveredOnRefresh.get(existingPage.pageId);
+            return refreshed
+              ? {
+                  ...refreshed,
+                  tasks:
+                    refreshed.tasks.length > 0
+                      ? refreshed.tasks
+                      : existingPage.tasks,
+                }
+              : existingPage;
+          }),
+          ...Array.from(discoveredOnRefresh.values()).filter(
+            (fresh) => !(record.pages ?? []).some((p) => p.pageId === fresh.pageId)
+          ),
+        ]
+      : (record.pages ?? []);
+
   const nextActiveTasks =
     refreshedPageTasks ??
     record.activePageTasks ??
@@ -2859,6 +3026,9 @@ export async function verifyAndRefreshFacebookPermissions(
 
   if (store.updateFacebookPermissionMetadata) {
     await store.updateFacebookPermissionMetadata(userId, {
+      ...(refreshedActiveEncryptedPageToken
+        ? {encryptedAccessToken: refreshedActiveEncryptedPageToken}
+        : {}),
       grantedScopes: nextGrantedScopes,
       declinedScopes: nextDeclinedScopes,
       debugTokenScopes: nextDebugScopes,
@@ -2877,7 +3047,8 @@ export async function verifyAndRefreshFacebookPermissions(
     activePageId: record.accountId,
     permsOk: Boolean(perms?.ok),
     userDebugOk: Boolean(userDebug?.ok),
-    pageDebugOk: Boolean(pageDebug?.ok),
+    pageDebugOk: Boolean(effectivePageDebug?.ok),
+    pageTokenRefreshed: Boolean(refreshedActiveEncryptedPageToken),
     grantedScopes: nextGrantedScopes,
     granularScopesCount: nextGranularScopes.length,
     activePageTasks: nextActiveTasks,
@@ -2901,7 +3072,7 @@ export async function verifyAndRefreshFacebookPermissions(
     diagnostics: {
       userPermissionsChecked: Boolean(perms?.ok),
       userDebugChecked: Boolean(userDebug?.ok),
-      pageDebugChecked: Boolean(pageDebug?.ok),
+      pageDebugChecked: Boolean(effectivePageDebug?.ok),
       pageTasksChecked: refreshedPageTasks !== null,
       grantedScopes: nextGrantedScopes,
       declinedScopes: nextDeclinedScopes,

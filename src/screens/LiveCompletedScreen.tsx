@@ -66,7 +66,7 @@ export function LiveCompletedScreen({
 
   const [facebookContent, setFacebookContent] = useState<FacebookContentPayload>({
     enabled: context.selectedPlatforms.facebook ?? true,
-    pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+    pageId: platforms.facebook.accountId || null,
     pageName: platforms.facebook.accountHandle,
     title: context.title,
     caption: context.description,
@@ -102,7 +102,7 @@ export function LiveCompletedScreen({
     }));
     setFacebookContent((prev) => ({
       ...prev,
-      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || null,
       pageName: platforms.facebook.accountHandle,
     }));
     setInstagramContent((prev) => ({
@@ -169,6 +169,8 @@ export function LiveCompletedScreen({
     };
     const nextFacebook: FacebookContentPayload = {
       ...facebookContent,
+      pageId: platforms.facebook.accountId || facebookContent.pageId || null,
+      pageName: platforms.facebook.accountHandle || facebookContent.pageName,
       enabled: forceAllThree ? true : facebookContent.enabled,
       coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
     };

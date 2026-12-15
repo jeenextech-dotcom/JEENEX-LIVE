@@ -518,6 +518,17 @@ export async function transferFacebookVideoChunk(
       errorMessage: tokenRes.errorMessage,
     };
   }
+  if (!tokenRes.canPublishPosts) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      errorCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
+      errorMessage:
+        tokenRes.publishBlockReason ??
+        'Connected Facebook Page does not have pages_manage_posts publishing permission granted.',
+    };
+  }
 
   try {
     const form = new FormData();
@@ -632,7 +643,7 @@ export async function streamFacebookReelBinary(
 
   const nowMs = options.nowMs ?? Date.now();
   const fetchFn = options.fetchFn ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 120_000;
+  const timeoutMs = options.timeoutMs ?? 180_000;
 
   const tokenRes = await getValidFacebookPageToken(input.userId, {
     requestedPageId: input.pageId,
@@ -646,7 +657,19 @@ export async function streamFacebookReelBinary(
       errorMessage: tokenRes.errorMessage,
     };
   }
+  if (!tokenRes.canPublishPosts) {
+    return {
+      ok: false,
+      httpStatus: 403,
+      errorCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
+      errorMessage:
+        tokenRes.publishBlockReason ??
+        'Connected Facebook Page does not have pages_manage_posts publishing permission granted.',
+    };
+  }
 
+  const exactFileSize = String(Math.floor(input.fileSizeBytes));
   const ruploadUrl = `${META_RUPLOAD_BASE}/${encodeURIComponent(cleanVideoId)}`;
   try {
     const requestInit: RequestInit & {duplex?: 'half'} = {
@@ -654,7 +677,8 @@ export async function streamFacebookReelBinary(
       headers: {
         Authorization: `OAuth ${tokenRes.accessToken}`,
         offset: '0',
-        file_size: String(Math.floor(input.fileSizeBytes)),
+        file_size: exactFileSize,
+        'Content-Length': exactFileSize,
         'Content-Type': 'application/octet-stream',
       },
       body: input.bodyStream,
@@ -667,10 +691,10 @@ export async function streamFacebookReelBinary(
       | ({success?: boolean} & MetaGraphErrorPayload)
       | null;
 
-    if (!res.ok) {
+    if (!res.ok || json?.success === false) {
       return mapMetaPublishingError({
         userId: input.userId,
-        httpStatus: res.status,
+        httpStatus: res.ok ? 400 : res.status,
         payload: json,
         fallbackMessage: `Meta Reel binary upload failed (HTTP ${res.status}).`,
         defaultErrorCode: 'FACEBOOK_REEL_BINARY_UPLOAD_FAILED',
@@ -758,6 +782,16 @@ export async function uploadFacebookThumbnailToVideo(
       uploaded: false,
       warningCode: tokenRes.errorCode,
       warningMessage: tokenRes.errorMessage,
+    };
+  }
+  if (!tokenRes.canPublishPosts) {
+    return {
+      uploaded: false,
+      warningCode:
+        tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
+      warningMessage:
+        tokenRes.publishBlockReason ??
+        'Connected Facebook Page does not have pages_manage_posts publishing permission granted.',
     };
   }
 
@@ -884,7 +918,11 @@ export async function verifyAndCompleteFacebookUpload(
   if (!tokenRes.ok) {
     return {
       ok: false,
-      httpStatus: tokenRes.errorCode === 'FACEBOOK_OAUTH_TOKEN_EXPIRED' ? 401 : 401,
+      httpStatus:
+        tokenRes.errorCode === 'FACEBOOK_OAUTH_TOKEN_EXPIRED' ||
+        tokenRes.errorCode === 'FACEBOOK_TOKEN_DECRYPT_FAILED'
+          ? 401
+          : 400,
       errorCode: tokenRes.errorCode,
       errorMessage: tokenRes.errorMessage,
     };
@@ -944,10 +982,10 @@ export async function verifyAndCompleteFacebookUpload(
         | ({success?: boolean; post_id?: string} & MetaGraphErrorPayload)
         | null;
 
-      if (!finishRes.ok) {
+      if (!finishRes.ok || finishJson?.success === false) {
         return mapMetaPublishingError({
           userId: input.userId,
-          httpStatus: finishRes.status,
+          httpStatus: finishRes.ok ? 400 : finishRes.status,
           payload: finishJson,
           fallbackMessage: `Meta Reels finish call failed (HTTP ${finishRes.status}).`,
           defaultErrorCode: 'FACEBOOK_REEL_FINISH_FAILED',
@@ -1001,10 +1039,10 @@ export async function verifyAndCompleteFacebookUpload(
         | ({success?: boolean} & MetaGraphErrorPayload)
         | null;
 
-      if (!finishRes.ok) {
+      if (!finishRes.ok || finishJson?.success === false) {
         return mapMetaPublishingError({
           userId: input.userId,
-          httpStatus: finishRes.status,
+          httpStatus: finishRes.ok ? 400 : finishRes.status,
           payload: finishJson,
           fallbackMessage: `Meta Page video finish call failed (HTTP ${finishRes.status}).`,
           defaultErrorCode: 'FACEBOOK_VIDEO_FINISH_FAILED',

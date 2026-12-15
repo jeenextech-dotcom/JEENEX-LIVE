@@ -74,7 +74,7 @@ export function VideoUploadScreen({
   const [facebookContent, setFacebookContent] = useState<FacebookContentPayload>(
     initialDraft?.facebookContent ?? {
       enabled: true,
-      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || null,
       pageName: platforms.facebook.accountHandle,
       title: '',
       caption: '',
@@ -118,7 +118,7 @@ export function VideoUploadScreen({
     }));
     setFacebookContent((prev) => ({
       ...prev,
-      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || null,
       pageName: platforms.facebook.accountHandle,
     }));
     setInstagramContent((prev) => ({
@@ -226,6 +226,11 @@ export function VideoUploadScreen({
     const nextFacebook: FacebookContentPayload = {
       ...facebookContent,
       enabled: forceAllThree ? true : facebookContent.enabled,
+      pageId: platforms.facebook.accountId || facebookContent.pageId || null,
+      pageName:
+        platforms.facebook.accountId
+          ? platforms.facebook.accountHandle
+          : facebookContent.pageName,
       title: facebookContent.title?.trim() || videoTitle.trim(),
       coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
     };

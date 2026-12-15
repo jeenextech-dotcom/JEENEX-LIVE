@@ -843,6 +843,20 @@ async function runBrowserFacebookUploadSequence(params: {
       });
     }
 
+    params.onFacebookProgress?.({
+      phase: 'finalizing',
+      percent: 100,
+      bytesUploaded: params.videoFile.size,
+      totalBytes: params.videoFile.size,
+      message: 'Finalizing with Facebook Page & saving history...',
+    });
+
+    const completedJob = await completeFacebookUploadViaBackend({
+      jobId: params.job.jobId,
+      videoId: params.session.videoId,
+      uploadSessionId: params.session.uploadSessionId,
+    });
+
     if (params.thumbnailFile) {
       params.onFacebookProgress?.({
         phase: 'thumbnail',
@@ -869,20 +883,6 @@ async function runBrowserFacebookUploadSequence(params: {
         params.onFacebookThumbnailWarning?.(warnMsg);
       }
     }
-
-    params.onFacebookProgress?.({
-      phase: 'finalizing',
-      percent: 100,
-      bytesUploaded: params.videoFile.size,
-      totalBytes: params.videoFile.size,
-      message: 'Finalizing with Facebook Page & saving history...',
-    });
-
-    const completedJob = await completeFacebookUploadViaBackend({
-      jobId: params.job.jobId,
-      videoId: params.session.videoId,
-      uploadSessionId: params.session.uploadSessionId,
-    });
 
     params.onFacebookProgress?.({
       phase: 'completed',
@@ -1290,6 +1290,23 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           await linkDeviceMediaToJob(params.userId, deviceMediaIds, initialJob.jobId);
 
           if (
+            willUploadFacebookFromBrowser &&
+            !json.data.facebookUploadSession &&
+            initialJob.platformStatuses.facebook !== 'published' &&
+            initialJob.platformStatuses.facebook !== 'scheduled'
+          ) {
+            params.onFacebookProgress?.({
+              phase: 'failed',
+              percent: 0,
+              bytesUploaded: 0,
+              totalBytes: videoFile!.size,
+              message:
+                initialJob.retryInformation.facebook.lastError ??
+                'Facebook Page is not ready for Video & Reels publishing.',
+            });
+          }
+
+          if (
             willUploadInstagramFromBrowser &&
             !json.data.instagramUploadSession &&
             initialJob.platformStatuses.instagram !== 'published'
@@ -1582,6 +1599,23 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
         };
         if (json.success && json.data?.job) {
           const initialJob = json.data.job;
+          if (
+            deferFacebook &&
+            !json.data.facebookUploadSession &&
+            initialJob.platformStatuses.facebook !== 'published' &&
+            initialJob.platformStatuses.facebook !== 'scheduled'
+          ) {
+            options.onFacebookProgress?.({
+              phase: 'failed',
+              percent: 0,
+              bytesUploaded: 0,
+              totalBytes: videoFile!.size,
+              message:
+                initialJob.retryInformation.facebook.lastError ??
+                'Facebook Page is not ready for Video & Reels publishing.',
+            });
+          }
+
           if (
             deferInstagram &&
             !json.data.instagramUploadSession &&

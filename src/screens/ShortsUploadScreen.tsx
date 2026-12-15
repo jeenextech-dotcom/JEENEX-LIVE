@@ -77,7 +77,7 @@ export function ShortsUploadScreen({
   const [facebookContent, setFacebookContent] = useState<FacebookContentPayload>(
     initialDraft?.facebookContent ?? {
       enabled: true,
-      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || null,
       pageName: platforms.facebook.accountHandle,
       title: '',
       caption: '',
@@ -121,7 +121,7 @@ export function ShortsUploadScreen({
     }));
     setFacebookContent((prev) => ({
       ...prev,
-      pageId: platforms.facebook.accountId || platforms.facebook.accountHandle,
+      pageId: platforms.facebook.accountId || null,
       pageName: platforms.facebook.accountHandle,
     }));
     setInstagramContent((prev) => ({
@@ -242,6 +242,11 @@ export function ShortsUploadScreen({
     const nextFacebook: FacebookContentPayload = {
       ...facebookContent,
       enabled: forceAllThree ? true : facebookContent.enabled,
+      pageId: platforms.facebook.accountId || facebookContent.pageId || null,
+      pageName:
+        platforms.facebook.accountId
+          ? platforms.facebook.accountHandle
+          : facebookContent.pageName,
       publishingType: 'reel',
       coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
     };

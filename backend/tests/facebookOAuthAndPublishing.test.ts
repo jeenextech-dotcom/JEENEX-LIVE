@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import type {AddressInfo} from 'node:net';
+import {Readable} from 'node:stream';
 import {after, before, describe, it} from 'node:test';
 import {Router} from 'express';
 import {createApp} from '../src/app.js';
@@ -8,8 +9,9 @@ import {resetEnvCacheForTests} from '../src/config/env.js';
 import {closePool} from '../src/db/pool.js';
 import {createPlatformsRouter} from '../src/routes/v1/platforms.js';
 import {createPublishRouter} from '../src/routes/v1/publish.js';
-import {decryptToken} from '../src/security/tokenEncryption.js';
+import {decryptToken, encryptToken} from '../src/security/tokenEncryption.js';
 import {
+  evaluateFacebookPageCapabilities,
   FACEBOOK_DISCOVERY_SCOPES,
   FACEBOOK_OAUTH_CALLBACK_PATH,
   FACEBOOK_OAUTH_SCOPES,
@@ -23,6 +25,9 @@ import {
 import {
   initiateFacebookUploadSession,
   publishToFacebook,
+  streamFacebookReelBinary,
+  transferFacebookVideoChunk,
+  uploadFacebookThumbnailToVideo,
   verifyAndCompleteFacebookUpload,
 } from '../src/services/platforms/facebookPublishingService.js';
 import {checkFacebookLiveEligibility} from '../src/services/live/facebookLiveService.js';
@@ -2437,17 +2442,24 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         assert.deepEqual(cb.connection.grantedScopes, [
           'pages_show_list',
           'business_management',
+          'public_profile',
         ]);
-        assert.equal(cb.connection.facebookCapabilities?.businessConfigIdEnabled, true);
-        assert.equal(cb.connection.facebookCapabilities?.canPublishVideos, false);
-        assert.equal(cb.connection.facebookCapabilities?.hasPagesManagePosts, false);
-        assert.match(cb.connection.note, /existing FACEBOOK_LOGIN_CONFIG_ID/i);
-        assert.ok(
-          !/or FACEBOOK_LOGIN_CONFIG_ID|or a dedicated FACEBOOK_LOGIN_CONFIG_ID/i.test(
-            cb.connection.note
-          )
-        );
       }
+
+      const cbSummary =
+        await localConnStore.getFacebookConnectionSummary('fb-vajan-user');
+      assert.equal(cbSummary.facebookCapabilities?.businessConfigIdEnabled, true);
+      assert.equal(cbSummary.facebookCapabilities?.canPublishVideos, false);
+      assert.equal(cbSummary.facebookCapabilities?.hasPagesManagePosts, false);
+      assert.match(
+        cbSummary.note,
+        /existing Facebook Login for Business configuration \(FACEBOOK_LOGIN_CONFIG_ID\)/i
+      );
+      assert.ok(
+        !/or FACEBOOK_LOGIN_CONFIG_ID|or a dedicated FACEBOOK_LOGIN_CONFIG_ID/i.test(
+          cbSummary.note
+        )
+      );
 
       const baseVideoRef = {
         fileName: 'vajan_reel.mp4',
@@ -2548,27 +2560,38 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       const refreshJson = (await refreshHttp.json()) as {
         success: boolean;
         data: {
-          connectionStatus: string;
-          grantedScopes: string[];
-          facebookCapabilities?: {
-            canPublishVideos: boolean;
-            canStreamLive: boolean;
-            hasPagesManagePosts: boolean;
-            hasGranularPageAccess: boolean;
-            hasRequiredPageTask: boolean;
-            pageTokenValid: boolean | null;
+          connection: {
+            connectionStatus: string;
+            grantedScopes: string[];
+            facebookCapabilities?: {
+              canPublishVideos: boolean;
+              canStreamLive: boolean;
+              hasPagesManagePosts: boolean;
+              hasGranularPageAccess: boolean;
+              hasRequiredPageTask: boolean;
+              pageTokenValid: boolean | null;
+            };
           };
         };
       };
       assert.equal(refreshJson.success, true);
-      assert.equal(refreshJson.data.connectionStatus, 'connected');
-      assert.ok(refreshJson.data.grantedScopes.includes('pages_manage_posts'));
-      assert.ok(refreshJson.data.grantedScopes.includes('publish_video'));
-      assert.equal(refreshJson.data.facebookCapabilities?.canPublishVideos, true);
-      assert.equal(refreshJson.data.facebookCapabilities?.canStreamLive, true);
-      assert.equal(refreshJson.data.facebookCapabilities?.hasGranularPageAccess, true);
-      assert.equal(refreshJson.data.facebookCapabilities?.hasRequiredPageTask, true);
-      assert.equal(refreshJson.data.facebookCapabilities?.pageTokenValid, true);
+      assert.equal(refreshJson.data.connection.connectionStatus, 'connected');
+      assert.ok(refreshJson.data.connection.grantedScopes.includes('pages_manage_posts'));
+      assert.ok(refreshJson.data.connection.grantedScopes.includes('publish_video'));
+      assert.equal(
+        refreshJson.data.connection.facebookCapabilities?.canPublishVideos,
+        true
+      );
+      assert.equal(refreshJson.data.connection.facebookCapabilities?.canStreamLive, true);
+      assert.equal(
+        refreshJson.data.connection.facebookCapabilities?.hasGranularPageAccess,
+        true
+      );
+      assert.equal(
+        refreshJson.data.connection.facebookCapabilities?.hasRequiredPageTask,
+        true
+      );
+      assert.equal(refreshJson.data.connection.facebookCapabilities?.pageTokenValid, true);
 
       // Reels publish via temporaryMediaUrl now executes start -> rupload -> finish with Page token
       const okPublish = await publishToFacebook(
@@ -2593,9 +2616,9 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         connectionStore: localConnStore,
         fetchFn: vajanFetch,
       });
-      assert.equal(switchedOther.facebookCapabilities?.hasGranularPageAccess, false);
-      assert.equal(switchedOther.facebookCapabilities?.canPublishVideos, false);
-      assert.equal(switchedOther.facebookCapabilities?.canStreamLive, false);
+      assert.equal(switchedOther.connection.facebookCapabilities?.hasGranularPageAccess, false);
+      assert.equal(switchedOther.connection.facebookCapabilities?.canPublishVideos, false);
+      assert.equal(switchedOther.connection.facebookCapabilities?.canStreamLive, false);
 
       const granularBlocked = await publishToFacebook(
         {
@@ -2624,9 +2647,9 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
         connectionStore: localConnStore,
         fetchFn: vajanFetch,
       });
-      assert.equal(taskRefresh.facebookCapabilities?.hasRequiredPageTask, false);
-      assert.equal(taskRefresh.facebookCapabilities?.canPublishVideos, false);
-      assert.equal(taskRefresh.facebookCapabilities?.canStreamLive, false);
+      assert.equal(taskRefresh.connection.facebookCapabilities?.hasRequiredPageTask, false);
+      assert.equal(taskRefresh.connection.facebookCapabilities?.canPublishVideos, false);
+      assert.equal(taskRefresh.connection.facebookCapabilities?.canStreamLive, false);
 
       const taskBlocked = await publishToFacebook(
         {
@@ -2664,6 +2687,382 @@ describe('Facebook Complete OAuth, Multi-Page Selection, Page Video & Reels Uplo
       resetEnvCacheForTests();
     }
   });
+
+  it('11) enforces pages_manage_posts on chunk/stream/thumbnail endpoints, sets Content-Length for Readable streams, and rejects {success:false}', async () => {
+    const store = new InMemoryFacebookConnectionStore();
+    const userId = 'fb-stream-guard-user';
+    const pageId = '554433221100';
+    const pageToken = 'EAATEST_PAGE_STREAM_TOKEN_001';
+
+    await store.upsertFacebookConnection({
+      userId,
+      platform: 'facebook',
+      accountId: pageId,
+      accountName: 'Stream Guard Page',
+      accountDisplayName: 'Stream Guard Page',
+      pageUrl: `https://www.facebook.com/${pageId}`,
+      profilePictureUrl: null,
+      connectionStatus: 'connected',
+      encryptedAccessToken: encryptToken(pageToken, {aad: `${userId}:facebook`}),
+      encryptedUserAccessToken: encryptToken('EAAUSER_STREAM_TOKEN', {
+        aad: `${userId}:facebook:user`,
+      }),
+      tokenType: 'bearer',
+      tokenExpiry: null,
+      grantedScopes: ['pages_show_list', 'pages_read_engagement'],
+      declinedScopes: [],
+      debugTokenScopes: ['pages_show_list', 'pages_read_engagement'],
+      granularScopes: [{scope: 'pages_show_list', targetIds: [pageId]}],
+      activePageTasks: ['CREATE_CONTENT'],
+      pageTokenScopes: ['pages_show_list'],
+      pageTokenValid: true,
+      permissionsCheckedAt: '2026-12-01T00:00:00.000Z',
+      oauthAuthMode: 'oauth_scopes',
+      oauthProvider: 'facebook_page_oauth',
+      pages: [
+        {
+          pageId,
+          pageName: 'Stream Guard Page',
+          pictureUrl: null,
+          link: `https://www.facebook.com/${pageId}`,
+          tasks: ['CREATE_CONTENT'],
+          encryptedAccessToken: encryptToken(pageToken, {
+            aad: `${userId}:facebook:page:${pageId}`,
+          }),
+        },
+      ],
+      connectedAt: '2026-12-01T00:00:00.000Z',
+      disconnectedAt: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    // Discovery-only connection must block chunk transfer, Reel streaming, and thumbnail upload
+    const blockedChunk = await transferFacebookVideoChunk(
+      {
+        userId,
+        pageId,
+        uploadSessionId: 'fb_sess_blocked',
+        startOffset: 0,
+        chunkBuffer: Buffer.from('chunk-data'),
+      },
+      {connectionStore: store}
+    );
+    assert.equal(blockedChunk.ok, false);
+    if (!blockedChunk.ok) {
+      assert.equal(blockedChunk.httpStatus, 403);
+      assert.equal(blockedChunk.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+    }
+
+    const blockedStream = await streamFacebookReelBinary(
+      {
+        userId,
+        pageId,
+        videoId: '998811223344',
+        fileSizeBytes: 10,
+        bodyStream: Buffer.from('0123456789'),
+      },
+      {connectionStore: store}
+    );
+    assert.equal(blockedStream.ok, false);
+    if (!blockedStream.ok) {
+      assert.equal(blockedStream.httpStatus, 403);
+      assert.equal(blockedStream.errorCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+    }
+
+    const blockedThumb = await uploadFacebookThumbnailToVideo(
+      {
+        userId,
+        pageId,
+        videoId: '998811223344',
+        imageBuffer: Buffer.from('fake-jpg'),
+        mimeType: 'image/jpeg',
+      },
+      {connectionStore: store}
+    );
+    assert.equal(blockedThumb.uploaded, false);
+    assert.equal(blockedThumb.warningCode, 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED');
+
+    // Grant pages_manage_posts + publish_video and test Readable stream Content-Length + {success:false} handling
+    await store.updateFacebookPermissionMetadata(userId, {
+      grantedScopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'publish_video'],
+      declinedScopes: [],
+      debugTokenScopes: ['pages_manage_posts', 'publish_video'],
+      granularScopes: [{scope: 'pages_manage_posts', targetIds: [pageId]}],
+      activePageTasks: ['CREATE_CONTENT'],
+      pageTokenScopes: ['pages_manage_posts', 'publish_video'],
+      pageTokenValid: true,
+      permissionsCheckedAt: '2026-12-01T00:01:00.000Z',
+      updatedAt: '2026-12-01T00:01:00.000Z',
+    });
+
+    let capturedHeaders: Record<string, string> = {};
+    let capturedDuplex: unknown;
+    const payload = Buffer.from('reel-bytes-123');
+    const webStream = Readable.toWeb(Readable.from([payload])) as unknown as BodyInit;
+
+    const streamOk = await streamFacebookReelBinary(
+      {
+        userId,
+        pageId,
+        videoId: '998811223344',
+        fileSizeBytes: payload.length,
+        bodyStream: webStream,
+        isReadableStream: true,
+      },
+      {
+        connectionStore: store,
+        fetchFn: (async (_url, init) => {
+          const headersObj = new Headers(init?.headers);
+          headersObj.forEach((v, k) => {
+            capturedHeaders[k.toLowerCase()] = v;
+          });
+          capturedDuplex = (init as {duplex?: string} | undefined)?.duplex;
+          return new Response(JSON.stringify({success: true}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }) as typeof fetch,
+      }
+    );
+    assert.equal(streamOk.ok, true);
+    assert.equal(capturedHeaders['content-length'], String(payload.length));
+    assert.equal(capturedHeaders['offset'], '0');
+    assert.equal(capturedHeaders['file_size'], String(payload.length));
+    assert.equal(capturedHeaders['authorization'], `OAuth ${pageToken}`);
+    assert.equal(capturedDuplex, 'half');
+
+    // HTTP 200 with {success: false} on rupload must fail cleanly
+    const streamFalse = await streamFacebookReelBinary(
+      {
+        userId,
+        pageId,
+        videoId: '998811223344',
+        fileSizeBytes: 5,
+        bodyStream: Buffer.from('12345'),
+      },
+      {
+        connectionStore: store,
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({success: false, error: {message: 'Incomplete video binary'}}),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(streamFalse.ok, false);
+
+    // HTTP 200 with {success: false} on upload_phase=finish must fail cleanly
+    const finishFalse = await verifyAndCompleteFacebookUpload(
+      {
+        userId,
+        videoId: '998811223344',
+        sourceType: 'short',
+        content: {
+          enabled: true,
+          pageId,
+          pageName: 'Stream Guard Page',
+          caption: 'Reel caption',
+          hashtags: ['#Reels'],
+          publishingType: 'reel',
+        },
+      },
+      {
+        connectionStore: store,
+        fetchFn: (async () =>
+          new Response(
+            JSON.stringify({success: false, error: {message: 'Finish phase rejected'}}),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          )) as typeof fetch,
+      }
+    );
+    assert.equal(finishFalse.ok, false);
+  });
+
+  it('12) verifyAndRefreshFacebookPermissions refreshes active Page token, unions multi-entry granular_scopes, normalizes lowercase tasks, and preserves data on transient /me/accounts failure', async () => {
+    const store = new InMemoryFacebookConnectionStore();
+    const userId = 'fb-refresh-token-user';
+    const pageId = '667788990011';
+    const stalePageToken = 'EAAPAGE_STALE_TOKEN_V1';
+    const freshPageToken = 'EAAPAGE_FRESH_TOKEN_V2';
+    const userToken = 'EAAUSER_REFRESH_TOKEN';
+
+    await store.upsertFacebookConnection({
+      userId,
+      platform: 'facebook',
+      accountId: pageId,
+      accountName: 'Refresh Target Page',
+      accountDisplayName: 'Refresh Target Page',
+      pageUrl: `https://www.facebook.com/${pageId}`,
+      profilePictureUrl: null,
+      connectionStatus: 'connected',
+      encryptedAccessToken: encryptToken(stalePageToken, {aad: `${userId}:facebook`}),
+      encryptedUserAccessToken: encryptToken(userToken, {aad: `${userId}:facebook:user`}),
+      tokenType: 'bearer',
+      tokenExpiry: null,
+      grantedScopes: ['pages_show_list'],
+      declinedScopes: [],
+      debugTokenScopes: ['pages_show_list'],
+      granularScopes: [{scope: 'pages_show_list', targetIds: [pageId]}],
+      activePageTasks: ['ANALYZE'],
+      pageTokenScopes: ['pages_show_list'],
+      pageTokenValid: true,
+      permissionsCheckedAt: '2026-12-01T00:00:00.000Z',
+      oauthAuthMode: 'oauth_scopes',
+      oauthProvider: 'facebook_page_oauth',
+      pages: [
+        {
+          pageId,
+          pageName: 'Refresh Target Page',
+          pictureUrl: null,
+          link: `https://www.facebook.com/${pageId}`,
+          tasks: ['ANALYZE'],
+          encryptedAccessToken: encryptToken(stalePageToken, {
+            aad: `${userId}:facebook:page:${pageId}`,
+          }),
+        },
+      ],
+      connectedAt: '2026-12-01T00:00:00.000Z',
+      disconnectedAt: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    });
+
+    // Multi-entry granular_scopes + lowercase tasks capability check
+    const directCaps = evaluateFacebookPageCapabilities(
+      {
+        accountId: pageId,
+        grantedScopes: ['pages_show_list', 'pages_manage_posts'],
+        granularScopes: [
+          {scope: 'pages_manage_posts', targetIds: ['999999999999']},
+          {scope: 'pages_manage_posts', targetIds: [pageId]},
+        ],
+        activePageTasks: ['create_content', 'moderate'],
+        pageTokenValid: true,
+      },
+      {isConnected: true}
+    );
+    assert.equal(directCaps.hasGranularPageAccess, true);
+    assert.equal(directCaps.hasRequiredPageTask, true);
+    assert.equal(directCaps.canPublishVideos, true);
+
+    let accountsShouldFail = false;
+    const mockRefreshFetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/me/permissions')) {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {permission: 'pages_show_list', status: 'granted'},
+              {permission: 'pages_read_engagement', status: 'granted'},
+              {permission: 'pages_manage_posts', status: 'granted'},
+              {permission: 'publish_video', status: 'granted'},
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.includes('/debug_token')) {
+        const parsed = new URL(url);
+        const inspected = parsed.searchParams.get('input_token') ?? '';
+        if (inspected === userToken) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                is_valid: true,
+                type: 'USER',
+                scopes: ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'publish_video'],
+                granular_scopes: [
+                  {scope: 'pages_manage_posts', target_ids: ['111111111111']},
+                  {scope: 'pages_manage_posts', target_ids: [pageId]},
+                ],
+              },
+            }),
+            {status: 200, headers: {'Content-Type': 'application/json'}}
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              is_valid: true,
+              type: 'PAGE',
+              scopes:
+                inspected === freshPageToken
+                  ? ['pages_show_list', 'pages_read_engagement', 'pages_manage_posts', 'publish_video']
+                  : ['pages_show_list'],
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.includes('/me/accounts')) {
+        if (accountsShouldFail) {
+          return new Response(JSON.stringify({error: {message: 'Transient Graph failure'}}), {
+            status: 500,
+            headers: {'Content-Type': 'application/json'},
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                id: pageId,
+                name: 'Refresh Target Page',
+                access_token: freshPageToken,
+                link: `https://www.facebook.com/${pageId}`,
+                tasks: ['create_content', 'advertise'],
+              },
+            ],
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.includes(`/${pageId}?`)) {
+        return new Response(
+          JSON.stringify({id: pageId, tasks: ['create_content', 'advertise']}),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      return new Response(JSON.stringify({data: []}), {
+        status: 200,
+        headers: {'Content-Type': 'application/json'},
+      });
+    }) as typeof fetch;
+
+    const refreshed = await verifyAndRefreshFacebookPermissions(userId, {
+      connectionStore: store,
+      fetchFn: mockRefreshFetch,
+    });
+    assert.equal(refreshed.refreshed, true);
+    assert.equal(refreshed.tokenExpired, false);
+    assert.equal(refreshed.diagnostics.pageDebugChecked, true);
+    assert.equal(refreshed.connection.facebookCapabilities?.hasGranularPageAccess, true);
+    assert.equal(refreshed.connection.facebookCapabilities?.hasRequiredPageTask, true);
+    assert.equal(refreshed.connection.facebookCapabilities?.canPublishVideos, true);
+    assert.ok(refreshed.diagnostics.pageTokenScopes.includes('pages_manage_posts'));
+
+    const storedAfter = await store.getFacebookConnectionRecord(userId);
+    assert.ok(storedAfter?.encryptedAccessToken);
+    assert.equal(
+      decryptToken(storedAfter.encryptedAccessToken, {aad: `${userId}:facebook`}),
+      freshPageToken
+    );
+
+    // Transient /me/accounts 500 during refresh must non-destructively preserve freshPageToken
+    accountsShouldFail = true;
+    const secondRefresh = await verifyAndRefreshFacebookPermissions(userId, {
+      connectionStore: store,
+      fetchFn: mockRefreshFetch,
+    });
+    assert.equal(secondRefresh.connection.facebookCapabilities?.canPublishVideos, true);
+    const storedAfterError = await store.getFacebookConnectionRecord(userId);
+    assert.ok(storedAfterError?.encryptedAccessToken);
+    assert.equal(
+      decryptToken(storedAfterError.encryptedAccessToken, {aad: `${userId}:facebook`}),
+      freshPageToken
+    );
+  });
 });
+
 
 
