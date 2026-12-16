@@ -14,6 +14,7 @@ import {
 import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
 import {computeOverallJobStatus} from '../src/services/publishing/publishingStatusService.js';
+import {startInstagramBackgroundScheduler} from '../src/services/publishing/backgroundScheduler.js';
 import {
   cancelScheduledPublishingJob,
   createInstagramScheduledJob,
@@ -967,5 +968,62 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
       });
     }
   });
+
+  it('prevents overlapping background scheduler runs, isolates errors, and stops cleanly', async () => {
+    let activeCalls = 0;
+    let totalCalls = 0;
+    let capturedErrors = 0;
+
+    const handle = startInstagramBackgroundScheduler({
+      intervalMs: 60,
+      runOnStart: false,
+      onError: () => {
+        capturedErrors += 1;
+      },
+      runTick: async () => {
+        totalCalls += 1;
+        activeCalls += 1;
+        assert.equal(activeCalls, 1, 'Background ticks must never overlap');
+        try {
+          if (totalCalls === 1) {
+            await new Promise((r) => setTimeout(r, 90));
+            throw new Error('Transient tick failure');
+          }
+          return {
+            executedAt: new Date().toISOString(),
+            scanned: 0,
+            processed: 0,
+            published: 0,
+            integrationPending: 0,
+            retried: 0,
+            failed: 0,
+            skippedLocked: 0,
+            outcomes: [],
+          };
+        } finally {
+          activeCalls -= 1;
+        }
+      },
+    });
+
+    try {
+      // Concurrently trigger twice while first tick is sleeping -> only 1 runs
+      await Promise.all([handle.triggerNow(), handle.triggerNow()]);
+      assert.equal(totalCalls, 1);
+      assert.equal(capturedErrors, 1);
+
+      // Next trigger runs cleanly after error recovery
+      await handle.triggerNow();
+      assert.equal(totalCalls, 2);
+      assert.equal(handle.isRunning(), false);
+    } finally {
+      handle.stop();
+    }
+
+    const countAtStop = totalCalls;
+    await handle.triggerNow();
+    assert.equal(totalCalls, countAtStop);
+  });
 });
+
 

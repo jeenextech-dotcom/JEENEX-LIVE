@@ -98,6 +98,7 @@ export function VideoUploadScreen({
 
   const [validationError, setValidationError] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
+  const [secondaryJob, setSecondaryJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
@@ -278,17 +279,28 @@ export function VideoUploadScreen({
         return;
       }
 
-      if (!check.checks.youtube.valid && !check.checks.facebook.valid && !check.checks.instagram.valid) {
+      if (
+        check.enabledPlatforms.every((p) => !check.checks[p].valid) ||
+        (nextInstagram.enabled && nextInstagram.publishAt && !check.checks.instagram.valid)
+      ) {
         const firstErr =
-          check.checks.youtube.errors[0] ||
-          check.checks.facebook.errors[0] ||
-          check.checks.instagram.errors[0];
+          (nextInstagram.enabled && nextInstagram.publishAt
+            ? check.checks.instagram.errors[0]
+            : undefined) ||
+          check.enabledPlatforms.flatMap((p) => check.checks[p].errors)[0];
         setValidationError(firstErr ?? 'Please fix validation errors before publishing.');
         return;
       }
     }
 
+    const hasScheduledTarget = Boolean(
+      (nextYoutube.enabled && nextYoutube.publishAt) ||
+        (nextFacebook.enabled && nextFacebook.publishAt) ||
+        (nextInstagram.enabled && nextInstagram.publishAt)
+    );
+
     setIsSubmitting(true);
+    setSecondaryJob(null);
     setYoutubeProgress(null);
     setFacebookProgress(null);
     setInstagramProgress(null);
@@ -318,13 +330,23 @@ export function VideoUploadScreen({
           onNotify(warn);
         },
         onInstagramProgress: setInstagramProgress,
+        onAdditionalJobCreated: (extraJob) => {
+          setSecondaryJob(extraJob);
+          onJobSaved(extraJob);
+        },
       });
       setActiveJob(result);
       onJobSaved(result);
       onNotify(
         mode === 'draft'
           ? 'Video draft saved to My Content'
-          : 'Multi-platform video publish job submitted'
+          : hasScheduledTarget
+            ? 'Publishing & schedule job submitted'
+            : 'Multi-platform video publish job submitted'
+      );
+    } catch (error) {
+      setValidationError(
+        error instanceof Error ? error.message : 'Unable to submit video publish job.'
       );
     } finally {
       setIsSubmitting(false);
@@ -369,14 +391,14 @@ export function VideoUploadScreen({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Format Switcher */}
-      <div className="studio-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-2.5 sm:p-3">
-        <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl bg-[#040B1D]/80 p-1 sm:w-auto sm:min-w-[300px]">
+    <div className="space-y-3.5 sm:space-y-4">
+      {/* Compact Format Switcher */}
+      <div className="studio-glass flex items-center justify-between gap-3 rounded-2xl p-1.5 sm:px-3 sm:py-2">
+        <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#040B1D]/85 p-1 sm:w-auto sm:min-w-[280px]">
           <button
             type="button"
             onClick={() => onNavigate('upload_video')}
-            className="btn-studio-orange inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
+            className="btn-studio-orange inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold whitespace-nowrap cursor-pointer"
           >
             <UploadCloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Video</span>
@@ -384,19 +406,19 @@ export function VideoUploadScreen({
           <button
             type="button"
             onClick={() => onNavigate('upload_shorts')}
-            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
           >
             <Clapperboard className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
             <span>Shorts / Reels</span>
           </button>
         </div>
-        <p className="hidden px-2 text-xs text-slate-400 sm:block">
+        <p className="hidden text-xs text-slate-400 sm:block">
           Direct multi-platform upload from your device
         </p>
       </div>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-7">
+      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-12 lg:gap-5">
+        <div className="space-y-3 sm:space-y-3.5 lg:col-span-7">
           <VideoThumbnailPicker
             userId={userId}
             sourceType="video"
@@ -407,7 +429,7 @@ export function VideoUploadScreen({
             onThumbnailSelected={setThumbnail}
           />
 
-          <div className="studio-glass rounded-2xl p-5 space-y-3">
+          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-1.5">
             <label
               htmlFor="video-upload-title"
               className="block text-xs font-bold text-white"
@@ -420,8 +442,8 @@ export function VideoUploadScreen({
               maxLength={100}
               value={videoTitle}
               onChange={(e) => syncTitle(e.target.value)}
-              placeholder="Enter main video title (auto-syncs to YouTube & Facebook)"
-              className="studio-input h-11 w-full rounded-xl px-3.5 text-sm"
+              placeholder="Enter main video title (syncs to YouTube & Facebook)"
+              className="studio-input h-10 w-full rounded-xl px-3 text-sm"
             />
           </div>
 
@@ -439,7 +461,7 @@ export function VideoUploadScreen({
           />
         </div>
 
-        <div className="space-y-5 lg:col-span-5">
+        <div className="space-y-3 sm:space-y-3.5 lg:col-span-5">
           <PlatformSelector
             platforms={platforms}
             selected={{
@@ -454,54 +476,64 @@ export function VideoUploadScreen({
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-4 text-xs font-medium text-rose-200"
+              className="flex items-start gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs font-medium text-rose-200"
             >
               <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
               <span>{validationError}</span>
             </div>
           )}
 
-          <div className="studio-glass rounded-2xl p-5 space-y-3">
+          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-2.5">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSubmit('publish', true)}
-              className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+              className="btn-studio-orange flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold disabled:opacity-60 cursor-pointer"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              {isSubmitting ? 'Publishing...' : 'Publish to All Connected Platforms'}
+              {isSubmitting
+                ? 'Submitting...'
+                : youtubeContent.publishAt ||
+                    facebookContent.publishAt ||
+                    instagramContent.publishAt
+                  ? 'Publish / Schedule All'
+                  : 'Publish to All Connected'}
             </button>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('publish', false)}
-                className="btn-studio-blue h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
+                className="btn-studio-blue h-10 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
               >
-                Publish Selected
+                {youtubeContent.publishAt ||
+                facebookContent.publishAt ||
+                instagramContent.publishAt
+                  ? 'Submit Selected'
+                  : 'Publish Selected'}
               </button>
 
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 Save Draft
               </button>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Selected videos stay in your device browser storage and upload directly to your authorized platforms.
+            <p className="text-[11px] text-slate-400">
+              Uploads stream directly from your device to connected platforms.
             </p>
           </div>
 
           {youtubeProgress &&
             youtubeProgress.phase !== 'completed' &&
             youtubeProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{youtubeProgress.message}</span>
                   <span className="text-cyan-300">
@@ -513,7 +545,7 @@ export function VideoUploadScreen({
                   value={youtubeProgress.percent}
                   max={100}
                   aria-label="YouTube video upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -521,7 +553,7 @@ export function VideoUploadScreen({
           {facebookProgress &&
             facebookProgress.phase !== 'completed' &&
             facebookProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-cyan-400/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-cyan-400/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{facebookProgress.message}</span>
                   <span className="text-cyan-300">
@@ -533,7 +565,7 @@ export function VideoUploadScreen({
                   value={facebookProgress.percent}
                   max={100}
                   aria-label="Facebook Page video upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -541,7 +573,7 @@ export function VideoUploadScreen({
           {instagramProgress &&
             instagramProgress.phase !== 'completed' &&
             instagramProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-pink-400/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-pink-400/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
                   <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
                   <span className="text-cyan-300">
@@ -553,7 +585,7 @@ export function VideoUploadScreen({
                   value={instagramProgress.percent}
                   max={100}
                   aria-label="Instagram Reels automatic upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -561,14 +593,14 @@ export function VideoUploadScreen({
           {thumbnailWarning && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs font-medium text-amber-200"
+              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200"
             >
               {thumbnailWarning}
             </div>
           )}
 
           {activeJob && (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <PublishStatusCard
                 job={activeJob}
                 retryingPlatform={retryingPlatform}
@@ -577,6 +609,13 @@ export function VideoUploadScreen({
                 instagramUploadProgress={instagramProgress}
                 onRetryPlatform={handleRetry}
               />
+              {secondaryJob && (
+                <PublishStatusCard
+                  job={secondaryJob}
+                  retryingPlatform={retryingPlatform}
+                  onRetryPlatform={handleRetry}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('content')}

@@ -521,4 +521,28 @@ test('getFacebookPermissionSummary uses existing business_config messaging and e
   assert.equal(analyzeOnlySummary.capabilityLabel, 'Insufficient Page Role Tasks');
 });
 
+test('parseOAuthReturnSearch falls back to URL fragment hashes when query params are empty', () => {
+  assert.deepEqual(
+    parseOAuthReturnSearch('', '#instagram_oauth=connected&ig_handle=%40creator'),
+    {
+      platform: 'instagram',
+      status: 'connected',
+      handle: '@creator',
+      message: undefined,
+    }
+  );
 
+  assert.deepEqual(
+    parseOAuthReturnSearch(
+      '',
+      '#/?instagram_oauth=error&oauth_error_code=OAUTH_STATE_MISSING&oauth_error=Missing+OAuth+state+parameter'
+    ),
+    {
+      platform: 'instagram',
+      status: 'error',
+      handle: undefined,
+      message: 'Missing OAuth state parameter',
+      errorCode: 'OAUTH_STATE_MISSING',
+    }
+  );
+});

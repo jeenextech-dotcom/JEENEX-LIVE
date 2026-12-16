@@ -19,16 +19,16 @@ export function PlatformSelector({
   onToggle,
   onOpenConnectFlow,
   title = 'Target Platforms',
-  subtitle = 'Choose YouTube, Facebook Page, and Instagram Professional destinations',
+  subtitle = 'Select destinations for this upload',
 }: PlatformSelectorProps) {
   return (
-    <div className="studio-glass rounded-2xl p-5">
-      <div className="mb-3">
-        <h3 className="font-display text-base font-bold text-white">{title}</h3>
-        <p className="text-xs text-slate-400">{subtitle}</p>
+    <div className="studio-glass rounded-2xl p-3.5 sm:p-4">
+      <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-1">
+        <h3 className="font-display text-sm font-bold text-white sm:text-base">{title}</h3>
+        <p className="text-[11px] text-slate-400">{subtitle}</p>
       </div>
 
-      <div className="divide-y divide-white/10">
+      <div className="space-y-2">
         {PLATFORM_ORDER.map((id) => {
           const account = platforms[id];
           const isConnected = account.status === 'connected';
@@ -38,36 +38,36 @@ export function PlatformSelector({
           return (
             <div
               key={id}
-              className="flex min-h-[60px] flex-wrap items-center justify-between gap-3 py-3"
+              className="flex items-center justify-between gap-2.5 rounded-xl bg-[#040B1D]/60 px-3 py-2"
             >
-              <div className="flex items-center gap-3 min-w-0">
-                <PlatformIcon platform={id} size="md" />
+              <div className="flex items-center gap-2.5 min-w-0">
+                <PlatformIcon platform={id} size="sm" />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <p className="font-display text-sm font-bold text-white">
+                  <div className="flex items-center gap-1.5">
+                    <p className="font-display text-xs font-bold text-white sm:text-sm">
                       {account.name}
                     </p>
                     {isConnected ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-300">
+                        <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
                         Connected
                       </span>
                     ) : isExpired ? (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
-                        Session Expired
+                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/20 text-amber-200">
+                        Expired
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
+                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-white/10 text-slate-300">
                         Not Connected
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-xs text-slate-400">
+                  <p className="truncate text-[11px] text-slate-400">
                     {isConnected
                       ? account.accountHandle
                       : isExpired
                         ? 'Reconnect to publish'
-                        : 'Connect account to publish'}
+                        : 'Connect account'}
                   </p>
                 </div>
               </div>
@@ -77,9 +77,9 @@ export function PlatformSelector({
                   <button
                     type="button"
                     onClick={() => onOpenConnectFlow(account)}
-                    className="btn-studio-blue inline-flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold cursor-pointer"
+                    className="btn-studio-blue inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer"
                   >
-                    <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Link2 className="h-3 w-3" aria-hidden="true" />
                     {isExpired ? 'Reconnect' : 'Connect'}
                   </button>
                 )}
@@ -90,12 +90,12 @@ export function PlatformSelector({
                   aria-checked={isEnabled}
                   aria-label={`Toggle publishing to ${account.name}`}
                   onClick={() => onToggle(id)}
-                  className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors cursor-pointer ${
+                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
                     isEnabled ? 'bg-[#FF6A00]' : 'bg-slate-700'
                   }`}
                 >
                   <span
-                    className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
                       isEnabled ? 'translate-x-6' : 'translate-x-1'
                     }`}
                   />

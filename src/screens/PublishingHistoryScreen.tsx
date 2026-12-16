@@ -1,9 +1,11 @@
 import {useEffect, useMemo, useState} from 'react';
 import {
+  CalendarClock,
   Clapperboard,
   ExternalLink,
   Film,
   HardDrive,
+  Loader2,
   Radio,
   RefreshCw,
   UploadCloud,
@@ -12,11 +14,17 @@ import {
 import {PlatformIcon} from '../components/BrandLogo';
 import {PublishStatusCard} from '../components/PublishStatusCard';
 import {getDeviceMediaRecord} from '../services/deviceMediaStorage';
-import {formatDurationLabel} from '../services/mediaValidationService';
+import {
+  formatDurationLabel,
+  validateTemporaryMediaUrlClient,
+} from '../services/mediaValidationService';
 import type {FacebookUploadProgress} from '../services/facebookService';
 import type {InstagramUploadProgress} from '../services/instagramService';
 import {retryFailedPlatformsOnJob} from '../services/multiPlatformPublishService';
-import {cancelPublishingJobViaBackend} from '../services/publishingApiService';
+import {
+  cancelPublishingJobViaBackend,
+  reschedulePublishingJobViaBackend,
+} from '../services/publishingApiService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {
   AppScreen,
@@ -25,12 +33,22 @@ import type {
   PlatformId,
 } from '../types/app';
 import type {PublishingJobRecord} from '../types/publishing';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  formatScheduledDateTime,
+  getDefaultScheduleInputs,
+  localDateTimeToUtcIso,
+  SUPPORTED_TIMEZONES,
+  utcIsoToLocalInputs,
+  validateScheduledPublishTime,
+} from '../utils/scheduleTimezone';
 
 type ContentFilter =
   | 'all'
   | 'live_recording'
   | 'video'
   | 'short'
+  | 'scheduled'
   | 'draft'
   | 'published'
   | 'failed';
@@ -49,6 +67,7 @@ const FILTER_TABS: Array<{id: ContentFilter; label: string}> = [
   {id: 'all', label: 'All'},
   {id: 'video', label: 'Videos'},
   {id: 'short', label: 'Shorts / Reels'},
+  {id: 'scheduled', label: 'Scheduled'},
   {id: 'published', label: 'Published'},
   {id: 'live_recording', label: 'Live Replays'},
   {id: 'draft', label: 'Drafts'},
@@ -120,6 +139,15 @@ export function PublishingHistoryScreen({
         return job.sourceType === filter;
       }
       if (filter === 'draft') return job.overallStatus === 'draft';
+      if (filter === 'scheduled') {
+        return (
+          job.overallStatus === 'scheduled' ||
+          job.overallStatus === 'reminder_pending' ||
+          Object.values(job.platformStatuses).some(
+            (st) => st === 'scheduled' || st === 'reminder_pending'
+          )
+        );
+      }
       if (filter === 'published') return job.overallStatus === 'published';
       if (filter === 'failed') {
         return (
@@ -133,6 +161,113 @@ export function PublishingHistoryScreen({
   }, [filter, jobs]);
 
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [rescheduleTarget, setRescheduleTarget] = useState<PublishingJobRecord | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState('');
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleTimezone, setRescheduleTimezone] = useState(DEFAULT_SCHEDULE_TIMEZONE);
+  const [rescheduleMode, setRescheduleMode] = useState<'auto' | 'reminder'>('auto');
+  const [rescheduleMediaUrl, setRescheduleMediaUrl] = useState('');
+  const [rescheduleError, setRescheduleError] = useState<string | null>(null);
+  const [isRescheduling, setIsRescheduling] = useState(false);
+
+  const openRescheduleModal = (job: PublishingJobRecord) => {
+    const tz = job.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
+    let date = '';
+    let time = '';
+    if (job.scheduledAt) {
+      try {
+        const parsed = utcIsoToLocalInputs(job.scheduledAt, tz);
+        date = parsed.date;
+        time = parsed.time;
+      } catch {
+        // fallback below
+      }
+    }
+    if (!date || !time) {
+      const def = getDefaultScheduleInputs(tz, 60);
+      date = def.date;
+      time = def.time;
+    }
+    const existingUrl = job.videoFileReference.temporaryMediaUrl ?? '';
+    const mode: 'auto' | 'reminder' =
+      job.instagramScheduleFallback ?? (existingUrl ? 'auto' : 'reminder');
+
+    setRescheduleTarget(job);
+    setRescheduleDate(date);
+    setRescheduleTime(time);
+    setRescheduleTimezone(tz);
+    setRescheduleMode(mode);
+    setRescheduleMediaUrl(existingUrl);
+    setRescheduleError(null);
+  };
+
+  const handleConfirmReschedule = async () => {
+    if (!rescheduleTarget || isRescheduling) return;
+    setRescheduleError(null);
+
+    let scheduledAtIso: string;
+    try {
+      scheduledAtIso = localDateTimeToUtcIso(
+        rescheduleDate,
+        rescheduleTime,
+        rescheduleTimezone
+      );
+    } catch (err) {
+      setRescheduleError(
+        err instanceof Error ? err.message : 'Enter a valid date and time.'
+      );
+      return;
+    }
+
+    const timeCheck = validateScheduledPublishTime(scheduledAtIso, {
+      hasInstagram: true,
+    });
+    if (!timeCheck.valid) {
+      setRescheduleError(timeCheck.errors[0] ?? 'Select a future scheduled time.');
+      return;
+    }
+
+    if (rescheduleMode === 'auto') {
+      const urlCheck = validateTemporaryMediaUrlClient(rescheduleMediaUrl);
+      if (!urlCheck.valid) {
+        setRescheduleError(
+          urlCheck.reason ??
+            'Public HTTPS video URL is required for Auto Publish, or switch to Scheduled Reminder.'
+        );
+        return;
+      }
+    }
+
+    setIsRescheduling(true);
+    try {
+      const updated = await reschedulePublishingJobViaBackend(rescheduleTarget.jobId, {
+        scheduledAt: scheduledAtIso,
+        scheduleTimezone: rescheduleTimezone,
+        instagramScheduleFallback: rescheduleMode,
+        temporaryMediaUrl:
+          rescheduleMode === 'auto' ? rescheduleMediaUrl.trim() : null,
+      });
+      onJobUpdated(updated);
+      if (selectedJob?.jobId === updated.jobId) {
+        setSelectedJob(updated);
+      }
+      setRescheduleTarget(null);
+      onNotify(
+        `Instagram Reel rescheduled for ${formatScheduledDateTime(
+          scheduledAtIso,
+          rescheduleTimezone
+        )}`
+      );
+    } catch (error) {
+      setRescheduleError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to reschedule Instagram Reel.'
+      );
+    } finally {
+      setIsRescheduling(false);
+    }
+  };
 
   const handleRetryPlatform = async (
     job: PublishingJobRecord,
@@ -299,18 +434,36 @@ export function PublishingHistoryScreen({
                         Device browser storage reference
                       </p>
                     )}
+                    {job.scheduledAt &&
+                      (job.overallStatus === 'scheduled' ||
+                        job.overallStatus === 'reminder_pending' ||
+                        job.platformStatuses.instagram === 'scheduled' ||
+                        job.platformStatuses.instagram === 'reminder_pending') && (
+                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-orange-200">
+                          <CalendarClock className="h-3 w-3 text-[#FF6A00]" aria-hidden="true" />
+                          {job.overallStatus === 'reminder_pending' ? 'Reminder: ' : 'Scheduled: '}
+                          {formatScheduledDateTime(
+                            job.scheduledAt,
+                            job.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE
+                          )}
+                        </p>
+                      )}
                   </div>
 
                   <span
                     className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold capitalize ${
                       job.overallStatus === 'published'
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                        : job.overallStatus === 'failed' ||
-                            job.overallStatus === 'partial_failed'
-                          ? 'bg-[#E53935] text-white'
-                          : job.overallStatus === 'integration_pending'
-                            ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
-                            : 'bg-white/10 text-slate-200'
+                        : job.overallStatus === 'scheduled'
+                          ? 'bg-[#FF6A00]/20 text-orange-200 border border-[#FF6A00]/35'
+                          : job.overallStatus === 'reminder_pending'
+                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35'
+                            : job.overallStatus === 'failed' ||
+                                job.overallStatus === 'partial_failed'
+                              ? 'bg-[#E53935] text-white'
+                              : job.overallStatus === 'integration_pending'
+                                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
+                                : 'bg-white/10 text-slate-200'
                     }`}
                   >
                     {job.overallStatus.replace('_', ' ')}
@@ -360,6 +513,21 @@ export function PublishingHistoryScreen({
                   >
                     Inspect Status
                   </button>
+
+                  {job.instagramContent.enabled &&
+                    (job.platformStatuses.instagram === 'scheduled' ||
+                      job.platformStatuses.instagram === 'reminder_pending' ||
+                      (job.platformStatuses.instagram === 'failed' &&
+                        Boolean(job.scheduledAt))) && (
+                      <button
+                        type="button"
+                        onClick={() => openRescheduleModal(job)}
+                        className="btn-studio-blue inline-flex h-9 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold cursor-pointer"
+                      >
+                        <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                        Reschedule
+                      </button>
+                    )}
 
                   {job.overallStatus === 'draft' && (
                     <button
@@ -510,6 +678,170 @@ export function PublishingHistoryScreen({
               instagramUploadProgress={instagramProgress}
               onRetryPlatform={handleRetryPlatform}
             />
+
+            {selectedJob.instagramContent.enabled &&
+              (selectedJob.platformStatuses.instagram === 'scheduled' ||
+                selectedJob.platformStatuses.instagram === 'reminder_pending' ||
+                (selectedJob.platformStatuses.instagram === 'failed' &&
+                  Boolean(selectedJob.scheduledAt))) && (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => openRescheduleModal(selectedJob)}
+                    className="btn-studio-blue inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                  >
+                    <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                    Reschedule Instagram Reel
+                  </button>
+                </div>
+              )}
+          </div>
+        </div>
+      )}
+
+      {/* Reschedule Instagram Reel Modal */}
+      {rescheduleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reschedule-ig-modal-title"
+        >
+          <div className="studio-glass max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 text-slate-100 shadow-2xl sm:rounded-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="reschedule-ig-modal-title"
+                  className="font-display text-base font-bold text-white"
+                >
+                  Reschedule Instagram Reel
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Update Date, Time (IST default), or HTTPS video URL
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRescheduleTarget(null)}
+                aria-label="Close reschedule modal"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={rescheduleDate}
+                  onChange={(e) => setRescheduleDate(e.target.value)}
+                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Time
+                </label>
+                <input
+                  type="time"
+                  value={rescheduleTime}
+                  onChange={(e) => setRescheduleTime(e.target.value)}
+                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Time Zone
+                </label>
+                <select
+                  value={rescheduleTimezone}
+                  onChange={(e) => setRescheduleTimezone(e.target.value)}
+                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs cursor-pointer"
+                >
+                  {SUPPORTED_TIMEZONES.map((tz) => (
+                    <option key={tz.value} value={tz.value}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#030714] p-1">
+              <button
+                type="button"
+                onClick={() => setRescheduleMode('auto')}
+                className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
+                  rescheduleMode === 'auto'
+                    ? 'bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                Auto Publish (HTTPS URL)
+              </button>
+              <button
+                type="button"
+                onClick={() => setRescheduleMode('reminder')}
+                className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
+                  rescheduleMode === 'reminder'
+                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                }`}
+              >
+                Scheduled Reminder
+              </button>
+            </div>
+
+            {rescheduleMode === 'auto' && (
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-300">
+                  Public HTTPS MP4/MOV Video URL
+                </label>
+                <input
+                  type="url"
+                  value={rescheduleMediaUrl}
+                  onChange={(e) => setRescheduleMediaUrl(e.target.value)}
+                  placeholder="https://cdn.example.com/reels/my_reel.mp4"
+                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                />
+              </div>
+            )}
+
+            {rescheduleError && (
+              <p role="alert" className="text-xs font-semibold text-rose-300">
+                {rescheduleError}
+              </p>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={isRescheduling}
+                onClick={() => setRescheduleTarget(null)}
+                className="h-10 flex-1 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isRescheduling}
+                onClick={() => void handleConfirmReschedule()}
+                className="btn-studio-orange inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
+              >
+                {isRescheduling ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    Saving...
+                  </>
+                ) : (
+                  'Save Schedule'
+                )}
+              </button>
+            </div>
           </div>
         </div>
       )}

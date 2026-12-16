@@ -320,6 +320,8 @@ describe('Instagram API with Unified Login OAuth Flow (Facebook Login for Busine
     assert.equal(authUrl.searchParams.get('config_id'), TEST_CONFIG_ID);
     assert.equal(authUrl.searchParams.get('redirect_uri'), EXPECTED_REDIRECT_URI);
     assert.equal(authUrl.searchParams.get('response_type'), 'code');
+    assert.equal(authUrl.searchParams.get('response_mode'), 'query');
+    assert.equal(authUrl.searchParams.get('auth_type'), 'rerequest');
     // Permissions must come from saved Meta configuration, not standalone IG scope query param
     assert.equal(authUrl.searchParams.get('scope'), null);
     assert.ok((authUrl.searchParams.get('state') ?? '').split('.').length === 3);
@@ -723,4 +725,122 @@ describe('Instagram API with Unified Login OAuth Flow (Facebook Login for Busine
     assert.equal(stored1AfterDel.connectionStatus, 'disconnected');
     assert.equal(stored1AfterDel.encryptedAccessToken, null);
   });
+
+  it('9. Reports Meta OAuth status diagnostics and classifies Meta App Not Active errors clearly', async () => {
+    const statusRes = await fetch(`${baseUrl}/api/v1/status`);
+    assert.equal(statusRes.status, 200);
+    const statusBody = (await statusRes.json()) as {
+      data: {
+        capabilities: {
+          metaAppConfigured: boolean;
+          metaGraphVersion: string;
+          metaLoginConfigIdEnabled: boolean;
+          instagramOAuthEnabled: boolean;
+          instagramRedirectUri: string | null;
+        };
+      };
+    };
+    assert.equal(statusBody.data.capabilities.metaAppConfigured, true);
+    assert.equal(statusBody.data.capabilities.metaGraphVersion, 'v25.0');
+    assert.equal(statusBody.data.capabilities.metaLoginConfigIdEnabled, true);
+    assert.equal(statusBody.data.capabilities.instagramOAuthEnabled, true);
+    assert.equal(
+      statusBody.data.capabilities.instagramRedirectUri,
+      EXPECTED_REDIRECT_URI
+    );
+
+    const startRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
+      {
+        method: 'POST',
+        headers: {Authorization: 'Bearer valid-user-1'},
+      }
+    );
+    const startJson = (await startRes.json()) as {data: {authorizeUrl: string}};
+    const authUrl = new URL(startJson.data.authorizeUrl);
+    assert.equal(
+      authUrl.searchParams.get('override_default_response_type'),
+      'true'
+    );
+    const state = authUrl.searchParams.get('state')!;
+
+    const appNotActiveRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?error_code=1349048&error_message=${encodeURIComponent(
+        'App Not Active: This app is not accessible right now'
+      )}&state=${encodeURIComponent(state)}`,
+      {headers: {Accept: 'text/html'}, redirect: 'manual'}
+    );
+    assert.equal(appNotActiveRes.status, 302);
+    const redirectLocation = new URL(
+      appNotActiveRes.headers.get('location') ?? ''
+    );
+    assert.equal(redirectLocation.searchParams.get('instagram_oauth'), 'error');
+    assert.equal(
+      redirectLocation.searchParams.get('oauth_error_code'),
+      'META_APP_NOT_ACTIVE'
+    );
+    assert.match(
+      redirectLocation.searchParams.get('oauth_error') ?? '',
+      /Live Mode|App Not Active/i
+    );
+  });
+
+  it('10. Serves fragment-recovery bridge on empty browser callback and supports POST form_post callbacks', async () => {
+    const emptyBrowserRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback`,
+      {headers: {Accept: 'text/html'}, redirect: 'manual'}
+    );
+    assert.equal(emptyBrowserRes.status, 200);
+    const cspHeader = emptyBrowserRes.headers.get('content-security-policy') ?? '';
+    assert.match(cspHeader, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
+    const html = await emptyBrowserRes.text();
+    assert.match(html, /window\.location\.hash/);
+    assert.match(html, /_ig_hash_checked/);
+
+    const afterHashCheckEmptyRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?_ig_hash_checked=1`,
+      {headers: {Accept: 'text/html'}, redirect: 'manual'}
+    );
+    assert.equal(afterHashCheckEmptyRes.status, 302);
+    const missingRedirect = new URL(afterHashCheckEmptyRes.headers.get('location') ?? '');
+    assert.equal(missingRedirect.searchParams.get('instagram_oauth'), 'error');
+    assert.equal(missingRedirect.searchParams.get('oauth_error_code'), 'OAUTH_STATE_MISSING');
+
+    nextFetchScenario = 'success_assigned';
+    const startRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
+      {
+        method: 'POST',
+        headers: {Authorization: 'Bearer valid-user-2'},
+      }
+    );
+    const startJson = (await startRes.json()) as {data: {authorizeUrl: string}};
+    const state = new URL(startJson.data.authorizeUrl).searchParams.get('state')!;
+
+    const formBody = new URLSearchParams({
+      code: 'FORM_POST_CODE_456',
+      state,
+    });
+    const postCbRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+        },
+        body: formBody.toString(),
+      }
+    );
+    assert.equal(postCbRes.status, 200);
+    const postCbJson = (await postCbRes.json()) as {
+      success: boolean;
+      data: {connected: boolean; connection: {accountName: string}};
+    };
+    assert.equal(postCbJson.success, true);
+    assert.equal(postCbJson.data.connected, true);
+    assert.equal(postCbJson.data.connection.accountName, '@jeenex_business');
+  });
 });
+
+

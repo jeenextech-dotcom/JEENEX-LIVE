@@ -1,4 +1,10 @@
-import {Router, type NextFunction, type Request, type Response} from 'express';
+import crypto from 'node:crypto';
+import express, {
+  Router,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import {z} from 'zod';
 import {getPlanCapabilities, PLAN_CATALOG} from '../../config/plans.js';
 import {
@@ -71,6 +77,68 @@ function getQueryStringParam(value: unknown): string | undefined {
     return value[0];
   }
   return undefined;
+}
+
+function getCallbackParam(req: Request, key: string): string | undefined {
+  const fromQuery = getQueryStringParam(req.query[key]);
+  if (fromQuery !== undefined) {
+    return fromQuery;
+  }
+  if (req.body && typeof req.body === 'object') {
+    return getQueryStringParam((req.body as Record<string, unknown>)[key]);
+  }
+  return undefined;
+}
+
+function sendInstagramFragmentRecoveryHtml(res: Response): void {
+  const nonce = crypto.randomBytes(16).toString('base64');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader(
+    'Content-Security-Policy',
+    `default-src 'self'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'`
+  );
+  res.status(200).type('html').send(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="refresh" content="2;url=?_ig_hash_checked=1" />
+  <title>Completing Instagram Connection...</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #040B1D; color: #E2E8F0; display: flex; min-height: 100vh; align-items: center; justify-content: center; text-align: center; padding: 24px; }
+    .box { max-width: 360px; background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 16px; padding: 24px; }
+    h1 { font-size: 16px; margin: 0 0 8px; color: #fff; }
+    p { font-size: 13px; margin: 0; color: #94A3B8; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Completing Instagram Connection</h1>
+    <p>Verifying authorization response with JEENEX LIVE...</p>
+  </div>
+  <script nonce="${nonce}">
+    (function () {
+      try {
+        var rawHash = window.location.hash ? window.location.hash.slice(1) : '';
+        var hashParams = new URLSearchParams(rawHash);
+        var searchParams = new URLSearchParams(window.location.search);
+        var keys = ['code', 'state', 'error', 'error_reason', 'error_description', 'error_code', 'error_message'];
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          var val = hashParams.get(key);
+          if (val && !searchParams.has(key)) {
+            searchParams.set(key, val);
+          }
+        }
+        searchParams.set('_ig_hash_checked', '1');
+        window.location.replace(window.location.pathname + '?' + searchParams.toString());
+      } catch (_err) {
+        window.location.replace(window.location.pathname + '?_ig_hash_checked=1');
+      }
+    })();
+  </script>
+</body>
+</html>`);
 }
 
 export function createPlatformsRouter(
@@ -161,13 +229,53 @@ export function createPlatformsRouter(
     next: NextFunction
   ) => {
     try {
+      const acceptHeader = (req.header('accept') ?? '').toLowerCase();
+      const wantsJson =
+        acceptHeader.includes('application/json') &&
+        !acceptHeader.includes('text/html');
+
+      const code = getCallbackParam(req, 'code');
+      const state = getCallbackParam(req, 'state');
+      const error = getCallbackParam(req, 'error');
+      const errorReason = getCallbackParam(req, 'error_reason');
+      const errorDescription = getCallbackParam(req, 'error_description');
+      const errorCode = getCallbackParam(req, 'error_code');
+      const errorMessage = getCallbackParam(req, 'error_message');
+      const hashChecked = getQueryStringParam(req.query._ig_hash_checked);
+
+      const hasAnyOAuthParam = Boolean(
+        code !== undefined ||
+          state !== undefined ||
+          error !== undefined ||
+          errorReason !== undefined ||
+          errorDescription !== undefined ||
+          errorCode !== undefined ||
+          errorMessage !== undefined ||
+          hashChecked !== undefined
+      );
+
+      // Mobile / WebView / Meta edge redirects can sometimes deliver #code=...&state=... in URL fragment,
+      // which never hits the server unless a lightweight HTML bridge lifts it into query parameters.
+      if (req.method === 'GET' && !wantsJson && !hasAnyOAuthParam) {
+        sendInstagramFragmentRecoveryHtml(res);
+        return;
+      }
+
       const result = await handleInstagramOAuthCallback(
         {
-          code: getQueryStringParam(req.query.code),
-          state: getQueryStringParam(req.query.state),
-          error: getQueryStringParam(req.query.error),
-          errorReason: getQueryStringParam(req.query.error_reason),
-          errorDescription: getQueryStringParam(req.query.error_description),
+          code,
+          state,
+          error,
+          errorReason,
+          errorDescription,
+          errorCode,
+          errorMessage,
+          deliveryMethod:
+            req.method === 'POST'
+              ? 'post'
+              : hashChecked === '1'
+                ? 'fragment'
+                : 'query',
         },
         {
           stateStore: deps.stateStore,
@@ -175,11 +283,6 @@ export function createPlatformsRouter(
           fetchFn: deps.fetchFn,
         }
       );
-
-      const acceptHeader = (req.header('accept') ?? '').toLowerCase();
-      const wantsJson =
-        acceptHeader.includes('application/json') &&
-        !acceptHeader.includes('text/html');
 
       if (wantsJson) {
         if (result.ok) {
@@ -215,8 +318,11 @@ export function createPlatformsRouter(
     }
   };
 
+  const urlencodedForm = express.urlencoded({extended: false});
   router.get('/instagram/oauth/callback', callbackHandler);
   router.get('/instagram/oauth/callback/', callbackHandler);
+  router.post('/instagram/oauth/callback', urlencodedForm, callbackHandler);
+  router.post('/instagram/oauth/callback/', urlencodedForm, callbackHandler);
 
   const disconnectHandler = async (
     req: Request,
@@ -402,6 +508,8 @@ export function createPlatformsRouter(
           error: getQueryStringParam(req.query.error),
           errorReason: getQueryStringParam(req.query.error_reason),
           errorDescription: getQueryStringParam(req.query.error_description),
+          errorCode: getQueryStringParam(req.query.error_code),
+          errorMessage: getQueryStringParam(req.query.error_message),
         },
         {
           stateStore: deps.stateStore,

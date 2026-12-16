@@ -1220,6 +1220,8 @@ export interface HandleFacebookCallbackInput {
   error?: string;
   errorReason?: string;
   errorDescription?: string;
+  errorCode?: string;
+  errorMessage?: string;
 }
 
 export interface HandleFacebookCallbackOptions {
@@ -1734,7 +1736,7 @@ export async function handleFacebookOAuthCallback(
 
   const rawState = input.state?.trim() ?? '';
 
-  if (input.error?.trim()) {
+  if (input.error?.trim() || input.errorCode?.trim() || input.errorMessage?.trim()) {
     let returnOrigin = defaultFrontendOrigin;
     if (rawState && verifySignedFacebookStateFormat(rawState).valid) {
       try {
@@ -1746,8 +1748,16 @@ export async function handleFacebookOAuthCallback(
         // Keep default return origin
       }
     }
-    const rawErrCode = input.error.trim().toLowerCase();
-    const combinedDesc = `${input.errorDescription ?? ''} ${input.errorReason ?? ''} ${input.error}`.toLowerCase();
+    const rawErrCode = (input.error ?? input.errorCode ?? '').trim().toLowerCase();
+    const combinedDesc =
+      `${input.errorDescription ?? ''} ${input.errorMessage ?? ''} ${input.errorReason ?? ''} ${input.error ?? ''} ${input.errorCode ?? ''}`.toLowerCase();
+    const isAppNotActive =
+      combinedDesc.includes('app not active') ||
+      combinedDesc.includes('app_not_active') ||
+      combinedDesc.includes('app is not active') ||
+      combinedDesc.includes('not accessible right now') ||
+      combinedDesc.includes('not currently accessible') ||
+      rawErrCode === '1349048';
     const isInvalidScope =
       combinedDesc.includes('invalid scope') || combinedDesc.includes('invalid_scope');
     const isDomainBlocked =
@@ -1755,26 +1765,31 @@ export async function handleFacebookOAuthCallback(
       combinedDesc.includes("can't load url") ||
       combinedDesc.includes('app domains') ||
       combinedDesc.includes('redirect_uri');
-    const errorCode = isInvalidScope
-      ? 'FACEBOOK_INVALID_SCOPES'
-      : isDomainBlocked
-        ? 'FACEBOOK_APP_DOMAIN_OR_REDIRECT_ERROR'
-        : rawErrCode === 'access_denied'
-          ? 'OAUTH_ACCESS_DENIED'
-          : 'OAUTH_AUTHORIZATION_ERROR';
-    const userMessage = isInvalidScope
-      ? `Meta rejected requested Facebook scopes (${sanitizeMetaErrorReason(
-          input.errorDescription ?? input.errorReason ?? input.error
-        )}). Try Page Discovery Only (pages_show_list) to verify Page access, or configure a dedicated Facebook Login for Business Configuration ID (FACEBOOK_LOGIN_CONFIG_ID) after enabling Manage everything on your Page in Meta App Dashboard.`
-      : isDomainBlocked
-        ? `Meta rejected the OAuth domain or redirect URL (${sanitizeMetaErrorReason(
-            input.errorDescription ?? input.errorReason ?? input.error
-          )}). Add jeenex-live-docker.onrender.com and jeenex-live.onrender.com to Meta App Settings -> Basic -> App Domains.`
-        : sanitizeMetaErrorReason(
-            input.errorDescription ?? input.errorReason ?? input.error
-          );
+    const errorCode = isAppNotActive
+      ? 'META_APP_NOT_ACTIVE'
+      : isInvalidScope
+        ? 'FACEBOOK_INVALID_SCOPES'
+        : isDomainBlocked
+          ? 'FACEBOOK_APP_DOMAIN_OR_REDIRECT_ERROR'
+          : rawErrCode === 'access_denied'
+            ? 'OAUTH_ACCESS_DENIED'
+            : 'OAUTH_AUTHORIZATION_ERROR';
+    const userMessage = isAppNotActive
+      ? 'Meta returned "App Not Active" for this Meta App. Switch the Meta App to Live Mode (or add this account under App Roles -> Testers/Developers) and check Pending Actions / Data Use Checkup in Meta App Dashboard.'
+      : isInvalidScope
+        ? `Meta rejected requested Facebook scopes (${sanitizeMetaErrorReason(
+            input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
+          )}). Try Page Discovery Only (pages_show_list) to verify Page access, or configure a dedicated Facebook Login for Business Configuration ID (FACEBOOK_LOGIN_CONFIG_ID) after enabling Manage everything on your Page in Meta App Dashboard.`
+        : isDomainBlocked
+          ? `Meta rejected the OAuth domain or redirect URL (${sanitizeMetaErrorReason(
+              input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
+            )}). Add jeenex-live-docker.onrender.com and jeenex-live.onrender.com to Meta App Settings -> Basic -> App Domains.`
+          : sanitizeMetaErrorReason(
+              input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
+            );
     logger.warn('Facebook OAuth callback returned provider error', {
       errorCode,
+      metaErrorCode: input.errorCode?.trim() || null,
       reason: input.errorReason?.trim() || rawErrCode,
     });
     return {

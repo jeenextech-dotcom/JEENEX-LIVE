@@ -9,7 +9,10 @@ import {
   resolveFacebookRedirectUri,
   resolveRequestedFacebookScopes,
 } from '../../services/platforms/facebookOAuthService.js';
-import {isInstagramOAuthConfigured} from '../../services/platforms/instagramOAuthService.js';
+import {
+  isInstagramOAuthConfigured,
+  resolveInstagramRedirectUri,
+} from '../../services/platforms/instagramOAuthService.js';
 import {
   isYouTubeOAuthConfigured,
   resolveYouTubeRedirectUri,
@@ -56,7 +59,12 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
       firestoreConfigured: firebase.firestoreReady,
       persistenceMode,
       tokenEncryptionConfigured: isTokenEncryptionConfigured(env.TOKEN_ENCRYPTION_KEY),
+      metaAppConfigured: Boolean(env.META_APP_ID && env.META_APP_SECRET),
+      metaGraphVersion: 'v25.0',
+      metaLoginConfigIdEnabled: Boolean(env.META_LOGIN_CONFIG_ID),
       oauthEnabled: isInstagramOAuthConfigured(),
+      instagramOAuthEnabled: isInstagramOAuthConfigured(),
+      instagramRedirectUri: resolveSafeRedirectPreview(() => resolveInstagramRedirectUri()),
       youtubeOAuthEnabled: isYouTubeOAuthConfigured(),
       youtubeRedirectUri: resolveSafeRedirectPreview(() => resolveYouTubeRedirectUri()),
       facebookOAuthEnabled: isFacebookOAuthConfigured(),

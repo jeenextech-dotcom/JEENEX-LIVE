@@ -246,7 +246,7 @@ export default function App() {
 
   const initialOAuthReturn =
     typeof window !== 'undefined'
-      ? parseOAuthReturnSearch(window.location.search)
+      ? parseOAuthReturnSearch(window.location.search, window.location.hash)
       : null;
   const recentOAuthReturnRef = useRef<OAuthReturnHint | null>(initialOAuthReturn);
   const lastOAuthErrorByPlatformRef = useRef<Partial<Record<PlatformId, string>>>({});
@@ -267,7 +267,10 @@ export default function App() {
   useEffect(() => {
     if (!pendingOAuthReturn) return;
     recentOAuthReturnRef.current = pendingOAuthReturn;
-    if (typeof window !== 'undefined' && window.location.search) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.search || window.location.hash)
+    ) {
       window.history.replaceState({}, '', window.location.pathname);
     }
     const formatOAuthReturnError = (fallback: string): string => {

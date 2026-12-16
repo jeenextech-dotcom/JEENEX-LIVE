@@ -321,6 +321,28 @@ export function validatePublishingClient(params: {
     if (fullCaption.length > 2200) {
       errs.push('Instagram caption + hashtags cannot exceed 2,200 characters.');
     }
+    if (instagramContent.publishAt) {
+      const schedCheck = validateScheduledPublishTime(instagramContent.publishAt, {
+        hasInstagram: true,
+      });
+      if (!schedCheck.valid) {
+        errs.push(...schedCheck.errors);
+      }
+      const mode =
+        instagramContent.scheduleFallback ??
+        (instagramContent.temporaryMediaUrl?.trim() ? 'auto' : 'reminder');
+      if (mode === 'auto') {
+        const urlCheck = validateTemporaryMediaUrlClient(
+          instagramContent.temporaryMediaUrl
+        );
+        if (!urlCheck.valid) {
+          errs.push(
+            urlCheck.reason ??
+              'Public HTTPS video URL is required for automatic Instagram scheduling, or switch to Scheduled Reminder.'
+          );
+        }
+      }
+    }
     if (platforms.instagram.status !== 'connected') {
       warns.push('Instagram Professional account not yet authorized; publish will mark Integration Pending.');
     }

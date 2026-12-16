@@ -12,6 +12,10 @@ import {formatFileSize} from '../services/mediaValidationService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {PlatformId} from '../types/app';
 import type {PlatformPublishStatus, PublishingJobRecord} from '../types/publishing';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  formatScheduledDateTime,
+} from '../utils/scheduleTimezone';
 import {PlatformIcon} from './BrandLogo';
 
 interface PublishStatusCardProps {
@@ -212,6 +216,36 @@ export function PublishStatusCard({
                       <p className="text-xs text-rose-200">
                         {retryInfo.lastError}
                       </p>
+                    ) : (status === 'scheduled' || status === 'reminder_pending') &&
+                      (platform === 'instagram'
+                        ? job.scheduledAt
+                        : platform === 'youtube'
+                          ? job.youtubeContent.publishAt || job.scheduledAt
+                          : job.facebookContent.publishAt || job.scheduledAt) ? (
+                      <div className="space-y-0.5 text-xs">
+                        <p className="font-semibold text-cyan-200">
+                          {status === 'reminder_pending' ? 'Reminder: ' : 'Scheduled: '}
+                          {formatScheduledDateTime(
+                            (platform === 'youtube'
+                              ? job.youtubeContent.publishAt
+                              : platform === 'facebook'
+                                ? job.facebookContent.publishAt
+                                : job.scheduledAt) || job.scheduledAt!,
+                            (platform === 'youtube'
+                              ? job.youtubeContent.scheduleTimezone
+                              : platform === 'facebook'
+                                ? job.facebookContent.scheduleTimezone
+                                : job.scheduleTimezone) || DEFAULT_SCHEDULE_TIMEZONE
+                          )}
+                        </p>
+                        {platform === 'instagram' &&
+                          status === 'reminder_pending' &&
+                          job.instagramReminderNote && (
+                            <p className="text-[11px] text-slate-300">
+                              {job.instagramReminderNote}
+                            </p>
+                          )}
+                      </div>
                     ) : (
                       <p className="text-xs text-slate-400">
                         {status === 'not_selected'
@@ -231,7 +265,9 @@ export function PublishStatusCard({
                     {status === 'published' && <CheckCircle2 className="h-3.5 w-3.5" />}
                     {status === 'failed' && <AlertTriangle className="h-3.5 w-3.5" />}
                     {status === 'integration_pending' && <ShieldAlert className="h-3.5 w-3.5" />}
-                    {status === 'waiting' && <Clock className="h-3.5 w-3.5" />}
+                    {(status === 'waiting' ||
+                      status === 'scheduled' ||
+                      status === 'reminder_pending') && <Clock className="h-3.5 w-3.5" />}
                     {badge.label}
                   </span>
 

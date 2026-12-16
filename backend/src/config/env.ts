@@ -145,6 +145,18 @@ function parseServiceAccountJsonEnv(
   return {projectId, clientEmail, privateKey};
 }
 
+function stripOuterQuotes(rawValue: string | undefined): string | undefined {
+  let cleaned = rawValue?.trim();
+  if (!cleaned) return undefined;
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned || undefined;
+}
+
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -217,15 +229,15 @@ const rawEnvSchema = z.object({
   YOUTUBE_CLIENT_ID: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   YOUTUBE_CLIENT_SECRET: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   YOUTUBE_OAUTH_REDIRECT_URI: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined)
+    .transform((val) => stripOuterQuotes(val))
     .refine(
       (val) => {
         if (!val) return true;
@@ -241,27 +253,27 @@ const rawEnvSchema = z.object({
   META_APP_ID: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   META_APP_SECRET: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   META_LOGIN_CONFIG_ID: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   INSTAGRAM_APP_ID: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   INSTAGRAM_APP_SECRET: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   BACKEND_URL: z
     .string()
     .optional()
-    .transform((val) => val?.trim().replace(/\/+$/, '') || undefined)
+    .transform((val) => stripOuterQuotes(val)?.replace(/\/+$/, '') || undefined)
     .refine(
       (val) => {
         if (!val) return true;
@@ -277,7 +289,7 @@ const rawEnvSchema = z.object({
   RENDER_EXTERNAL_URL: z
     .string()
     .optional()
-    .transform((val) => val?.trim().replace(/\/+$/, '') || undefined)
+    .transform((val) => stripOuterQuotes(val)?.replace(/\/+$/, '') || undefined)
     .refine(
       (val) => {
         if (!val) return true;
@@ -293,7 +305,7 @@ const rawEnvSchema = z.object({
   INSTAGRAM_OAUTH_REDIRECT_URI: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined)
+    .transform((val) => stripOuterQuotes(val))
     .refine(
       (val) => {
         if (!val) return true;
@@ -309,7 +321,7 @@ const rawEnvSchema = z.object({
   FACEBOOK_OAUTH_REDIRECT_URI: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined)
+    .transform((val) => stripOuterQuotes(val))
     .refine(
       (val) => {
         if (!val) return true;
@@ -325,7 +337,7 @@ const rawEnvSchema = z.object({
   FACEBOOK_LOGIN_CONFIG_ID: z
     .string()
     .optional()
-    .transform((val) => val?.trim() || undefined),
+    .transform((val) => stripOuterQuotes(val)),
   FACEBOOK_OAUTH_SCOPES: z
     .string()
     .optional()

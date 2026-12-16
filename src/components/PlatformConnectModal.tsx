@@ -1,4 +1,4 @@
-import {FormEvent, useState} from 'react';
+import {FormEvent, useEffect, useState} from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -77,6 +77,13 @@ export function PlatformConnectModal({
   const [selectingPageId, setSelectingPageId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
 
+  useEffect(() => {
+    setOauthError(null);
+    setIsStartingOAuth(false);
+    setSelectingPageId(null);
+    setHandleInput('');
+  }, [platform?.id, platform === null]);
+
   if (!platform) return null;
 
   const isInstagramOAuth = platform.id === 'instagram';
@@ -89,9 +96,19 @@ export function PlatformConnectModal({
     !isConnected &&
     platform.note &&
     !platform.note.startsWith('Connect ') &&
-    !platform.note.startsWith('Subject to ')
+    !platform.note.startsWith('Subject to ') &&
+    !platform.note.startsWith('Instagram API with Unified Login is configured')
       ? platform.note
       : null;
+
+  const activeInstagramError = oauthError ?? customerErrorNote;
+  const isInstagramStateError = Boolean(
+    activeInstagramError &&
+      (activeInstagramError.includes('OAUTH_STATE_MISSING') ||
+        activeInstagramError.includes('OAUTH_STATE_EXPIRED') ||
+        activeInstagramError.includes('INVALID_OAUTH_STATE') ||
+        activeInstagramError.includes('OAUTH_CSRF_MISMATCH'))
+  );
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -447,10 +464,17 @@ export function PlatformConnectModal({
             {customerErrorNote && !oauthError && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-200"
+                className="space-y-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-200"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-                <span>{customerErrorNote}</span>
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>{customerErrorNote}</span>
+                </div>
+                {isInstagramStateError && (
+                  <p className="pl-6 text-[11px] text-amber-100/90">
+                    Tip: Tap Retry Instagram Connection below to generate a fresh OAuth session and complete login in the same browser window.
+                  </p>
+                )}
               </div>
             )}
 
@@ -483,6 +507,11 @@ export function PlatformConnectModal({
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" />
                     Redirecting...
+                  </>
+                ) : isInstagramStateError || Boolean(customerErrorNote) ? (
+                  <>
+                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
+                    Retry Instagram Connection
                   </>
                 ) : (
                   <>

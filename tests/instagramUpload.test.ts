@@ -8,8 +8,13 @@ import {
   type InstagramUploadProgress,
   type InstagramUploadTransport,
 } from '../src/services/instagramService.ts';
+import {validatePublishingClient} from '../src/services/mediaValidationService.ts';
 import type {PlatformAccount} from '../src/types/app.ts';
 import type {VideoFileReference} from '../src/types/publishing.ts';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  localDateTimeToUtcIso,
+} from '../src/utils/scheduleTimezone.ts';
 
 const CONNECTED_IG_ACCOUNT: PlatformAccount = {
   id: 'instagram',
@@ -146,3 +151,158 @@ test('preflight validates vertical MP4 stored locally in IndexedDB without requi
   assert.equal(check.valid, true);
   assert.deepEqual(check.errors, []);
 });
+
+test('validatePublishingClient validates scheduled Instagram publishAt (IST), auto HTTPS URL vs reminder fallback', () => {
+  const localVideo: VideoFileReference = {
+    fileName: 'scheduled_reel.mp4',
+    mimeType: 'video/mp4',
+    fileSizeBytes: 4_200_000,
+    durationSeconds: 25,
+    width: 1080,
+    height: 1920,
+    aspectRatio: '9:16',
+    storageProvider: 'local_device_reference',
+    deviceMediaId: 'dev_vid_ig_sched_1',
+    temporaryMediaUrl: null,
+  };
+
+  const futureDate = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+  const yyyy = futureDate.getUTCFullYear();
+  const mm = String(futureDate.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(futureDate.getUTCDate()).padStart(2, '0');
+  const futureIstIso = localDateTimeToUtcIso(
+    `${yyyy}-${mm}-${dd}`,
+    '19:30',
+    DEFAULT_SCHEDULE_TIMEZONE
+  );
+
+  const platforms = {
+    youtube: {
+      id: 'youtube' as const,
+      name: 'YouTube',
+      status: 'disconnected' as const,
+      accountHandle: 'Not Connected',
+      accountId: null,
+    },
+    facebook: {
+      id: 'facebook' as const,
+      name: 'Facebook',
+      status: 'disconnected' as const,
+      accountHandle: 'Not Connected',
+      accountId: null,
+    },
+    instagram: CONNECTED_IG_ACCOUNT,
+  };
+
+  const baseYt = {
+    enabled: false,
+    title: '',
+    description: '',
+    tags: [],
+    categoryId: '22',
+    privacy: 'public' as const,
+    madeForKids: false,
+    isShort: true,
+    thumbnailMode: 'auto' as const,
+    thumbnailFileName: null,
+  };
+
+  const baseFb = {
+    enabled: false,
+    title: '',
+    description: '',
+    hashtags: [],
+    publishingType: 'reel' as const,
+    thumbnailMode: 'auto' as const,
+    thumbnailFileName: null,
+  };
+
+  // 1. Auto mode rejects missing HTTPS URL
+  const autoMissingUrl = validatePublishingClient({
+    sourceType: 'short',
+    video: localVideo,
+    platforms,
+    youtubeContent: baseYt,
+    facebookContent: baseFb,
+    instagramContent: {
+      enabled: true,
+      caption: 'Scheduled IG Reel',
+      hashtags: ['#JeenexLive'],
+      shareToFeed: true,
+      publishAt: futureIstIso,
+      scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+      scheduleFallback: 'auto',
+      temporaryMediaUrl: '',
+    },
+  });
+  assert.equal(autoMissingUrl.valid, false);
+  assert.ok(
+    autoMissingUrl.checks.instagram.errors.some((err) => /HTTPS/i.test(err))
+  );
+
+  // 2. Auto mode rejects local/private HTTPS URL
+  const autoPrivateUrl = validatePublishingClient({
+    sourceType: 'short',
+    video: localVideo,
+    platforms,
+    youtubeContent: baseYt,
+    facebookContent: baseFb,
+    instagramContent: {
+      enabled: true,
+      caption: 'Scheduled IG Reel',
+      hashtags: ['#JeenexLive'],
+      shareToFeed: true,
+      publishAt: futureIstIso,
+      scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+      scheduleFallback: 'auto',
+      temporaryMediaUrl: 'https://127.0.0.1/reel.mp4',
+    },
+  });
+  assert.equal(autoPrivateUrl.valid, false);
+  assert.ok(
+    autoPrivateUrl.checks.instagram.errors.some((err) => /Private or local/i.test(err))
+  );
+
+  // 3. Auto mode passes with public HTTPS URL and future IST timestamp
+  const autoValid = validatePublishingClient({
+    sourceType: 'short',
+    video: localVideo,
+    platforms,
+    youtubeContent: baseYt,
+    facebookContent: baseFb,
+    instagramContent: {
+      enabled: true,
+      caption: 'Scheduled IG Reel',
+      hashtags: ['#JeenexLive'],
+      shareToFeed: true,
+      publishAt: futureIstIso,
+      scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+      scheduleFallback: 'auto',
+      temporaryMediaUrl: 'https://cdn.jeenex.tech/reels/demo.mp4',
+    },
+  });
+  assert.equal(autoValid.valid, true);
+  assert.deepEqual(autoValid.checks.instagram.errors, []);
+
+  // 4. Reminder mode passes with local device file and no HTTPS URL
+  const reminderValid = validatePublishingClient({
+    sourceType: 'short',
+    video: localVideo,
+    platforms,
+    youtubeContent: baseYt,
+    facebookContent: baseFb,
+    instagramContent: {
+      enabled: true,
+      caption: 'Scheduled IG Reel Reminder',
+      hashtags: ['#JeenexLive'],
+      shareToFeed: true,
+      publishAt: futureIstIso,
+      scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+      scheduleFallback: 'reminder',
+      temporaryMediaUrl: null,
+    },
+  });
+  assert.equal(reminderValid.valid, true);
+  assert.deepEqual(reminderValid.checks.instagram.errors, []);
+});
+

@@ -630,11 +630,15 @@ export async function startInstagramOAuthFlow(
 
   // Instagram API with Unified Login uses Facebook Login for Business with config_id.
   // Permissions come exclusively from the saved Meta configuration; do not pass standalone IG scopes here.
+  // Explicit response_mode=query + auth_type=rerequest keeps state/code in query params across desktop & mobile handoffs.
   const authorizeUrl = new URL(META_DIALOG_OAUTH_URL);
   authorizeUrl.searchParams.set('client_id', env.META_APP_ID.trim());
   authorizeUrl.searchParams.set('config_id', configId);
   authorizeUrl.searchParams.set('redirect_uri', redirectUri);
   authorizeUrl.searchParams.set('response_type', 'code');
+  authorizeUrl.searchParams.set('response_mode', 'query');
+  authorizeUrl.searchParams.set('override_default_response_type', 'true');
+  authorizeUrl.searchParams.set('auth_type', 'rerequest');
   authorizeUrl.searchParams.set('state', state);
 
   return {
@@ -652,7 +656,10 @@ export interface HandleInstagramCallbackInput {
   error?: string;
   errorReason?: string;
   errorDescription?: string;
+  errorCode?: string;
+  errorMessage?: string;
   cookieNonce?: string;
+  deliveryMethod?: 'query' | 'post' | 'fragment';
 }
 
 export interface HandleInstagramCallbackOptions {
@@ -932,7 +939,7 @@ export async function handleInstagramOAuthCallback(
   const rawState = input.state?.trim() ?? '';
 
   // 1. Handle authorization denial / error callback from Meta safely
-  if (input.error?.trim()) {
+  if (input.error?.trim() || input.errorCode?.trim() || input.errorMessage?.trim()) {
     let returnOrigin = defaultFrontendOrigin;
     if (rawState && verifySignedStateFormat(rawState).valid) {
       try {
@@ -944,34 +951,55 @@ export async function handleInstagramOAuthCallback(
         // Keep default return origin
       }
     }
-    const rawErrCode = input.error.trim().toLowerCase();
-    const errorCode =
-      rawErrCode === 'access_denied'
+    const rawErrCode = (input.error ?? input.errorCode ?? '').trim().toLowerCase();
+    const combinedDesc =
+      `${input.errorDescription ?? ''} ${input.errorMessage ?? ''} ${input.errorReason ?? ''} ${input.error ?? ''} ${input.errorCode ?? ''}`.toLowerCase();
+    const isAppNotActive =
+      combinedDesc.includes('app not active') ||
+      combinedDesc.includes('app_not_active') ||
+      combinedDesc.includes('app is not active') ||
+      combinedDesc.includes('not accessible right now') ||
+      combinedDesc.includes('not currently accessible') ||
+      rawErrCode === '1349048';
+    const errorCode = isAppNotActive
+      ? 'META_APP_NOT_ACTIVE'
+      : rawErrCode === 'access_denied'
         ? 'OAUTH_ACCESS_DENIED'
         : 'OAUTH_AUTHORIZATION_ERROR';
+    const userMessage = isAppNotActive
+      ? 'Meta returned "App Not Active" for this Meta App. Switch the Meta App to Live Mode (or add this account under App Roles -> Testers/Developers) and check Pending Actions / Data Use Checkup in Meta App Dashboard.'
+      : sanitizeMetaErrorReason(
+          input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
+        );
     logger.warn('Instagram OAuth callback returned provider error', {
       errorCode,
+      metaErrorCode: input.errorCode?.trim() || null,
       reason: input.errorReason?.trim() || rawErrCode,
     });
     return {
       ok: false,
       httpStatus: 400,
       errorCode,
-      userMessage: sanitizeMetaErrorReason(
-        input.errorDescription ?? input.errorReason ?? input.error
-      ),
+      userMessage,
       frontendOrigin: returnOrigin,
     };
   }
 
   // 2. Validate state format, HMAC signature, expiry, single-use & user binding
   if (!rawState) {
+    logger.warn('Instagram OAuth callback missing state parameter', {
+      hasCode: Boolean(input.code?.trim()),
+      hasProviderError: Boolean(
+        input.error?.trim() || input.errorCode?.trim() || input.errorMessage?.trim()
+      ),
+      deliveryMethod: input.deliveryMethod ?? 'query',
+    });
     return {
       ok: false,
       httpStatus: 400,
       errorCode: 'OAUTH_STATE_MISSING',
       userMessage:
-        'Missing OAuth state parameter. Restart Instagram connection from JEENEX LIVE.',
+        'Missing OAuth state parameter. Restart Instagram connection from JEENEX LIVE and finish sign-in in the same browser.',
       frontendOrigin: defaultFrontendOrigin,
     };
   }

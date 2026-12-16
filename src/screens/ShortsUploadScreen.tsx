@@ -109,6 +109,7 @@ export function ShortsUploadScreen({
 
   const [validationError, setValidationError] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
+  const [secondaryJob, setSecondaryJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
@@ -321,14 +322,28 @@ export function ShortsUploadScreen({
         return;
       }
 
-      if (check.enabledPlatforms.every((p) => !check.checks[p].valid)) {
-        const firstErr = check.enabledPlatforms.flatMap((p) => check.checks[p].errors)[0];
+      if (
+        check.enabledPlatforms.every((p) => !check.checks[p].valid) ||
+        (nextInstagram.enabled && nextInstagram.publishAt && !check.checks.instagram.valid)
+      ) {
+        const firstErr =
+          (nextInstagram.enabled && nextInstagram.publishAt
+            ? check.checks.instagram.errors[0]
+            : undefined) ||
+          check.enabledPlatforms.flatMap((p) => check.checks[p].errors)[0];
         setValidationError(firstErr ?? 'Clip does not meet platform Shorts/Reels requirements.');
         return;
       }
     }
 
+    const hasScheduledTarget = Boolean(
+      (nextYoutube.enabled && nextYoutube.publishAt) ||
+        (nextFacebook.enabled && nextFacebook.publishAt) ||
+        (nextInstagram.enabled && nextInstagram.publishAt)
+    );
+
     setIsSubmitting(true);
+    setSecondaryJob(null);
     setYoutubeProgress(null);
     setFacebookProgress(null);
     setInstagramProgress(null);
@@ -358,13 +373,23 @@ export function ShortsUploadScreen({
           onNotify(warn);
         },
         onInstagramProgress: setInstagramProgress,
+        onAdditionalJobCreated: (extraJob) => {
+          setSecondaryJob(extraJob);
+          onJobSaved(extraJob);
+        },
       });
       setActiveJob(result);
       onJobSaved(result);
       onNotify(
         mode === 'draft'
           ? 'Short / Reel draft saved'
-          : 'Shorts / Reels publishing job submitted'
+          : hasScheduledTarget
+            ? 'Shorts / Reels publishing & schedule submitted'
+            : 'Shorts / Reels publishing job submitted'
+      );
+    } catch (error) {
+      setValidationError(
+        error instanceof Error ? error.message : 'Unable to submit Shorts / Reels job.'
       );
     } finally {
       setIsSubmitting(false);
@@ -408,15 +433,66 @@ export function ShortsUploadScreen({
     }
   };
 
+  const formatItems = (
+    [
+      {
+        id: 'youtube' as PlatformId,
+        shortLabel: 'YT Shorts',
+        label: 'YouTube Shorts',
+        rule: '≤180s · 9:16/1:1',
+        desktopRule: 'Vertical/Square · ≤ 180s · MP4/MOV/WebM',
+      },
+      {
+        id: 'facebook' as PlatformId,
+        shortLabel: 'FB Reels',
+        label: 'Facebook Reels',
+        rule: '3–90s · 9:16',
+        desktopRule: 'Vertical 9:16 · 3–90s · MP4/MOV',
+      },
+      {
+        id: 'instagram' as PlatformId,
+        shortLabel: 'IG Reels',
+        label: 'Instagram Reels',
+        rule: '3–90s · 9:16',
+        desktopRule: 'Vertical 9:16 · 3–90s · MP4 / MOV',
+      },
+    ] as const
+  ).map((item) => {
+    const check = liveValidation.checks[item.id];
+    const enabled =
+      item.id === 'youtube'
+        ? youtubeContent.enabled
+        : item.id === 'facebook'
+          ? facebookContent.enabled
+          : instagramContent.enabled;
+    const hasClipSelected = Boolean(effectiveVideoRef);
+    const hasFormatWarning =
+      hasClipSelected &&
+      enabled &&
+      !check.valid &&
+      check.errors.some(
+        (err) =>
+          err.toLowerCase().includes('duration') ||
+          err.toLowerCase().includes('aspect') ||
+          err.toLowerCase().includes('format') ||
+          err.toLowerCase().includes('size')
+      );
+    return {...item, check, enabled, hasClipSelected, hasFormatWarning};
+  });
+
+  const activeFormatWarnings = formatItems.filter(
+    (item) => item.hasFormatWarning && item.check.errors[0]
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Top Format Switcher */}
-      <div className="studio-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-2.5 sm:p-3">
-        <div className="grid w-full grid-cols-2 gap-1.5 rounded-xl bg-[#040B1D]/80 p-1 sm:w-auto sm:min-w-[300px]">
+    <div className="space-y-3.5 sm:space-y-4">
+      {/* Compact Format Switcher */}
+      <div className="studio-glass flex items-center justify-between gap-3 rounded-2xl p-1.5 sm:px-3 sm:py-2">
+        <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#040B1D]/85 p-1 sm:w-auto sm:min-w-[280px]">
           <button
             type="button"
             onClick={() => onNavigate('upload_video')}
-            className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
           >
             <UploadCloud className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
             <span>Video</span>
@@ -424,94 +500,65 @@ export function ShortsUploadScreen({
           <button
             type="button"
             onClick={() => onNavigate('upload_shorts')}
-            className="btn-studio-orange inline-flex h-10 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
+            className="btn-studio-orange inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold whitespace-nowrap cursor-pointer"
           >
             <Clapperboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Shorts / Reels</span>
           </button>
         </div>
-        <p className="hidden px-2 text-xs text-slate-400 sm:block">
-          Vertical Shorts &amp; Reels specs verified once a clip is selected
+        <p className="hidden text-xs text-slate-400 sm:block">
+          Vertical Shorts &amp; Reels specs verified automatically
         </p>
       </div>
 
-      {/* Neutral Platform Format Guidelines (No red pre-publish warnings) */}
-      <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
-        {(
-          [
-            {
-              id: 'youtube' as PlatformId,
-              label: 'YouTube Shorts',
-              rule: 'Vertical/Square · ≤ 180s · MP4/MOV/WebM',
-            },
-            {
-              id: 'facebook' as PlatformId,
-              label: 'Facebook Reels',
-              rule: 'Vertical 9:16 · 3–90s · MP4/MOV',
-            },
-            {
-              id: 'instagram' as PlatformId,
-              label: 'Instagram Reels',
-              rule: 'Vertical 9:16 · 3–90s · MP4 / MOV',
-            },
-          ] as const
-        ).map((item) => {
-          const check = liveValidation.checks[item.id];
-          const enabled =
-            item.id === 'youtube'
-              ? youtubeContent.enabled
-              : item.id === 'facebook'
-                ? facebookContent.enabled
-                : instagramContent.enabled;
-          const hasClipSelected = Boolean(effectiveVideoRef);
-          const hasFormatWarning =
-            hasClipSelected &&
-            enabled &&
-            !check.valid &&
-            check.errors.some(
-              (err) =>
-                err.toLowerCase().includes('duration') ||
-                err.toLowerCase().includes('aspect') ||
-                err.toLowerCase().includes('format') ||
-                err.toLowerCase().includes('size')
-            );
-
-          return (
+      {/* Compact 3-Column Platform Format Strip */}
+      <section className="space-y-2">
+        <div className="grid grid-cols-3 gap-2 sm:gap-3">
+          {formatItems.map((item) => (
             <div
               key={item.id}
-              className="studio-glass rounded-2xl p-4"
+              className="studio-glass flex flex-col justify-between rounded-xl p-2.5 sm:p-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-display text-sm font-bold text-white">
-                  {item.label}
+              <div className="flex items-center justify-between gap-1">
+                <p className="truncate font-display text-[11px] font-bold text-white sm:text-xs">
+                  <span className="sm:hidden">{item.shortLabel}</span>
+                  <span className="hidden sm:inline">{item.label}</span>
                 </p>
-                {!enabled ? (
-                  <span className="text-[11px] font-semibold text-slate-400">Off</span>
-                ) : !hasClipSelected ? (
-                  <span className="text-[11px] font-medium text-cyan-300">Ready for clip</span>
-                ) : hasFormatWarning ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300">
-                    <AlertTriangle className="h-3.5 w-3.5" /> Check Clip Specs
+                {!item.enabled ? (
+                  <span className="shrink-0 text-[10px] font-semibold text-slate-400">Off</span>
+                ) : !item.hasClipSelected ? (
+                  <span className="shrink-0 text-[10px] font-semibold text-cyan-300">Ready</span>
+                ) : item.hasFormatWarning ? (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-bold text-amber-300">
+                    <AlertTriangle className="h-3 w-3" /> Check
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Clip Ready
+                  <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-bold text-emerald-300">
+                    <CheckCircle2 className="h-3 w-3" /> OK
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-[11px] text-slate-400">{item.rule}</p>
-              {hasFormatWarning && check.errors[0] && (
-                <p className="mt-2 text-[11px] font-medium text-amber-200">
-                  {check.errors[0]}
-                </p>
-              )}
+              <p className="mt-1 truncate text-[10px] text-slate-400 sm:text-[11px]">
+                <span className="sm:hidden">{item.rule}</span>
+                <span className="hidden sm:inline">{item.desktopRule}</span>
+              </p>
             </div>
-          );
-        })}
+          ))}
+        </div>
+
+        {activeFormatWarnings.length > 0 && (
+          <div className="rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-2 text-[11px] font-medium text-amber-200 space-y-0.5">
+            {activeFormatWarnings.map((item) => (
+              <p key={item.id}>
+                <strong className="font-bold">{item.label}:</strong> {item.check.errors[0]}
+              </p>
+            ))}
+          </div>
+        )}
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <div className="space-y-5 lg:col-span-7">
+      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-12 lg:gap-5">
+        <div className="space-y-3 sm:space-y-3.5 lg:col-span-7">
           <VideoThumbnailPicker
             userId={userId}
             sourceType="short"
@@ -522,46 +569,54 @@ export function ShortsUploadScreen({
             onThumbnailSelected={setThumbnail}
           />
 
-          {/* Quick Reel Details Card matching mockup */}
-          <div className="studio-glass rounded-2xl p-5 space-y-3.5">
-            <h3 className="font-display text-sm font-bold text-white">
+          {/* Compact Quick Reel Title & Hashtags */}
+          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-2.5">
+            <h3 className="font-display text-xs font-bold text-white sm:text-sm">
               Quick Reel Title &amp; Hashtags
             </h3>
-            <div>
-              <label htmlFor="short-quick-title" className="block text-xs font-semibold text-slate-200">
-                Title
-              </label>
-              <input
-                id="short-quick-title"
-                type="text"
-                maxLength={100}
-                value={quickTitle}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setQuickTitle(val);
-                  syncQuickFields(val, commonDescription, quickHashtags);
-                }}
-                placeholder="Enter Shorts / Reels title"
-                className="studio-input mt-1 h-11 w-full rounded-xl px-3.5 text-sm"
-              />
-            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="short-quick-title"
+                  className="block text-[11px] font-semibold text-slate-200"
+                >
+                  Title
+                </label>
+                <input
+                  id="short-quick-title"
+                  type="text"
+                  maxLength={100}
+                  value={quickTitle}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setQuickTitle(val);
+                    syncQuickFields(val, commonDescription, quickHashtags);
+                  }}
+                  placeholder="Enter Shorts / Reels title"
+                  className="studio-input mt-1 h-10 w-full rounded-xl px-3 text-sm"
+                />
+              </div>
 
-            <div>
-              <label htmlFor="short-quick-hashtags" className="block text-xs font-semibold text-slate-200">
-                Hashtags
-              </label>
-              <input
-                id="short-quick-hashtags"
-                type="text"
-                value={quickHashtags}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setQuickHashtags(val);
-                  syncQuickFields(quickTitle, commonDescription, val);
-                }}
-                placeholder="#Shorts #Reels #JeenexLive"
-                className="studio-input mt-1 h-11 w-full rounded-xl px-3.5 text-sm"
-              />
+              <div>
+                <label
+                  htmlFor="short-quick-hashtags"
+                  className="block text-[11px] font-semibold text-slate-200"
+                >
+                  Hashtags
+                </label>
+                <input
+                  id="short-quick-hashtags"
+                  type="text"
+                  value={quickHashtags}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setQuickHashtags(val);
+                    syncQuickFields(quickTitle, commonDescription, val);
+                  }}
+                  placeholder="#Shorts #Reels #JeenexLive"
+                  className="studio-input mt-1 h-10 w-full rounded-xl px-3 text-sm"
+                />
+              </div>
             </div>
           </div>
 
@@ -583,7 +638,7 @@ export function ShortsUploadScreen({
           />
         </div>
 
-        <div className="space-y-5 lg:col-span-5">
+        <div className="space-y-3 sm:space-y-3.5 lg:col-span-5">
           <PlatformSelector
             platforms={platforms}
             selected={{
@@ -594,60 +649,70 @@ export function ShortsUploadScreen({
             onToggle={handleTogglePlatform}
             onOpenConnectFlow={onOpenConnectFlow}
             title="Shorts & Reels Destinations"
-            subtitle="One vertical clip formatted for Shorts and Reels"
+            subtitle="One vertical clip formatted per platform"
           />
 
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-4 text-xs font-medium text-rose-200"
+              className="flex items-start gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs font-medium text-rose-200"
             >
               <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
               <span>{validationError}</span>
             </div>
           )}
 
-          <div className="studio-glass rounded-2xl p-5 space-y-3">
+          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-2.5">
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => handleSubmit('publish', true)}
-              className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+              className="btn-studio-orange flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold disabled:opacity-60 cursor-pointer"
             >
               <Send className="h-4 w-4" aria-hidden="true" />
-              {isSubmitting ? 'Publishing...' : 'Publish to All Platforms'}
+              {isSubmitting
+                ? 'Submitting...'
+                : youtubeContent.publishAt ||
+                    facebookContent.publishAt ||
+                    instagramContent.publishAt
+                  ? 'Publish / Schedule All'
+                  : 'Publish to All Platforms'}
             </button>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('publish', false)}
-                className="btn-studio-blue h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
+                className="btn-studio-blue h-10 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
               >
-                Publish Selected
+                {youtubeContent.publishAt ||
+                facebookContent.publishAt ||
+                instagramContent.publishAt
+                  ? 'Submit Selected'
+                  : 'Publish Selected'}
               </button>
 
               <button
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
+                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 Save Draft
               </button>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-slate-400">
-              Selected vertical clips stay on your device and publish directly via authorized YouTube, Facebook &amp; Instagram APIs.
+            <p className="text-[11px] text-slate-400">
+              Clips publish directly from your device via connected platform APIs.
             </p>
           </div>
 
           {youtubeProgress &&
             youtubeProgress.phase !== 'completed' &&
             youtubeProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{youtubeProgress.message}</span>
                   <span className="text-cyan-300">
@@ -659,7 +724,7 @@ export function ShortsUploadScreen({
                   value={youtubeProgress.percent}
                   max={100}
                   aria-label="YouTube Shorts upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -667,7 +732,7 @@ export function ShortsUploadScreen({
           {facebookProgress &&
             facebookProgress.phase !== 'completed' &&
             facebookProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-cyan-400/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-cyan-400/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
                   <span>{facebookProgress.message}</span>
                   <span className="text-cyan-300">
@@ -679,7 +744,7 @@ export function ShortsUploadScreen({
                   value={facebookProgress.percent}
                   max={100}
                   aria-label="Facebook Reels upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -687,7 +752,7 @@ export function ShortsUploadScreen({
           {instagramProgress &&
             instagramProgress.phase !== 'completed' &&
             instagramProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-pink-400/35 p-4 space-y-2">
+              <div className="studio-glass rounded-2xl border-pink-400/35 p-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
                   <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
                   <span className="text-cyan-300">
@@ -699,7 +764,7 @@ export function ShortsUploadScreen({
                   value={instagramProgress.percent}
                   max={100}
                   aria-label="Instagram Reels automatic upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -707,14 +772,14 @@ export function ShortsUploadScreen({
           {thumbnailWarning && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs font-medium text-amber-200"
+              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200"
             >
               {thumbnailWarning}
             </div>
           )}
 
           {activeJob && (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <PublishStatusCard
                 job={activeJob}
                 retryingPlatform={retryingPlatform}
@@ -723,6 +788,13 @@ export function ShortsUploadScreen({
                 instagramUploadProgress={instagramProgress}
                 onRetryPlatform={handleRetry}
               />
+              {secondaryJob && (
+                <PublishStatusCard
+                  job={secondaryJob}
+                  retryingPlatform={retryingPlatform}
+                  onRetryPlatform={handleRetry}
+                />
+              )}
               <button
                 type="button"
                 onClick={() => onNavigate('content')}

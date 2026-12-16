@@ -15,9 +15,7 @@ export interface OAuthReturnHint {
   errorCode?: string;
 }
 
-export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
-  if (!search) return null;
-  const params = new URLSearchParams(search);
+function parseOAuthParams(params: URLSearchParams): OAuthReturnHint | null {
   const errorCode = params.get('oauth_error_code') || undefined;
 
   const ytStatus = params.get('youtube_oauth');
@@ -53,6 +51,28 @@ export function parseOAuthReturnSearch(search: string): OAuthReturnHint | null {
       message: params.get('oauth_error') || undefined,
       ...(errorCode ? {errorCode} : {}),
     };
+  }
+
+  return null;
+}
+
+export function parseOAuthReturnSearch(
+  search: string,
+  hash = ''
+): OAuthReturnHint | null {
+  if (search) {
+    const fromSearch = parseOAuthParams(new URLSearchParams(search));
+    if (fromSearch) return fromSearch;
+  }
+
+  if (hash) {
+    const trimmedHash = hash.replace(/^#/, '').replace(/^\/\?/, '');
+    const queryLike = trimmedHash.includes('?')
+      ? trimmedHash.slice(trimmedHash.indexOf('?') + 1)
+      : trimmedHash;
+    if (queryLike) {
+      return parseOAuthParams(new URLSearchParams(queryLike));
+    }
   }
 
   return null;

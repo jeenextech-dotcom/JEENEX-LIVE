@@ -4,6 +4,10 @@ import {closePool} from './db/pool.js';
 import {getSharedLiveSessionCoordinator} from './services/live/liveSessionService.js';
 import {attachLiveWebSocketServer} from './services/live/liveWebSocketServer.js';
 import {cleanupOrphanedEphemeralRelayDirectory} from './services/media/ephemeralMediaRelayService.js';
+import {
+  startInstagramBackgroundScheduler,
+  type InstagramBackgroundSchedulerHandle,
+} from './services/publishing/backgroundScheduler.js';
 import {logger} from './utils/logger.js';
 
 async function bootstrap(): Promise<void> {
@@ -11,6 +15,7 @@ async function bootstrap(): Promise<void> {
   await cleanupOrphanedEphemeralRelayDirectory().catch(() => undefined);
   const app = createApp();
   const coordinator = getSharedLiveSessionCoordinator();
+  let backgroundScheduler: InstagramBackgroundSchedulerHandle | null = null;
 
   const server = app.listen(env.PORT, '0.0.0.0', () => {
     logger.info('JEENEX LIVE backend server started', {
@@ -20,6 +25,10 @@ async function bootstrap(): Promise<void> {
       databaseConfigured: Boolean(env.DATABASE_URL),
       allowedOriginsCount: env.FRONTEND_ORIGINS.length,
     });
+
+    if (env.NODE_ENV !== 'test') {
+      backgroundScheduler = startInstagramBackgroundScheduler();
+    }
   });
 
   // Allow up to 15 minutes for browser video uploads / Meta container ingestion while keeping Slowloris header guard
@@ -30,6 +39,7 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     logger.info('Shutdown signal received', {signal});
+    backgroundScheduler?.stop();
     await coordinator.stopAllActiveRelaysOnShutdown().catch(() => undefined);
     await cleanupOrphanedEphemeralRelayDirectory().catch(() => undefined);
     server.close(async () => {

@@ -110,6 +110,7 @@ export interface SubmitPublishingJobParams {
   onFacebookProgress?: (progress: FacebookUploadProgress) => void;
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
   onInstagramProgress?: (progress: InstagramUploadProgress) => void;
+  onAdditionalJobCreated?: (job: PublishingJobRecord) => void;
 }
 
 export interface RetryPublishingJobOptions {
@@ -387,6 +388,177 @@ export async function cancelPublishingJobViaBackend(
     data?: {job?: PublishingJobRecord};
   };
   return json.success && json.data?.job ? json.data.job : null;
+}
+
+export interface ValidateMediaUrlResult {
+  accessible: boolean;
+  normalizedUrl: string | null;
+  statusCode: number | null;
+  contentType: string | null;
+  contentLengthBytes: number | null;
+  expiresAtIso: string | null;
+  expiryWarning: string | null;
+  errorCode: string | null;
+  reason: string | null;
+}
+
+export async function validateInstagramScheduleMediaUrlViaBackend(
+  temporaryMediaUrl: string,
+  scheduledAt?: string
+): Promise<ValidateMediaUrlResult> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API sign-in is required to verify HTTPS media URLs.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/publishing/validate-media-url`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      temporaryMediaUrl,
+      ...(scheduledAt ? {scheduledAt} : {}),
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to validate HTTPS media URL')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: ValidateMediaUrlResult;
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Backend returned an invalid media URL validation response.');
+  }
+  return json.data;
+}
+
+function toWireInstagramContent(
+  content: InstagramContentPayload
+): Omit<
+  InstagramContentPayload,
+  'publishAt' | 'scheduleTimezone' | 'temporaryMediaUrl' | 'scheduleFallback'
+> {
+  return {
+    enabled: content.enabled,
+    ...(content.accountId !== undefined ? {accountId: content.accountId} : {}),
+    ...(content.accountHandle !== undefined
+      ? {accountHandle: content.accountHandle}
+      : {}),
+    caption: content.caption,
+    hashtags: content.hashtags,
+    shareToFeed: content.shareToFeed,
+    ...(content.coverImageName !== undefined
+      ? {coverImageName: content.coverImageName}
+      : {}),
+  };
+}
+
+export async function createInstagramScheduledJobViaBackend(params: {
+  idempotencyKey?: string;
+  sourceType: PublishingSourceType;
+  videoFileReference: VideoFileReference;
+  thumbnailReference: ThumbnailReference | null;
+  youtubeContent: YouTubeContentPayload;
+  facebookContent: FacebookContentPayload;
+  instagramContent: InstagramContentPayload;
+  scheduledAt: string;
+  scheduleTimezone: string;
+  instagramScheduleFallback: 'auto' | 'reminder';
+}): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API authentication is required for Instagram scheduling.');
+  }
+
+  const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/schedule`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      ...(params.idempotencyKey ? {idempotencyKey: params.idempotencyKey} : {}),
+      sourceType: params.sourceType,
+      videoFileReference: params.videoFileReference,
+      thumbnailReference: params.thumbnailReference,
+      youtubeContent: {...params.youtubeContent, enabled: false},
+      facebookContent: {...params.facebookContent, enabled: false},
+      instagramContent: toWireInstagramContent({
+        ...params.instagramContent,
+        enabled: true,
+      }),
+      scheduledAt: params.scheduledAt,
+      scheduleTimezone: params.scheduleTimezone || 'Asia/Kolkata',
+      instagramScheduleFallback: params.instagramScheduleFallback,
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to schedule Instagram Reel')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+  if (!json.success || !json.data?.job) {
+    throw new Error('Backend returned an invalid scheduled Instagram job payload.');
+  }
+  return json.data.job;
+}
+
+export async function reschedulePublishingJobViaBackend(
+  jobId: string,
+  patch: {
+    scheduledAt: string;
+    scheduleTimezone?: string;
+    temporaryMediaUrl?: string | null;
+    instagramScheduleFallback?: 'auto' | 'reminder';
+  }
+): Promise<PublishingJobRecord> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API authentication is required to reschedule.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(jobId)}/reschedule`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(patch),
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to reschedule publishing job')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {job?: PublishingJobRecord};
+  };
+  if (!json.success || !json.data?.job) {
+    throw new Error('Backend returned an invalid reschedule response.');
+  }
+  return json.data.job;
 }
 
 async function resolveLocalUploadFiles(params: {
@@ -1195,11 +1367,20 @@ export async function submitPublishingJobToBackendOrHonestLocal(
     params.thumbnailReference?.deviceMediaId,
   ];
 
+  const isInstagramScheduledPublish = Boolean(
+    params.mode === 'publish' &&
+      params.instagramContent.enabled &&
+      params.instagramContent.publishAt
+  );
+  const hasYouTubeOrFacebook = Boolean(
+    params.youtubeContent.enabled || params.facebookContent.enabled
+  );
+
   const needsBrowserVideoFile =
     params.mode === 'publish' &&
     (params.youtubeContent.enabled ||
       params.facebookContent.enabled ||
-      params.instagramContent.enabled);
+      (params.instagramContent.enabled && !isInstagramScheduledPublish));
 
   const {videoFile, thumbnailFile} = needsBrowserVideoFile
     ? await resolveLocalUploadFiles({
@@ -1214,7 +1395,46 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         thumbnailFile: params.localThumbnailFile ?? null,
       };
 
+  const wireInstagramContent = toWireInstagramContent(params.instagramContent);
+
+  const scheduleInstagramPart = async (
+    idempotencySuffix: string
+  ): Promise<PublishingJobRecord> => {
+    const trimmedUrl = params.instagramContent.temporaryMediaUrl?.trim() || null;
+    const scheduleFallback =
+      params.instagramContent.scheduleFallback ?? (trimmedUrl ? 'auto' : 'reminder');
+    const igVideoRef: VideoFileReference = {
+      ...params.videoFileReference,
+      storageProvider:
+        scheduleFallback === 'auto' && trimmedUrl
+          ? 'external_url'
+          : params.videoFileReference.storageProvider,
+      temporaryMediaUrl: scheduleFallback === 'auto' ? trimmedUrl : null,
+    };
+
+    const igJob = await createInstagramScheduledJobViaBackend({
+      idempotencyKey: params.idempotencyKey
+        ? `${params.idempotencyKey}${idempotencySuffix}`
+        : undefined,
+      sourceType: params.sourceType,
+      videoFileReference: igVideoRef,
+      thumbnailReference: params.thumbnailReference,
+      youtubeContent: params.youtubeContent,
+      facebookContent: params.facebookContent,
+      instagramContent: params.instagramContent,
+      scheduledAt: params.instagramContent.publishAt!,
+      scheduleTimezone: params.instagramContent.scheduleTimezone || 'Asia/Kolkata',
+      instagramScheduleFallback: scheduleFallback,
+    });
+    await linkDeviceMediaToJob(params.userId, deviceMediaIds, igJob.jobId);
+    return igJob;
+  };
+
   if (baseUrl && idToken) {
+    if (isInstagramScheduledPublish && !hasYouTubeOrFacebook) {
+      return scheduleInstagramPart('');
+    }
+
     try {
       const willUploadYouTubeFromBrowser = Boolean(
         params.mode === 'publish' && params.youtubeContent.enabled && videoFile
@@ -1223,7 +1443,10 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         params.mode === 'publish' && params.facebookContent.enabled && videoFile
       );
       const willUploadInstagramFromBrowser = Boolean(
-        params.mode === 'publish' && params.instagramContent.enabled && videoFile
+        params.mode === 'publish' &&
+          params.instagramContent.enabled &&
+          !isInstagramScheduledPublish &&
+          videoFile
       );
 
       if (willUploadYouTubeFromBrowser) {
@@ -1265,11 +1488,16 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           idempotencyKey: params.idempotencyKey,
           mode: params.mode,
           sourceType: params.sourceType,
-          videoFileReference: params.videoFileReference,
+          videoFileReference: {
+            ...params.videoFileReference,
+            temporaryMediaUrl: null,
+          },
           thumbnailReference: params.thumbnailReference,
           youtubeContent: params.youtubeContent,
           facebookContent: params.facebookContent,
-          instagramContent: params.instagramContent,
+          instagramContent: isInstagramScheduledPublish
+            ? {...wireInstagramContent, enabled: false}
+            : wireInstagramContent,
           deferYouTubeClientUpload: willUploadYouTubeFromBrowser,
           deferFacebookClientUpload: willUploadFacebookFromBrowser,
           deferInstagramClientUpload: willUploadInstagramFromBrowser,
@@ -1288,6 +1516,11 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         if (json.success && json.data?.job) {
           const initialJob = json.data.job;
           await linkDeviceMediaToJob(params.userId, deviceMediaIds, initialJob.jobId);
+
+          if (isInstagramScheduledPublish) {
+            const scheduledIgJob = await scheduleInstagramPart('_ig_sched');
+            params.onAdditionalJobCreated?.(scheduledIgJob);
+          }
 
           if (
             willUploadFacebookFromBrowser &&

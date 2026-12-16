@@ -124,6 +124,10 @@ export interface InstagramContentPayload {
   hashtags: string[];
   shareToFeed: boolean;
   coverImageName?: string | null;
+  publishAt?: string | null;
+  scheduleTimezone?: string | null;
+  temporaryMediaUrl?: string | null;
+  scheduleFallback?: 'auto' | 'reminder';
 }
 
 export interface InstagramUploadSessionPayload {
@@ -160,6 +164,8 @@ export interface PublishingJobRecord {
   scheduledAt?: string | null;
   scheduleTimezone?: string | null;
   platformScheduleTypes?: Record<PlatformId, PlatformScheduleType>;
+  instagramScheduleFallback?: 'auto' | 'reminder';
+  instagramReminderNote?: string | null;
   cancelledAt?: string | null;
   executionLockId?: string | null;
   lockedAt?: string | null;
