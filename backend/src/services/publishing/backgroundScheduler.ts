@@ -13,11 +13,51 @@ export interface InstagramBackgroundSchedulerOptions {
 
 export interface InstagramBackgroundSchedulerHandle {
   stop: () => void;
+  stopAndDrain: (timeoutMs?: number) => Promise<void>;
   triggerNow: () => Promise<void>;
   isRunning: () => boolean;
+  getLastTickAtMs: () => number | null;
 }
 
 const DEFAULT_SCHEDULER_INTERVAL_MS = 30_000;
+const DEFAULT_WAKE_THROTTLE_MS = 20_000;
+
+let sharedSchedulerHandle: InstagramBackgroundSchedulerHandle | null = null;
+let lastWakeAttemptMs = 0;
+
+export function registerSharedBackgroundScheduler(
+  handle: InstagramBackgroundSchedulerHandle | null
+): void {
+  sharedSchedulerHandle = handle;
+}
+
+export function triggerInstagramSchedulerWakeCatchUp(
+  reason: string,
+  throttleMs = DEFAULT_WAKE_THROTTLE_MS
+): boolean {
+  if (!sharedSchedulerHandle) {
+    return false;
+  }
+
+  const nowMs = Date.now();
+  const lastRunMs = Math.max(
+    lastWakeAttemptMs,
+    sharedSchedulerHandle.getLastTickAtMs() ?? 0
+  );
+  if (sharedSchedulerHandle.isRunning() || nowMs - lastRunMs < throttleMs) {
+    return false;
+  }
+
+  lastWakeAttemptMs = nowMs;
+  logger.debug('Triggering Instagram scheduler wake catch-up', {reason});
+  void sharedSchedulerHandle.triggerNow();
+  return true;
+}
+
+export function resetSharedSchedulerForTests(): void {
+  sharedSchedulerHandle = null;
+  lastWakeAttemptMs = 0;
+}
 
 export function startInstagramBackgroundScheduler(
   options: InstagramBackgroundSchedulerOptions = {}
@@ -29,6 +69,7 @@ export function startInstagramBackgroundScheduler(
   let stopped = false;
   let inFlightPromise: Promise<void> | null = null;
   let lastLoggedErrorMessage: string | null = null;
+  let lastTickAtMs: number | null = null;
 
   const executeTick = async (): Promise<void> => {
     if (stopped || inFlightPromise) {
@@ -37,6 +78,7 @@ export function startInstagramBackgroundScheduler(
 
     const current = (async () => {
       try {
+        lastTickAtMs = Date.now();
         const result = await runTick();
         lastLoggedErrorMessage = null;
         if (result.scanned > 0 || result.published > 0 || result.failed > 0) {
@@ -84,16 +126,32 @@ export function startInstagramBackgroundScheduler(
     void executeTick();
   }
 
-  return {
-    stop: () => {
-      if (stopped) return;
-      stopped = true;
-      clearInterval(timer);
-      logger.info('Instagram background scheduler stopped');
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    if (sharedSchedulerHandle === handle) {
+      sharedSchedulerHandle = null;
+    }
+    logger.info('Instagram background scheduler stopped');
+  };
+
+  const handle: InstagramBackgroundSchedulerHandle = {
+    stop,
+    stopAndDrain: async (timeoutMs = 5_000) => {
+      stop();
+      if (!inFlightPromise) return;
+      await Promise.race([
+        inFlightPromise.catch(() => undefined),
+        new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
     },
     triggerNow: async () => {
       await executeTick();
     },
     isRunning: () => Boolean(inFlightPromise),
+    getLastTickAtMs: () => lastTickAtMs,
   };
+
+  return handle;
 }

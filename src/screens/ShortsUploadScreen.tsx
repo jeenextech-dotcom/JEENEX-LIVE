@@ -117,7 +117,7 @@ export function ShortsUploadScreen({
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [thumbnailWarning, setThumbnailWarning] = useState<string | null>(null);
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
-  const [sessionIdempotencyKey] = useState(
+  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(
     () => `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
   );
 
@@ -388,6 +388,9 @@ export function ShortsUploadScreen({
             : 'Shorts / Reels publishing job submitted'
       );
     } catch (error) {
+      setSessionIdempotencyKey(
+        `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+      );
       setValidationError(
         error instanceof Error ? error.message : 'Unable to submit Shorts / Reels job.'
       );

@@ -44,7 +44,11 @@ export interface PublishingStore {
   getJobById(jobId: string): Promise<PublishingJobRecord | null>;
   findJobByIdempotencyKey(userId: string, idempotencyKey: string): Promise<PublishingJobRecord | null>;
   listJobsByUser(userId: string, limitCount?: number): Promise<PublishingJobRecord[]>;
-  listDueScheduledJobs(nowIso: string, limitCount?: number): Promise<PublishingJobRecord[]>;
+  listDueScheduledJobs(
+    nowIso: string,
+    limitCount?: number,
+    options?: {userId?: string}
+  ): Promise<PublishingJobRecord[]>;
   acquireScheduleLock(
     jobId: string,
     lockId: string,
@@ -183,9 +187,14 @@ export class FirestorePublishingStore implements PublishingStore {
     }
   }
 
-  async listDueScheduledJobs(nowIso: string, limitCount = 20): Promise<PublishingJobRecord[]> {
+  async listDueScheduledJobs(
+    nowIso: string,
+    limitCount = 20,
+    options?: {userId?: string}
+  ): Promise<PublishingJobRecord[]> {
     const db = this.getDb();
     const nowMs = Date.parse(nowIso);
+    const fetchLimit = Math.min(Math.max(limitCount * 3, limitCount), 60);
     const staleCutoffIso = new Date(
       (Number.isNaN(nowMs) ? Date.now() : nowMs) - 10 * 60 * 1000
     ).toISOString();
@@ -193,52 +202,70 @@ export class FirestorePublishingStore implements PublishingStore {
     let dueDocs: PublishingJobRecord[] = [];
     let staleDocs: PublishingJobRecord[] = [];
 
-    try {
-      const [dueSnap, staleSnap] = await Promise.all([
-        db
-          .collection('publishing_jobs')
-          .where('overallStatus', '==', 'scheduled')
-          .where('scheduledAt', '<=', nowIso)
-          .orderBy('scheduledAt', 'asc')
-          .limit(limitCount)
-          .get(),
-        db
-          .collection('publishing_jobs')
-          .where('overallStatus', '==', 'publishing')
-          .where('scheduledAt', '<=', nowIso)
-          .orderBy('scheduledAt', 'asc')
-          .limit(limitCount)
-          .get(),
-      ]);
-      dueDocs = dueSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
-      staleDocs = staleSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
-    } catch (error) {
-      if (!isFirestoreMissingIndexError(error)) {
-        throw error;
-      }
-      logger.warn(
-        'Firestore composite index missing or building for publishing_jobs (overallStatus ASC, scheduledAt ASC); using single-field fallback query',
-        {
-          collection: 'publishing_jobs',
-          requiredIndex: 'overallStatus ASC, scheduledAt ASC',
-        }
+    if (options?.userId) {
+      const userSnap = await db
+        .collection('publishing_jobs')
+        .where('userId', '==', options.userId)
+        .get();
+      const userJobs = userSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+      dueDocs = userJobs.filter(
+        (job) =>
+          job.overallStatus === 'scheduled' &&
+          Boolean(job.scheduledAt && job.scheduledAt <= nowIso)
       );
-      const [dueFallbackSnap, staleFallbackSnap] = await Promise.all([
-        db
-          .collection('publishing_jobs')
-          .where('overallStatus', '==', 'scheduled')
-          .get(),
-        db
-          .collection('publishing_jobs')
-          .where('overallStatus', '==', 'publishing')
-          .get(),
-      ]);
-      dueDocs = dueFallbackSnap.docs
-        .map((doc) => doc.data() as PublishingJobRecord)
-        .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
-      staleDocs = staleFallbackSnap.docs
-        .map((doc) => doc.data() as PublishingJobRecord)
-        .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+      staleDocs = userJobs.filter(
+        (job) =>
+          job.overallStatus === 'publishing' &&
+          Boolean(job.scheduledAt && job.scheduledAt <= nowIso)
+      );
+    } else {
+      try {
+        const [dueSnap, staleSnap] = await Promise.all([
+          db
+            .collection('publishing_jobs')
+            .where('overallStatus', '==', 'scheduled')
+            .where('scheduledAt', '<=', nowIso)
+            .orderBy('scheduledAt', 'asc')
+            .limit(fetchLimit)
+            .get(),
+          db
+            .collection('publishing_jobs')
+            .where('overallStatus', '==', 'publishing')
+            .where('scheduledAt', '<=', nowIso)
+            .orderBy('scheduledAt', 'asc')
+            .limit(fetchLimit)
+            .get(),
+        ]);
+        dueDocs = dueSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+        staleDocs = staleSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+      } catch (error) {
+        if (!isFirestoreMissingIndexError(error)) {
+          throw error;
+        }
+        logger.warn(
+          'Firestore composite index missing or building for publishing_jobs (overallStatus ASC, scheduledAt ASC); using single-field fallback query',
+          {
+            collection: 'publishing_jobs',
+            requiredIndex: 'overallStatus ASC, scheduledAt ASC',
+          }
+        );
+        const [dueFallbackSnap, staleFallbackSnap] = await Promise.all([
+          db
+            .collection('publishing_jobs')
+            .where('overallStatus', '==', 'scheduled')
+            .get(),
+          db
+            .collection('publishing_jobs')
+            .where('overallStatus', '==', 'publishing')
+            .get(),
+        ]);
+        dueDocs = dueFallbackSnap.docs
+          .map((doc) => doc.data() as PublishingJobRecord)
+          .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+        staleDocs = staleFallbackSnap.docs
+          .map((doc) => doc.data() as PublishingJobRecord)
+          .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+      }
     }
 
     const byId = new Map<string, PublishingJobRecord>();

@@ -5,6 +5,7 @@ import {getSharedLiveSessionCoordinator} from './services/live/liveSessionServic
 import {attachLiveWebSocketServer} from './services/live/liveWebSocketServer.js';
 import {cleanupOrphanedEphemeralRelayDirectory} from './services/media/ephemeralMediaRelayService.js';
 import {
+  registerSharedBackgroundScheduler,
   startInstagramBackgroundScheduler,
   type InstagramBackgroundSchedulerHandle,
 } from './services/publishing/backgroundScheduler.js';
@@ -28,6 +29,7 @@ async function bootstrap(): Promise<void> {
 
     if (env.NODE_ENV !== 'test') {
       backgroundScheduler = startInstagramBackgroundScheduler();
+      registerSharedBackgroundScheduler(backgroundScheduler);
     }
   });
 
@@ -39,7 +41,7 @@ async function bootstrap(): Promise<void> {
 
   const shutdown = async (signal: string) => {
     logger.info('Shutdown signal received', {signal});
-    backgroundScheduler?.stop();
+    await backgroundScheduler?.stopAndDrain(5_000);
     await coordinator.stopAllActiveRelaysOnShutdown().catch(() => undefined);
     await cleanupOrphanedEphemeralRelayDirectory().catch(() => undefined);
     server.close(async () => {

@@ -89,6 +89,7 @@ export interface ScheduledWorkerOptions {
   store?: PublishingStore;
   instagramAdapter?: InstagramPublishAdapter;
   verifyMediaUrlAccessibility?: MediaUrlAccessibilityChecker;
+  userId?: string;
   nowMs?: number;
   nowIso?: string;
   limit?: number;
@@ -749,7 +750,11 @@ export async function runInstagramScheduledPublishTick(
   const limitCount = options.limit ?? 20;
   const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
 
-  const dueJobs = await store.listDueScheduledJobs(nowIso, limitCount);
+  const dueJobs = await store.listDueScheduledJobs(
+    nowIso,
+    limitCount,
+    options.userId ? {userId: options.userId} : undefined
+  );
   const outcomes: ScheduledTickJobOutcome[] = [];
 
   let published = 0;

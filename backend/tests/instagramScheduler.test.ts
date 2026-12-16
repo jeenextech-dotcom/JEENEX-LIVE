@@ -14,7 +14,12 @@ import {
 import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
 import {computeOverallJobStatus} from '../src/services/publishing/publishingStatusService.js';
-import {startInstagramBackgroundScheduler} from '../src/services/publishing/backgroundScheduler.js';
+import {
+  registerSharedBackgroundScheduler,
+  resetSharedSchedulerForTests,
+  startInstagramBackgroundScheduler,
+  triggerInstagramSchedulerWakeCatchUp,
+} from '../src/services/publishing/backgroundScheduler.js';
 import {
   cancelScheduledPublishingJob,
   createInstagramScheduledJob,
@@ -52,10 +57,15 @@ class InMemoryScheduleStore implements PublishingStore {
       .map((job) => structuredClone(job));
   }
 
-  async listDueScheduledJobs(nowIso: string, limitCount = 20): Promise<PublishingJobRecord[]> {
+  async listDueScheduledJobs(
+    nowIso: string,
+    limitCount = 20,
+    options?: {userId?: string}
+  ): Promise<PublishingJobRecord[]> {
     const nowMs = Date.parse(nowIso);
     return Array.from(this.jobs.values())
       .filter((job) => {
+        if (options?.userId && job.userId !== options.userId) return false;
         if (job.cancelledAt || job.overallStatus === 'cancelled') return false;
         if (job.overallStatus !== 'scheduled' && job.overallStatus !== 'publishing') return false;
         if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return false;
@@ -1023,6 +1033,191 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
     const countAtStop = totalCalls;
     await handle.triggerNow();
     assert.equal(totalCalls, countAtStop);
+  });
+
+  it('supports Bearer secret on /scheduler/tick, throttled wake catch-up, stopAndDrain, and isolated POST /jobs/catch-up', async () => {
+    const catchUpStore = new InMemoryScheduleStore();
+    const pastIso = new Date(Date.now() - 180_000).toISOString();
+    const futureIso = new Date(Date.now() + 3600_000).toISOString();
+
+    const userAJob = await createInstagramScheduledJob(
+      buildSampleInstagramJobInput({
+        scheduledAt: futureIso,
+        idempotencyKey: 'catchup-user-a',
+      }),
+      {
+        store: catchUpStore,
+        verifyMediaUrlAccessibility: async (rawUrl) => ({
+          accessible: true,
+          normalizedUrl: rawUrl ?? null,
+          statusCode: 200,
+          contentType: 'video/mp4',
+          contentLengthBytes: 12_000_000,
+          expiresAtIso: null,
+          errorCode: null,
+          reason: null,
+        }),
+      }
+    );
+    userAJob.scheduledAt = pastIso;
+    await catchUpStore.saveJob(userAJob);
+
+    const userBJob = await createInstagramScheduledJob(
+      {
+        ...buildSampleInstagramJobInput({
+          scheduledAt: futureIso,
+          idempotencyKey: 'catchup-user-b',
+        }),
+        userId: 'user-ig-2',
+      },
+      {
+        store: catchUpStore,
+        verifyMediaUrlAccessibility: async (rawUrl) => ({
+          accessible: true,
+          normalizedUrl: rawUrl ?? null,
+          statusCode: 200,
+          contentType: 'video/mp4',
+          contentLengthBytes: 12_000_000,
+          expiresAtIso: null,
+          errorCode: null,
+          reason: null,
+        }),
+      }
+    );
+    userBJob.scheduledAt = pastIso;
+    await catchUpStore.saveJob(userBJob);
+
+    const localRouter = Router();
+    localRouter.use(
+      '/test-catchup',
+      createPublishRouter({
+        store: catchUpStore,
+        schedulerSecret,
+        verifyToken: async (token) => {
+          if (token === 'creator-a') return {uid: 'user-ig-1'};
+          if (token === 'creator-b') return {uid: 'user-ig-2'};
+          throw new Error('Unauthorized');
+        },
+        verifyMediaUrlAccessibility: async (rawUrl) => ({
+          accessible: true,
+          normalizedUrl: rawUrl ?? null,
+          statusCode: 200,
+          contentType: 'video/mp4',
+          contentLengthBytes: 12_000_000,
+          expiresAtIso: null,
+          errorCode: null,
+          reason: null,
+        }),
+        instagramAdapter: async ({userId}) => ({
+          platform: 'instagram',
+          status: 'published',
+          postId: `ig_catchup_${userId}`,
+          publishedUrl: `https://www.instagram.com/reel/${userId}/`,
+          errorCode: null,
+          errorMessage: null,
+        }),
+      })
+    );
+
+    const localApp = createApp(localRouter);
+    const localServer = await new Promise<ReturnType<typeof localApp.listen>>((resolve) => {
+      const s = localApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const addr = localServer.address() as AddressInfo;
+
+      // 1. Authenticated user catch-up processes ONLY creator-a's overdue job
+      const unauthCatchUp = await fetch(
+        `http://127.0.0.1:${addr.port}/api/v1/test-catchup/jobs/catch-up`,
+        {method: 'POST'}
+      );
+      assert.equal(unauthCatchUp.status, 401);
+
+      const userACatchUp = await fetch(
+        `http://127.0.0.1:${addr.port}/api/v1/test-catchup/jobs/catch-up`,
+        {
+          method: 'POST',
+          headers: {Authorization: 'Bearer creator-a'},
+        }
+      );
+      assert.equal(userACatchUp.status, 200);
+      const userAJson = (await userACatchUp.json()) as {
+        success: boolean;
+        data: {
+          summary: {scanned: number; published: number};
+          jobs: PublishingJobRecord[];
+        };
+      };
+      assert.equal(userAJson.data.summary.scanned, 1);
+      assert.equal(userAJson.data.summary.published, 1);
+      assert.equal(
+        (await catchUpStore.getJobById(userAJob.jobId))?.overallStatus,
+        'published'
+      );
+      // User B's overdue job must remain untouched by User A's catch-up
+      assert.equal(
+        (await catchUpStore.getJobById(userBJob.jobId))?.overallStatus,
+        'scheduled'
+      );
+
+      // 2. Authorization: Bearer <SCHEDULER_CRON_SECRET> triggers cron tick for remaining due job (User B)
+      const bearerTickRes = await fetch(
+        `http://127.0.0.1:${addr.port}/api/v1/test-catchup/scheduler/tick`,
+        {
+          method: 'POST',
+          headers: {Authorization: `Bearer ${schedulerSecret}`},
+        }
+      );
+      assert.equal(bearerTickRes.status, 200);
+      const bearerJson = (await bearerTickRes.json()) as {
+        success: boolean;
+        data: {scanned: number; published: number};
+      };
+      assert.equal(bearerJson.data.scanned, 1);
+      assert.equal(bearerJson.data.published, 1);
+      assert.equal(
+        (await catchUpStore.getJobById(userBJob.jobId))?.overallStatus,
+        'published'
+      );
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        localServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+
+    // 3. Throttled wake catch-up & graceful stopAndDrain
+    resetSharedSchedulerForTests();
+    let wakeCalls = 0;
+    let tickFinished = false;
+    const wakeHandle = startInstagramBackgroundScheduler({
+      intervalMs: 60_000,
+      runOnStart: false,
+      runTick: async () => {
+        wakeCalls += 1;
+        await new Promise((r) => setTimeout(r, 40));
+        tickFinished = true;
+        return {
+          executedAt: new Date().toISOString(),
+          scanned: 0,
+          processed: 0,
+          published: 0,
+          integrationPending: 0,
+          retried: 0,
+          failed: 0,
+          skippedLocked: 0,
+          outcomes: [],
+        };
+      },
+    });
+    registerSharedBackgroundScheduler(wakeHandle);
+
+    assert.equal(triggerInstagramSchedulerWakeCatchUp('test_wake_1', 20_000), true);
+    assert.equal(triggerInstagramSchedulerWakeCatchUp('test_wake_2', 20_000), false);
+    await wakeHandle.stopAndDrain(1_000);
+    assert.equal(wakeCalls, 1);
+    assert.equal(tickFinished, true);
+    resetSharedSchedulerForTests();
   });
 });
 

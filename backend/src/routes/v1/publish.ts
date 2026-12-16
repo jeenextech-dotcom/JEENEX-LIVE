@@ -45,6 +45,9 @@ import {
   type PublishingStore,
 } from '../../services/publishing/publishingJobService.js';
 import {
+  triggerInstagramSchedulerWakeCatchUp,
+} from '../../services/publishing/backgroundScheduler.js';
+import {
   cancelScheduledPublishingJob,
   createInstagramScheduledJob,
   DEFAULT_SCHEDULE_TIMEZONE,
@@ -339,7 +342,11 @@ function createSchedulerSecretMiddleware(getConfiguredSecret: () => string | und
       return;
     }
 
-    const providedSecret = req.header('x-scheduler-secret')?.trim() ?? '';
+    const bearerHeader = req.header('authorization')?.trim() ?? '';
+    const bearerSecret = bearerHeader.toLowerCase().startsWith('bearer ')
+      ? bearerHeader.slice(7).trim()
+      : '';
+    const providedSecret = req.header('x-scheduler-secret')?.trim() || bearerSecret;
     if (!providedSecret || !constantTimeSecretMatches(providedSecret, expectedSecret)) {
       next(
         new AppError('Invalid or missing X-Scheduler-Secret header.', {
@@ -505,12 +512,37 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
 
   router.get('/jobs', authMiddleware, async (req: Request, res: Response, next: NextFunction) => {
     try {
+      triggerInstagramSchedulerWakeCatchUp('jobs_list');
       const jobs = await store.listJobsByUser(req.authUser!.uid, 50);
       sendSuccess(req, res, {jobs});
     } catch (error) {
       next(error);
     }
   });
+
+  router.post(
+    '/jobs/catch-up',
+    authMiddleware,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const userId = req.authUser!.uid;
+        const summary = await runInstagramScheduledPublishTick({
+          store,
+          instagramAdapter,
+          verifyMediaUrlAccessibility,
+          userId,
+          limit: 10,
+        });
+        const jobs = await store.listJobsByUser(userId, 50);
+        sendSuccess(req, res, {
+          summary: formatCompactTickResponse(summary),
+          jobs,
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
 
   router.get(
     '/jobs/:jobId',

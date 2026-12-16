@@ -9,6 +9,7 @@ import {
   type InstagramUploadTransport,
 } from '../src/services/instagramService.ts';
 import {validatePublishingClient} from '../src/services/mediaValidationService.ts';
+import {submitPublishingJobToBackendOrHonestLocal} from '../src/services/publishingApiService.ts';
 import type {PlatformAccount} from '../src/types/app.ts';
 import type {VideoFileReference} from '../src/types/publishing.ts';
 import {
@@ -304,5 +305,231 @@ test('validatePublishingClient validates scheduled Instagram publishAt (IST), au
   });
   assert.equal(reminderValid.valid, true);
   assert.deepEqual(reminderValid.checks.instagram.errors, []);
+});
+
+test('multi-platform submit prevents orphaned YouTube/Facebook uploading jobs when Instagram scheduling fails', async () => {
+  const originalFetch = globalThis.fetch;
+  const futureScheduleIso = new Date(Date.now() + 3600_000).toISOString();
+
+  const verticalVideo: VideoFileReference = {
+    fileName: 'multi_reel.mp4',
+    mimeType: 'video/mp4',
+    fileSizeBytes: 8_000_000,
+    durationSeconds: 30,
+    width: 1080,
+    height: 1920,
+    aspectRatio: '9:16',
+    storageProvider: 'local_device_reference',
+    deviceMediaId: null,
+  };
+
+  const platforms: Record<'youtube' | 'facebook' | 'instagram', PlatformAccount> = {
+    youtube: {
+      id: 'youtube',
+      name: 'YouTube',
+      status: 'connected',
+      accountHandle: '@JeenexChannel',
+    },
+    facebook: {
+      id: 'facebook',
+      name: 'Facebook',
+      status: 'connected',
+      accountHandle: 'JEENEX Page',
+      accountId: '100200300',
+    },
+    instagram: CONNECTED_IG_ACCOUNT,
+  };
+
+  const baseParams = {
+    userId: 'user-multi-1',
+    idempotencyKey: 'multi_idem_1',
+    mode: 'publish' as const,
+    sourceType: 'short' as const,
+    videoFileReference: verticalVideo,
+    thumbnailReference: null,
+    youtubeContent: {
+      enabled: true,
+      title: 'Multi Reel',
+      description: 'Testing rollback',
+      hashtags: ['#Shorts'],
+      tags: ['shorts'],
+      privacy: 'public' as const,
+    },
+    facebookContent: {
+      enabled: true,
+      pageId: '100200300',
+      title: 'Multi Reel',
+      caption: 'Testing rollback',
+      hashtags: ['#Reels'],
+      publishingType: 'reel' as const,
+    },
+    platforms,
+    backendAuthOverride: {
+      baseUrl: 'https://api.jeenex.test',
+      idToken: 'fake-firebase-token',
+    },
+  };
+
+  try {
+    // Case A: Auto URL check fails in preflight -> POST /jobs MUST NEVER be called
+    const callsCaseA: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      callsCaseA.push(url);
+      if (url.endsWith('/api/v1/publishing/validate-media-url')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              accessible: false,
+              normalizedUrl: null,
+              errorCode: 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+              reason: 'Simulated 404 on temporary HTTPS URL',
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      throw new Error(`Unexpected call in Case A: ${url}`);
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        submitPublishingJobToBackendOrHonestLocal({
+          ...baseParams,
+          instagramContent: {
+            enabled: true,
+            caption: 'IG caption',
+            hashtags: ['#Reels'],
+            shareToFeed: true,
+            publishAt: futureScheduleIso,
+            scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+            scheduleFallback: 'auto',
+            temporaryMediaUrl: 'https://cdn.jeenex.tech/missing.mp4',
+          },
+        }),
+      /Simulated 404/
+    );
+    assert.deepEqual(callsCaseA, ['https://api.jeenex.test/api/v1/publishing/validate-media-url']);
+
+    // Case B: POST /jobs succeeds (creating uploading YT/FB job), then /jobs/schedule fails -> /jobs/:id/cancel MUST run
+    const callsCaseB: string[] = [];
+    const ytProgressEvents: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      callsCaseB.push(url);
+      if (url.endsWith('/api/v1/publishing/validate-media-url')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              accessible: true,
+              normalizedUrl: 'https://cdn.jeenex.tech/reel.mp4',
+              errorCode: null,
+              reason: null,
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.endsWith('/api/v1/publishing/jobs')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              job: {
+                jobId: 'job_yt_fb_orphan_check',
+                userId: 'user-multi-1',
+                sourceType: 'short',
+                videoFileReference: verticalVideo,
+                thumbnailReference: null,
+                youtubeContent: baseParams.youtubeContent,
+                facebookContent: baseParams.facebookContent,
+                instagramContent: {
+                  enabled: false,
+                  caption: '',
+                  hashtags: [],
+                  shareToFeed: true,
+                },
+                platformStatuses: {
+                  youtube: 'uploading',
+                  facebook: 'uploading',
+                  instagram: 'not_selected',
+                },
+                platformPostIds: {youtube: null, facebook: null, instagram: null},
+                publishedUrls: {youtube: null, facebook: null, instagram: null},
+                retryInformation: {
+                  youtube: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+                  facebook: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+                  instagram: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+                },
+                overallStatus: 'publishing',
+                createdAt: new Date().toISOString(),
+                updatedAt: new Date().toISOString(),
+                completedAt: null,
+              },
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.endsWith('/api/v1/publishing/jobs/schedule')) {
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: {message: 'Simulated Instagram schedule persistence failure'},
+          }),
+          {status: 500, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      if (url.endsWith('/api/v1/publishing/jobs/job_yt_fb_orphan_check/cancel')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              job: {
+                jobId: 'job_yt_fb_orphan_check',
+                overallStatus: 'cancelled',
+              },
+            },
+          }),
+          {status: 200, headers: {'Content-Type': 'application/json'}}
+        );
+      }
+      throw new Error(`Unexpected call in Case B: ${url}`);
+    }) as typeof fetch;
+
+    await assert.rejects(
+      () =>
+        submitPublishingJobToBackendOrHonestLocal({
+          ...baseParams,
+          localVideoFile: new File([new Uint8Array(1024)], 'multi_reel.mp4', {
+            type: 'video/mp4',
+          }),
+          instagramContent: {
+            enabled: true,
+            caption: 'IG caption',
+            hashtags: ['#Reels'],
+            shareToFeed: true,
+            publishAt: futureScheduleIso,
+            scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+            scheduleFallback: 'auto',
+            temporaryMediaUrl: 'https://cdn.jeenex.tech/reel.mp4',
+          },
+          onYouTubeProgress: (p) => ytProgressEvents.push(p.phase),
+        }),
+      /Simulated Instagram schedule persistence failure/
+    );
+
+    assert.deepEqual(callsCaseB, [
+      'https://api.jeenex.test/api/v1/publishing/validate-media-url',
+      'https://api.jeenex.test/api/v1/publishing/jobs',
+      'https://api.jeenex.test/api/v1/publishing/jobs/schedule',
+      'https://api.jeenex.test/api/v1/publishing/jobs/job_yt_fb_orphan_check/cancel',
+    ]);
+    assert.equal(ytProgressEvents[ytProgressEvents.length - 1], 'failed');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 

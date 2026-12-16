@@ -87,7 +87,8 @@ function normalizeFirestoreJob(raw: Record<string, unknown>): PublishingJobRecor
 }
 
 export function getBackendApiBaseUrl(): string | null {
-  const raw = (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim();
+  const env = (import.meta as {env?: Record<string, unknown>}).env;
+  const raw = typeof env?.VITE_BACKEND_API_URL === 'string' ? env.VITE_BACKEND_API_URL.trim() : '';
   if (!raw) return null;
   return raw.replace(/\/+$/, '');
 }
@@ -111,6 +112,7 @@ export interface SubmitPublishingJobParams {
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
   onInstagramProgress?: (progress: InstagramUploadProgress) => void;
   onAdditionalJobCreated?: (job: PublishingJobRecord) => void;
+  backendAuthOverride?: {baseUrl: string; idToken: string};
 }
 
 export interface RetryPublishingJobOptions {
@@ -366,10 +368,11 @@ export async function fetchMediaStorageCapabilities(): Promise<MediaStorageCapab
 }
 
 export async function cancelPublishingJobViaBackend(
-  jobId: string
+  jobId: string,
+  authOverride?: {baseUrl: string; idToken: string}
 ): Promise<PublishingJobRecord | null> {
-  const baseUrl = getBackendApiBaseUrl();
-  const idToken = await getCurrentFirebaseIdToken();
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
   if (!baseUrl || !idToken) return null;
 
   const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/${jobId}/cancel`, {
@@ -390,6 +393,43 @@ export async function cancelPublishingJobViaBackend(
   return json.success && json.data?.job ? json.data.job : null;
 }
 
+export async function catchUpDueInstagramJobsViaBackend(
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<{
+  processed: number;
+  published: number;
+  jobs: PublishingJobRecord[];
+} | null> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) return null;
+
+  const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/catch-up`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!response.ok) {
+    return null;
+  }
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: {
+      summary?: {processed?: number; published?: number};
+      jobs?: PublishingJobRecord[];
+    };
+  };
+  if (!json.success || !json.data) {
+    return null;
+  }
+  return {
+    processed: json.data.summary?.processed ?? 0,
+    published: json.data.summary?.published ?? 0,
+    jobs: Array.isArray(json.data.jobs) ? json.data.jobs : [],
+  };
+}
+
 export interface ValidateMediaUrlResult {
   accessible: boolean;
   normalizedUrl: string | null;
@@ -404,10 +444,11 @@ export interface ValidateMediaUrlResult {
 
 export async function validateInstagramScheduleMediaUrlViaBackend(
   temporaryMediaUrl: string,
-  scheduledAt?: string
+  scheduledAt?: string,
+  authOverride?: {baseUrl: string; idToken: string}
 ): Promise<ValidateMediaUrlResult> {
-  const baseUrl = getBackendApiBaseUrl();
-  const idToken = await getCurrentFirebaseIdToken();
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
   if (!baseUrl || !idToken) {
     throw new Error('Backend API sign-in is required to verify HTTPS media URLs.');
   }
@@ -472,9 +513,10 @@ export async function createInstagramScheduledJobViaBackend(params: {
   scheduledAt: string;
   scheduleTimezone: string;
   instagramScheduleFallback: 'auto' | 'reminder';
+  authOverride?: {baseUrl: string; idToken: string};
 }): Promise<PublishingJobRecord> {
-  const baseUrl = getBackendApiBaseUrl();
-  const idToken = await getCurrentFirebaseIdToken();
+  const baseUrl = params.authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = params.authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
   if (!baseUrl || !idToken) {
     throw new Error('Backend API authentication is required for Instagram scheduling.');
   }
@@ -1360,8 +1402,11 @@ function mergeConcurrentUploadJobs(
 export async function submitPublishingJobToBackendOrHonestLocal(
   params: SubmitPublishingJobParams
 ): Promise<PublishingJobRecord> {
-  const baseUrl = getBackendApiBaseUrl();
-  const idToken = await getCurrentFirebaseIdToken();
+  const baseUrl = params.backendAuthOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken =
+    params.backendAuthOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  const authOverride =
+    baseUrl && idToken ? {baseUrl, idToken} : undefined;
   const deviceMediaIds = [
     params.videoFileReference.deviceMediaId,
     params.thumbnailReference?.deviceMediaId,
@@ -1425,6 +1470,7 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       scheduledAt: params.instagramContent.publishAt!,
       scheduleTimezone: params.instagramContent.scheduleTimezone || 'Asia/Kolkata',
       instagramScheduleFallback: scheduleFallback,
+      authOverride,
     });
     await linkDeviceMediaToJob(params.userId, deviceMediaIds, igJob.jobId);
     return igJob;
@@ -1433,6 +1479,36 @@ export async function submitPublishingJobToBackendOrHonestLocal(
   if (baseUrl && idToken) {
     if (isInstagramScheduledPublish && !hasYouTubeOrFacebook) {
       return scheduleInstagramPart('');
+    }
+
+    if (isInstagramScheduledPublish && hasYouTubeOrFacebook) {
+      const scheduledAtMs = Date.parse(params.instagramContent.publishAt ?? '');
+      if (Number.isNaN(scheduledAtMs) || scheduledAtMs - Date.now() < 2 * 60 * 1000) {
+        throw new Error(
+          'Instagram scheduled publish time must be at least 2 minutes in the future.'
+        );
+      }
+      const trimmedUrl = params.instagramContent.temporaryMediaUrl?.trim() || null;
+      const scheduleFallback =
+        params.instagramContent.scheduleFallback ?? (trimmedUrl ? 'auto' : 'reminder');
+      if (scheduleFallback === 'auto') {
+        if (!trimmedUrl) {
+          throw new Error(
+            'Automatic Instagram scheduling requires an accessible direct HTTPS video URL (or switch Instagram Schedule Mode to Scheduled Reminder).'
+          );
+        }
+        const urlCheck = await validateInstagramScheduleMediaUrlViaBackend(
+          trimmedUrl,
+          params.instagramContent.publishAt!,
+          authOverride
+        );
+        if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
+          throw new Error(
+            urlCheck.reason ??
+              'HTTPS media URL is not accessible for automatic Instagram scheduling.'
+          );
+        }
+      }
     }
 
     try {
@@ -1518,8 +1594,69 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           await linkDeviceMediaToJob(params.userId, deviceMediaIds, initialJob.jobId);
 
           if (isInstagramScheduledPublish) {
-            const scheduledIgJob = await scheduleInstagramPart('_ig_sched');
-            params.onAdditionalJobCreated?.(scheduledIgJob);
+            try {
+              const scheduledIgJob = await scheduleInstagramPart('_ig_sched');
+              params.onAdditionalJobCreated?.(scheduledIgJob);
+            } catch (igScheduleError) {
+              // Roll back initialJob so YouTube/Facebook never remain orphaned in 'uploading'
+              let rolledBack = false;
+              try {
+                const cancelled = await cancelPublishingJobViaBackend(
+                  initialJob.jobId,
+                  authOverride
+                );
+                if (cancelled) {
+                  rolledBack = true;
+                }
+              } catch {
+                // Fall back to explicit failure marking below if cancel request failed
+              }
+
+              const rollbackMessage =
+                igScheduleError instanceof Error
+                  ? `Aborted multi-platform submit because Instagram scheduling failed: ${igScheduleError.message}`
+                  : 'Aborted multi-platform submit because Instagram scheduling failed.';
+
+              if (!rolledBack) {
+                await Promise.allSettled([
+                  willUploadYouTubeFromBrowser
+                    ? failYouTubeUploadViaBackend({
+                        jobId: initialJob.jobId,
+                        errorCode: 'MULTI_PLATFORM_INSTAGRAM_SCHEDULE_ABORTED',
+                        errorMessage: rollbackMessage,
+                      })
+                    : Promise.resolve(null),
+                  willUploadFacebookFromBrowser
+                    ? failFacebookUploadViaBackend({
+                        jobId: initialJob.jobId,
+                        errorCode: 'MULTI_PLATFORM_INSTAGRAM_SCHEDULE_ABORTED',
+                        errorMessage: rollbackMessage,
+                      })
+                    : Promise.resolve(null),
+                ]);
+              }
+
+              if (willUploadYouTubeFromBrowser) {
+                params.onYouTubeProgress?.({
+                  phase: 'failed',
+                  percent: 0,
+                  bytesUploaded: 0,
+                  totalBytes: videoFile?.size ?? 0,
+                  message: 'Cancelled because Instagram scheduling failed.',
+                });
+              }
+              if (willUploadFacebookFromBrowser) {
+                params.onFacebookProgress?.({
+                  phase: 'failed',
+                  percent: 0,
+                  bytesUploaded: 0,
+                  totalBytes: videoFile?.size ?? 0,
+                  message: 'Cancelled because Instagram scheduling failed.',
+                });
+              }
+
+              throw igScheduleError;
+            }
           }
 
           if (

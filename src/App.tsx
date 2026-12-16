@@ -78,6 +78,7 @@ import {
 import {
   type BackendStatusCapabilities,
   buildContentLibraryFromJob,
+  catchUpDueInstagramJobsViaBackend,
   disconnectFacebookFromBackend,
   disconnectInstagramFromBackend,
   disconnectYouTubeFromBackend,
@@ -498,8 +499,25 @@ export default function App() {
           fetchRealLiveHistoryFromBackend(),
         ]);
 
-        const mergedJobs = cloudJobs
-          ? mergeJobs(existingOrDefault.publishingJobs, cloudJobs)
+        let effectiveCloudJobs = cloudJobs;
+        const nowMs = Date.now();
+        const hasOverdueScheduledIg = Boolean(
+          effectiveCloudJobs?.some(
+            (job) =>
+              job.platformStatuses.instagram === 'scheduled' &&
+              job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+              Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs)
+          )
+        );
+        if (hasOverdueScheduledIg) {
+          const caughtUp = await catchUpDueInstagramJobsViaBackend().catch(() => null);
+          if (caughtUp && caughtUp.jobs.length > 0) {
+            effectiveCloudJobs = caughtUp.jobs;
+          }
+        }
+
+        const mergedJobs = effectiveCloudJobs
+          ? mergeJobs(existingOrDefault.publishingJobs, effectiveCloudJobs)
           : existingOrDefault.publishingJobs;
         const mappedCloudLiveHistory = (cloudLiveHistory ?? []).map(
           mapLiveSessionHistoryToUiItem
@@ -628,6 +646,66 @@ export default function App() {
 
     return unsubscribe;
   }, []);
+
+  const lastClientCatchUpMsRef = useRef(0);
+  const scheduledIgWakeTargetCount = persisted.publishingJobs.filter(
+    (job) =>
+      job.platformStatuses.instagram === 'scheduled' &&
+      job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+      Boolean(job.scheduledAt)
+  ).length;
+
+  useEffect(() => {
+    if (
+      !persisted.isAuthenticated ||
+      scheduledIgWakeTargetCount === 0 ||
+      !getBackendApiBaseUrl()
+    ) {
+      return;
+    }
+
+    const runCatchUpIfDue = () => {
+      if (document.visibilityState === 'hidden') return;
+      const nowMs = Date.now();
+      const hasDueJob = persisted.publishingJobs.some(
+        (job) =>
+          job.platformStatuses.instagram === 'scheduled' &&
+          job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+          Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs)
+      );
+      if (!hasDueJob) return;
+      if (nowMs - lastClientCatchUpMsRef.current < 45_000) return;
+      lastClientCatchUpMsRef.current = nowMs;
+
+      void catchUpDueInstagramJobsViaBackend()
+        .then((res) => {
+          if (!res || res.jobs.length === 0) return;
+          setPersisted((prev) => {
+            const nextJobs = mergeJobs(prev.publishingJobs, res.jobs);
+            return {
+              ...prev,
+              publishingJobs: nextJobs,
+              contentLibrary: nextJobs.map(buildContentLibraryFromJob),
+            };
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    runCatchUpIfDue();
+    const interval = window.setInterval(runCatchUpIfDue, 60_000);
+    window.addEventListener('focus', runCatchUpIfDue);
+    document.addEventListener('visibilitychange', runCatchUpIfDue);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', runCatchUpIfDue);
+      document.removeEventListener('visibilitychange', runCatchUpIfDue);
+    };
+  }, [
+    persisted.isAuthenticated,
+    persisted.publishingJobs,
+    scheduledIgWakeTargetCount,
+  ]);
 
   useEffect(() => {
     if (!toastMessage) return;
