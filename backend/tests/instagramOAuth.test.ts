@@ -14,6 +14,7 @@ import {
   InMemoryOAuthStateStore,
   INSTAGRAM_LOGIN_SCOPES,
   INSTAGRAM_OAUTH_CALLBACK_PATH,
+  resolveInstagramRedirectUri,
   startInstagramOAuthFlow,
 } from '../src/services/platforms/instagramOAuthService.js';
 import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
@@ -840,6 +841,58 @@ describe('Instagram API with Unified Login OAuth Flow (Facebook Login for Busine
     assert.equal(postCbJson.success, true);
     assert.equal(postCbJson.data.connected, true);
     assert.equal(postCbJson.data.connection.accountName, '@jeenex_business');
+  });
+
+  it('11. Normalizes origin-only INSTAGRAM_OAUTH_REDIRECT_URI and surfaces exact redirect_uri on Meta URL Blocked errors', async () => {
+    const prevRedirectOverride = process.env.INSTAGRAM_OAUTH_REDIRECT_URI;
+    try {
+      process.env.INSTAGRAM_OAUTH_REDIRECT_URI =
+        'https://jeenex-live-backend.onrender.com/?ignored=1#frag';
+      resetEnvCacheForTests();
+      assert.equal(resolveInstagramRedirectUri(), EXPECTED_REDIRECT_URI);
+
+      process.env.INSTAGRAM_OAUTH_REDIRECT_URI = `${EXPECTED_REDIRECT_URI}/`;
+      resetEnvCacheForTests();
+      assert.equal(resolveInstagramRedirectUri(), EXPECTED_REDIRECT_URI);
+    } finally {
+      if (prevRedirectOverride === undefined) {
+        delete process.env.INSTAGRAM_OAUTH_REDIRECT_URI;
+      } else {
+        process.env.INSTAGRAM_OAUTH_REDIRECT_URI = prevRedirectOverride;
+      }
+      resetEnvCacheForTests();
+    }
+
+    const startRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/start`,
+      {
+        method: 'POST',
+        headers: {Authorization: 'Bearer valid-user-1'},
+      }
+    );
+    const startJson = (await startRes.json()) as {data: {authorizeUrl: string}};
+    const state = new URL(startJson.data.authorizeUrl).searchParams.get('state')!;
+
+    const blockedMsg =
+      "URL Blocked: This redirect failed because the redirect URI is not whitelisted in the app's Client OAuth Settings. Make sure Client and Web OAuth Login are on and add all your app domains as Valid OAuth Redirect URIs.";
+
+    const blockedRes = await fetch(
+      `${baseUrl}/api/v1/test-platforms/instagram/oauth/callback?error_code=1349168&error_message=${encodeURIComponent(
+        blockedMsg
+      )}&state=${encodeURIComponent(state)}`,
+      {headers: {Accept: 'text/html'}, redirect: 'manual'}
+    );
+    assert.equal(blockedRes.status, 302);
+    const redirectLocation = new URL(blockedRes.headers.get('location') ?? '');
+    assert.equal(redirectLocation.searchParams.get('instagram_oauth'), 'error');
+    assert.equal(
+      redirectLocation.searchParams.get('oauth_error_code'),
+      'OAUTH_AUTHORIZATION_ERROR'
+    );
+    const errText = redirectLocation.searchParams.get('oauth_error') ?? '';
+    assert.match(errText, /URL Blocked/i);
+    assert.ok(errText.includes(EXPECTED_REDIRECT_URI));
+    assert.match(errText, /Valid OAuth Redirect URIs/i);
   });
 });
 

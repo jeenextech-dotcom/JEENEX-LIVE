@@ -2,6 +2,7 @@ import {FormEvent, useState} from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Check,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -9,7 +10,7 @@ import {
   Mail,
   User,
 } from 'lucide-react';
-import {JeenexLogo, PlatformIcon} from '../components/BrandLogo';
+import {PlatformIcon} from '../components/BrandLogo';
 import {
   GoogleAuthStartResult,
   sendCustomerPasswordReset,
@@ -29,8 +30,8 @@ type AuthTab = 'login' | 'signup' | 'reset';
 function GoogleGLogo() {
   return (
     <svg
-      width="20"
-      height="20"
+      width="18"
+      height="18"
       viewBox="0 0 24 24"
       aria-hidden="true"
       className="shrink-0"
@@ -51,6 +52,32 @@ function GoogleGLogo() {
         fill="#EA4335"
         d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
       />
+    </svg>
+  );
+}
+
+function LiveBroadcastCamIcon() {
+  return (
+    <svg
+      viewBox="0 0 38 30"
+      className="h-6 w-7 shrink-0 sm:h-7 sm:w-8"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M21 5.5C25.5 5.5 29.5 9.5 29.5 14"
+        stroke="#EE2B16"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M23.5 2C29.8 2 34.5 6.7 34.5 13"
+        stroke="#EE2B16"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+      />
+      <rect x="2" y="13" width="17" height="12.5" rx="3" fill="#EE2B16" />
+      <path d="M19 16.5L25.5 13V25.5L19 22V16.5Z" fill="#EE2B16" />
     </svg>
   );
 }
@@ -142,85 +169,99 @@ export function AuthScreen({
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden studio-canvas px-4 py-6 text-slate-100 sm:px-6 lg:px-10">
-      {/* Studio Backdrop Photography + Warm/Cool Broadcast Lighting */}
+    <div className="fixed inset-0 z-10 flex h-dvh w-full items-center justify-center overflow-hidden bg-[#EAF2FF] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5">
+      {/* IMAGE 2: Approved Creator Studio Background with Camera, Ring Light, Phone, Laptop & Orange-Blue Waves */}
       <img
-        src="/src/assets/images/broadcast_talk_desk_1796795143829.jpg"
+        src="/assets/aistudio/Studio_Streaming_Setup_with_Curved_Waves_f9114b35.png"
         alt=""
         aria-hidden="true"
-        className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-35"
-      />
-      <div
-        className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle_at_15%_45%,rgba(255,106,0,0.22),transparent_42%),radial-gradient(circle_at_85%_35%,rgba(0,198,255,0.24),transparent_45%),linear-gradient(180deg,rgba(4,11,29,0.78)_0%,rgba(4,11,29,0.88)_100%)]"
-        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 h-full w-full select-none object-cover object-center"
       />
 
-      {/* Desktop Right Studio Monitor Accent (flanking visual matching Reference 1) */}
-      <aside
-        aria-hidden="true"
-        className="pointer-events-none absolute right-6 top-1/2 hidden -translate-y-1/2 xl:block w-56 rounded-2xl border border-cyan-400/25 bg-[#050E26]/85 p-4 text-center shadow-[0_20px_50px_rgba(0,153,255,0.22)] backdrop-blur-md"
+      {/* IMAGE 1: Approved White Orange-Bordered Login Card */}
+      <main
+        aria-label="JEENEX LIVE Login"
+        className="relative z-10 flex max-h-full w-full max-w-[min(92vw,358px)] flex-col overflow-y-auto overscroll-contain rounded-[24px] border-2 border-[#FF6A00] bg-white/95 px-4 py-[clamp(12px,2.1dvh,20px)] text-[#082454] shadow-[0_18px_48px_rgba(8,36,84,0.18)] backdrop-blur-sm sm:max-w-[404px] sm:rounded-[28px] sm:px-6 sm:py-5"
       >
-        <div className="flex items-center justify-center gap-2.5">
-          <PlatformIcon platform="youtube" size="sm" />
-          <PlatformIcon platform="facebook" size="sm" />
-          <PlatformIcon platform="instagram" size="sm" />
-        </div>
-        <p className="mt-3 font-display text-base font-bold text-white">Go Live</p>
-        <p className="mt-0.5 text-xs font-medium text-slate-300">
-          Upload · Publish Everywhere
-        </p>
-        <div className="mt-3 h-1 w-full rounded-full bg-gradient-to-r from-[#FF6A00] via-cyan-400 to-[#0D6EFD] opacity-75" />
-      </aside>
-
-      {/* Primary Neon-Bordered Studio Auth Card (Desktop & Mobile) */}
-      <main className="auth-neon-card relative z-10 w-full max-w-[450px] rounded-3xl px-5 py-6 sm:px-8 sm:py-7">
-        {/* Top Centered Brand Lockup */}
+        {/* Top Centered Brand Icon, Wordmark & Tagline Banner */}
         <div className="flex flex-col items-center text-center">
-          <JeenexLogo size="md" />
-          <p className="mt-2.5 text-xs font-medium text-slate-300 sm:text-sm">
-            Multi-Platform Creator &amp; Live Studio
-          </p>
-          <h1 className="mt-1 font-display text-xl font-bold tracking-tight text-white sm:text-2xl">
-            {activeTab === 'signup' ? (
-              <>
-                Create Your <span className="text-[#FF7A18]">Studio Account</span>
-              </>
-            ) : activeTab === 'reset' ? (
-              <>
-                Reset Your <span className="text-cyan-300">Password</span>
-              </>
-            ) : (
-              <>
-                One App. <span className="text-[#FF7A18]">Live Everywhere.</span>
-              </>
-            )}
-          </h1>
+          <img
+            src="/jeenex-logo.png"
+            alt="JEENEX LIVE Logo"
+            className="h-[clamp(44px,6.8dvh,60px)] w-[clamp(44px,6.8dvh,60px)] rounded-2xl object-contain drop-shadow-[0_4px_10px_rgba(15,23,42,0.12)]"
+          />
+
+          <div className="mt-[clamp(4px,0.7dvh,8px)] flex items-center justify-center gap-1.5">
+            <h1 className="font-display text-[clamp(23px,3.4dvh,30px)] font-bold italic leading-none tracking-tight">
+              <span className="text-[#082454]">JEENEX </span>
+              <span className="text-[#EE2B16]">LIVE</span>
+            </h1>
+            <LiveBroadcastCamIcon />
+          </div>
+
+          <div className="mt-[clamp(4px,0.7dvh,7px)] flex w-full items-center justify-center gap-2">
+            <span className="h-[1.5px] max-w-[28px] flex-1 bg-[#FF6A00] sm:max-w-[36px]" aria-hidden="true" />
+            <p className="whitespace-nowrap text-[11px] font-bold tracking-tight text-[#082454] sm:text-[13px]">
+              {activeTab === 'signup'
+                ? 'Create Your Creator Studio Account'
+                : activeTab === 'reset'
+                  ? 'Reset Your Account Password'
+                  : 'Multi-Platform Creator & Live Studio'}
+            </p>
+            <span className="h-[1.5px] max-w-[28px] flex-1 bg-[#FF6A00] sm:max-w-[36px]" aria-hidden="true" />
+          </div>
+
+          <div className="mt-[clamp(6px,1dvh,10px)] inline-flex -skew-x-12 items-center justify-center rounded-[5px] border-x-[3px] border-[#FF6A00] bg-gradient-to-r from-[#042352] via-[#08377A] to-[#042352] px-4 py-[clamp(4px,0.7dvh,6px)] shadow-sm sm:px-6">
+            <span className="skew-x-12 whitespace-nowrap font-display text-[13.5px] font-bold tracking-tight sm:text-[16px]">
+              <span className="text-white">One App. </span>
+              <span className="italic text-[#FFC107]">Live Everywhere.</span>
+            </span>
+          </div>
+
+          {/* Connected Platform Icons Row */}
+          <div className="mt-[clamp(7px,1.2dvh,12px)] flex w-full items-center justify-center gap-3 sm:gap-3.5">
+            <span className="h-px max-w-[44px] flex-1 bg-slate-300" aria-hidden="true" />
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <PlatformIcon platform="youtube" size="sm" />
+              <PlatformIcon platform="facebook" size="sm" />
+              <PlatformIcon platform="instagram" size="sm" />
+            </div>
+            <span className="h-px max-w-[44px] flex-1 bg-slate-300" aria-hidden="true" />
+          </div>
         </div>
 
-        {/* Crisp White Google Sign-In Button + OR Divider */}
+        {/* Continue with Google Button + OR Divider */}
         {activeTab !== 'reset' && (
           <>
             <button
               type="button"
               onClick={() => void handleContinueWithGoogle()}
               disabled={isChecking}
-              className="mt-5 flex h-11 w-full items-center justify-center gap-3 rounded-xl bg-white px-5 text-sm font-bold text-slate-900 shadow-[0_8px_24px_rgba(255,255,255,0.14)] transition-transform hover:-translate-y-0.5 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 disabled:opacity-60 cursor-pointer"
+              className="mt-[clamp(9px,1.5dvh,14px)] flex h-[clamp(38px,5.3dvh,44px)] w-full cursor-pointer items-center justify-center gap-2.5 rounded-full border border-slate-200 bg-white px-4 text-[13.5px] font-bold text-[#0F172A] shadow-[0_3px_10px_rgba(15,23,42,0.08)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF] disabled:opacity-60 sm:text-[15px]"
             >
               <GoogleGLogo />
               <span>Continue with Google</span>
             </button>
 
-            <div className="my-4 flex items-center gap-3">
-              <div className="h-px flex-1 bg-white/15" />
-              <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
+            <div className="my-[clamp(6px,1.1dvh,11px)] flex items-center gap-2.5">
+              <div className="h-px flex-1 bg-slate-300" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#082454]">
                 OR
               </span>
-              <div className="h-px flex-1 bg-white/15" />
+              <div className="h-px flex-1 bg-slate-300" />
             </div>
           </>
         )}
 
-        <form onSubmit={(e) => void handleEmailSubmit(e)} className="mt-3 space-y-3">
+        {/* Email / Password Auth Form */}
+        <form
+          onSubmit={(e) => void handleEmailSubmit(e)}
+          className={
+            activeTab === 'reset'
+              ? 'mt-3 space-y-[clamp(8px,1.2dvh,12px)]'
+              : 'space-y-[clamp(7px,1.1dvh,11px)]'
+          }
+        >
           {activeTab === 'signup' && (
             <div>
               <label htmlFor="auth-name" className="sr-only">
@@ -228,7 +269,7 @@ export function AuthScreen({
               </label>
               <div className="relative">
                 <User
-                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600"
                   aria-hidden="true"
                 />
                 <input
@@ -240,7 +281,7 @@ export function AuthScreen({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Full Name or Creator Brand"
-                  className="studio-input h-11 w-full rounded-xl pl-10 pr-3.5 text-sm"
+                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
                 />
               </div>
             </div>
@@ -252,7 +293,7 @@ export function AuthScreen({
             </label>
             <div className="relative">
               <Mail
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600"
                 aria-hidden="true"
               />
               <input
@@ -263,7 +304,7 @@ export function AuthScreen({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Email Address"
-                className="studio-input h-11 w-full rounded-xl pl-10 pr-3.5 text-sm"
+                className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
               />
             </div>
           </div>
@@ -275,7 +316,7 @@ export function AuthScreen({
               </label>
               <div className="relative">
                 <Lock
-                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-600"
                   aria-hidden="true"
                 />
                 <input
@@ -287,13 +328,13 @@ export function AuthScreen({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Password"
-                  className="studio-input h-11 w-full rounded-xl pl-10 pr-10 text-sm"
+                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-10 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword((prev) => !prev)}
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-lg text-slate-700 hover:bg-slate-100"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -305,16 +346,23 @@ export function AuthScreen({
             </div>
           )}
 
-          {/* Keep me signed in + Forgot Password row */}
+          {/* Keep me signed in + Forgot Password? */}
           {activeTab !== 'reset' && (
-            <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={keepSignedIn}
-                  onChange={(e) => setKeepSignedIn(e.target.checked)}
-                  className="h-4 w-4 rounded border-cyan-400/40 bg-[#040B1D] accent-[#FF6A00] cursor-pointer"
-                />
+            <div className="flex items-center justify-between gap-2 text-[12px] sm:text-[13px]">
+              <label className="inline-flex cursor-pointer select-none items-center gap-2 py-0.5 font-semibold text-[#0F172A]">
+                <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
+                  <input
+                    type="checkbox"
+                    checked={keepSignedIn}
+                    onChange={(e) => setKeepSignedIn(e.target.checked)}
+                    className="peer h-4 w-4 cursor-pointer appearance-none rounded-[4px] border border-slate-300 bg-white checked:border-[#FF6A00] checked:bg-[#FF6A00] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6A00]/40"
+                  />
+                  <Check
+                    className="pointer-events-none absolute h-3 w-3 text-white opacity-0 peer-checked:opacity-100"
+                    strokeWidth={3}
+                    aria-hidden="true"
+                  />
+                </span>
                 <span>Keep me signed in</span>
               </label>
 
@@ -322,60 +370,54 @@ export function AuthScreen({
                 <button
                   type="button"
                   onClick={() => switchTab('reset')}
-                  className="font-semibold text-cyan-300 hover:text-cyan-200 hover:underline cursor-pointer"
+                  className="cursor-pointer whitespace-nowrap py-0.5 font-bold text-[#0066FF] hover:text-[#0052CC] hover:underline"
                 >
-                  <span className="hidden sm:inline">Forgot Password?</span>
-                  <span className="sm:hidden">Forgot?</span>
+                  Forgot Password?
                 </button>
               )}
             </div>
           )}
 
-          {/* Primary Orange CTA */}
+          {/* Primary Orange Login / Sign Up / Reset Button */}
           <button
             type="submit"
             disabled={isChecking}
-            className="btn-studio-orange flex h-11 w-full items-center justify-center rounded-xl px-5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+            className="flex h-[clamp(40px,5.4dvh,45px)] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-gradient-to-b from-[#FF7B00] to-[#FF5500] px-5 text-[15px] font-bold text-white shadow-[0_6px_18px_rgba(255,95,0,0.34)] transition-[filter,transform] hover:brightness-105 active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6A00] disabled:opacity-60 sm:text-base"
           >
-            {isChecking ? (
-              activeTab === 'signup' ? (
-                'Creating Account...'
-              ) : activeTab === 'reset' ? (
-                'Sending Reset Link...'
-              ) : (
-                'Signing In...'
-              )
-            ) : activeTab === 'signup' ? (
-              'Create Studio Account'
-            ) : activeTab === 'reset' ? (
-              'Send Password Reset Link'
-            ) : (
-              <>
-                <span className="hidden sm:inline">Login to Creator Studio</span>
-                <span className="sm:hidden">Login</span>
-              </>
-            )}
+            <span>
+              {isChecking
+                ? activeTab === 'signup'
+                  ? 'Creating Account...'
+                  : activeTab === 'reset'
+                    ? 'Sending Reset Link...'
+                    : 'Signing In...'
+                : activeTab === 'signup'
+                  ? 'Create Account'
+                  : activeTab === 'reset'
+                    ? 'Send Reset Link'
+                    : 'Login'}
+            </span>
+            {!isChecking && <ArrowRight className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />}
           </button>
 
-          {/* Bottom Switch Action */}
+          {/* Sign Up / Back to Login Switch */}
           {activeTab === 'reset' ? (
             <button
               type="button"
               onClick={() => switchTab('login')}
-              className="flex h-10 w-full items-center justify-center rounded-xl border border-white/15 bg-white/5 text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+              className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#082454] hover:bg-slate-100"
             >
               Back to Login
             </button>
           ) : (
-            <p className="pt-1 text-center text-xs text-slate-300">
+            <p className="text-center text-[12px] font-semibold text-[#082454] sm:text-[13px]">
               {activeTab === 'login' ? (
                 <>
-                  <span className="hidden sm:inline">Don&apos;t have an account? </span>
-                  <span className="sm:hidden">New to JEENEX LIVE? </span>
+                  New to JEENEX LIVE?{' '}
                   <button
                     type="button"
                     onClick={() => switchTab('signup')}
-                    className="font-bold text-[#FF7A18] hover:underline cursor-pointer"
+                    className="cursor-pointer font-bold text-[#FF5E00] hover:underline"
                   >
                     Sign Up
                   </button>
@@ -386,7 +428,7 @@ export function AuthScreen({
                   <button
                     type="button"
                     onClick={() => switchTab('login')}
-                    className="font-bold text-[#FF7A18] hover:underline cursor-pointer"
+                    className="cursor-pointer font-bold text-[#FF5E00] hover:underline"
                   >
                     Login
                   </button>
@@ -396,29 +438,30 @@ export function AuthScreen({
           )}
         </form>
 
+        {/* Auth Feedback States */}
         {authSuccess && (
           <div
             role="status"
-            className="mt-4 flex items-start gap-2.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 p-3.5 text-left"
+            className="mt-2.5 flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 p-2.5 text-left"
           >
             <CheckCircle2
-              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400"
+              className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
               aria-hidden="true"
             />
-            <p className="text-xs leading-relaxed text-emerald-100">{authSuccess}</p>
+            <p className="text-xs font-medium leading-snug text-emerald-950">{authSuccess}</p>
           </div>
         )}
 
         {authError && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#E53935]/45 bg-[#E53935]/15 p-3.5 text-left"
+            className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 p-2.5 text-left"
           >
             <AlertCircle
-              className="mt-0.5 h-4 w-4 shrink-0 text-rose-400"
+              className="mt-0.5 h-4 w-4 shrink-0 text-rose-700"
               aria-hidden="true"
             />
-            <p className="text-xs leading-relaxed text-rose-100">{authError}</p>
+            <p className="text-xs font-medium leading-snug text-rose-950">{authError}</p>
           </div>
         )}
 
@@ -426,37 +469,28 @@ export function AuthScreen({
           <div
             role="status"
             aria-live="polite"
-            className="mt-4 rounded-2xl border border-amber-400/30 bg-[#040B1D]/85 p-4 text-left"
+            className="mt-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-slate-900"
           >
-            <div className="flex items-start gap-2.5">
+            <div className="flex items-start gap-2">
               <AlertCircle
-                className="mt-0.5 h-4 w-4 shrink-0 text-amber-400"
+                className="mt-0.5 h-4 w-4 shrink-0 text-amber-700"
                 aria-hidden="true"
               />
               <div className="min-w-0">
-                <p className="font-display text-sm font-bold text-white">
+                <p className="font-display text-xs font-bold text-slate-900">
                   Development Mode · Firebase Auth Not Configured
                 </p>
-                <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                <p className="mt-0.5 text-[11px] leading-snug text-slate-700">
                   {devNotice.message}
                 </p>
               </div>
             </div>
 
-            <ul className="mt-3 space-y-1.5 border-t border-white/10 pt-3 text-[11px] leading-relaxed text-slate-300">
-              {devNotice.requiredSetup.map((item) => (
-                <li key={item} className="flex items-start gap-2">
-                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF6A00]" aria-hidden="true" />
-                  <span>{item}</span>
-                </li>
-              ))}
-            </ul>
-
-            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+            <div className="mt-2.5 flex gap-2">
               <button
                 type="button"
                 onClick={onEnterPrototypePreview}
-                className="btn-studio-orange inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#FF6A00] px-3 text-xs font-bold text-white hover:brightness-105"
               >
                 <span>Open Local Preview</span>
                 <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -464,7 +498,7 @@ export function AuthScreen({
               <button
                 type="button"
                 onClick={() => setDevNotice(null)}
-                className="inline-flex h-10 items-center justify-center rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                className="inline-flex h-9 cursor-pointer items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
                 Dismiss
               </button>
@@ -472,21 +506,21 @@ export function AuthScreen({
           </div>
         )}
 
-        {/* Official Credit Footer Integrated Inside Card Bottom (Reference 1) */}
-        <footer className="mt-6 border-t border-white/10 pt-4 text-center">
-          <p className="hidden sm:block text-[11px] font-medium text-slate-300">
-            Created by <span className="font-bold text-white">JEENEX.TECH</span>
-            <span className="mx-2 text-slate-500">|</span>
-            Developed by <span className="font-bold text-white">JITENDRA GOVIND GOAR</span>
-          </p>
-          <div className="sm:hidden space-y-0.5 text-[11px] font-medium text-slate-300">
-            <p>
-              Created by <span className="font-bold text-white">JEENEX.TECH</span>
-            </p>
-            <p>
-              Developed by <span className="font-bold text-white">JITENDRA GOVIND GOAR</span>
-            </p>
+        {/* Integrated Credit Footer (Inside Card, Always Visible Without Scroll) */}
+        <footer className="mt-[clamp(8px,1.5dvh,14px)] border-t border-slate-200 pt-[clamp(6px,1.2dvh,10px)] text-center">
+          <div className="flex items-center justify-center gap-2">
+            <span className="h-[1.5px] w-6 bg-[#FF6A00] sm:w-9" aria-hidden="true" />
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#082454] sm:text-xs">
+              <span>Create by</span>
+              <span className="inline-flex -skew-x-12 items-center rounded-[4px] bg-[#052555] px-2 py-0.5 text-white">
+                <span className="skew-x-12 font-bold italic tracking-wide">JEENEX.TECH</span>
+              </span>
+            </div>
+            <span className="h-[1.5px] w-6 bg-[#FF6A00] sm:w-9" aria-hidden="true" />
           </div>
+          <p className="mt-0.5 text-[11px] font-bold text-[#082454] sm:mt-1 sm:text-[13px]">
+            Develop by Jitendra Govind Goar
+          </p>
         </footer>
       </main>
     </div>

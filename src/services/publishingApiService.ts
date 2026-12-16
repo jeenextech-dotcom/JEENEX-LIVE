@@ -2496,6 +2496,8 @@ export interface BackendStatusCapabilities {
   facebookCustomScopesConfigured: boolean;
   facebookAuthMode: 'business_config' | 'custom_scopes' | 'scope_fallback';
   effectiveFacebookScopes: string[];
+  instagramOAuthEnabled?: boolean;
+  instagramRedirectUri?: string | null;
 }
 
 export async function fetchBackendStatusCapabilities(): Promise<BackendStatusCapabilities | null> {
@@ -2536,6 +2538,11 @@ export async function fetchBackendStatusCapabilities(): Promise<BackendStatusCap
       effectiveFacebookScopes: Array.isArray(caps.effectiveFacebookScopes)
         ? caps.effectiveFacebookScopes
         : [],
+      instagramOAuthEnabled: Boolean(caps.instagramOAuthEnabled),
+      instagramRedirectUri:
+        typeof caps.instagramRedirectUri === 'string'
+          ? caps.instagramRedirectUri
+          : null,
     };
   } catch {
     return null;

@@ -111,6 +111,11 @@ export function resolveInstagramRedirectUri(fallbackRequestOrigin?: string): str
         }
       );
     }
+    parsed.search = '';
+    parsed.hash = '';
+    if (parsed.pathname === '/' || parsed.pathname === '') {
+      return `${parsed.origin}${INSTAGRAM_OAUTH_CALLBACK_PATH}`;
+    }
     return parsed.toString().replace(/\/+$/, '');
   }
 
@@ -641,6 +646,12 @@ export async function startInstagramOAuthFlow(
   authorizeUrl.searchParams.set('auth_type', 'rerequest');
   authorizeUrl.searchParams.set('state', state);
 
+  logger.info('Instagram Unified Login OAuth flow started', {
+    userId: input.userId,
+    redirectUri,
+    usingConfigId: true,
+  });
+
   return {
     authorizeUrl: authorizeUrl.toString(),
     redirectUri,
@@ -660,6 +671,7 @@ export interface HandleInstagramCallbackInput {
   errorMessage?: string;
   cookieNonce?: string;
   deliveryMethod?: 'query' | 'post' | 'fragment';
+  fallbackRequestOrigin?: string;
 }
 
 export interface HandleInstagramCallbackOptions {
@@ -951,6 +963,12 @@ export async function handleInstagramOAuthCallback(
         // Keep default return origin
       }
     }
+    let activeRedirectUri = INSTAGRAM_OAUTH_CALLBACK_PATH;
+    try {
+      activeRedirectUri = resolveInstagramRedirectUri(input.fallbackRequestOrigin);
+    } catch {
+      // Keep callback path fallback if public origin is not statically configured
+    }
     const rawErrCode = (input.error ?? input.errorCode ?? '').trim().toLowerCase();
     const combinedDesc =
       `${input.errorDescription ?? ''} ${input.errorMessage ?? ''} ${input.errorReason ?? ''} ${input.error ?? ''} ${input.errorCode ?? ''}`.toLowerCase();
@@ -961,6 +979,12 @@ export async function handleInstagramOAuthCallback(
       combinedDesc.includes('not accessible right now') ||
       combinedDesc.includes('not currently accessible') ||
       rawErrCode === '1349048';
+    const isUrlBlocked =
+      combinedDesc.includes('url blocked') ||
+      combinedDesc.includes('not whitelisted') ||
+      combinedDesc.includes('valid oauth redirect uris') ||
+      combinedDesc.includes('redirect_uri_not_whitelisted') ||
+      rawErrCode === '1349168';
     const errorCode = isAppNotActive
       ? 'META_APP_NOT_ACTIVE'
       : rawErrCode === 'access_denied'
@@ -968,13 +992,17 @@ export async function handleInstagramOAuthCallback(
         : 'OAUTH_AUTHORIZATION_ERROR';
     const userMessage = isAppNotActive
       ? 'Meta returned "App Not Active" for this Meta App. Switch the Meta App to Live Mode (or add this account under App Roles -> Testers/Developers) and check Pending Actions / Data Use Checkup in Meta App Dashboard.'
-      : sanitizeMetaErrorReason(
-          input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
-        );
+      : isUrlBlocked
+        ? `URL Blocked: Meta rejected Instagram redirect_uri (${activeRedirectUri}). Add this exact URL to Meta App Dashboard -> Facebook Login for Business -> Settings -> Valid OAuth Redirect URIs, enable Client & Web OAuth Login, and add its domain to App Domains.`
+        : sanitizeMetaErrorReason(
+            input.errorDescription ?? input.errorMessage ?? input.errorReason ?? input.error
+          );
     logger.warn('Instagram OAuth callback returned provider error', {
       errorCode,
       metaErrorCode: input.errorCode?.trim() || null,
       reason: input.errorReason?.trim() || rawErrCode,
+      isUrlBlocked,
+      redirectUri: activeRedirectUri,
     });
     return {
       ok: false,

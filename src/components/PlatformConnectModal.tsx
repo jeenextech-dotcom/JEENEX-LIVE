@@ -1,7 +1,9 @@
 import {FormEvent, useEffect, useState} from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   Loader2,
   RefreshCw,
@@ -76,12 +78,14 @@ export function PlatformConnectModal({
   const [isStartingOAuth, setIsStartingOAuth] = useState(false);
   const [selectingPageId, setSelectingPageId] = useState<string | null>(null);
   const [oauthError, setOauthError] = useState<string | null>(null);
+  const [copiedRedirectUri, setCopiedRedirectUri] = useState(false);
 
   useEffect(() => {
     setOauthError(null);
     setIsStartingOAuth(false);
     setSelectingPageId(null);
     setHandleInput('');
+    setCopiedRedirectUri(false);
   }, [platform?.id, platform === null]);
 
   if (!platform) return null;
@@ -109,6 +113,13 @@ export function PlatformConnectModal({
         activeInstagramError.includes('INVALID_OAUTH_STATE') ||
         activeInstagramError.includes('OAUTH_CSRF_MISMATCH'))
   );
+  const isInstagramUrlBlockedError = Boolean(
+    activeInstagramError &&
+      /url blocked|not whitelisted|valid oauth redirect uris|redirect_uri/i.test(
+        activeInstagramError
+      )
+  );
+  const instagramRedirectUriHint = backendCapabilities?.instagramRedirectUri ?? null;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -485,6 +496,47 @@ export function PlatformConnectModal({
               >
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
                 <span>{oauthError}</span>
+              </div>
+            )}
+
+            {isInstagramUrlBlockedError && instagramRedirectUriHint && (
+              <div className="space-y-2 rounded-xl border border-cyan-400/35 bg-[#050D22]/90 p-3 text-[11px] leading-relaxed text-slate-200">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-cyan-200">
+                    Instagram Valid OAuth Redirect URI
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard
+                        ?.writeText(instagramRedirectUriHint)
+                        .then(() => {
+                          setCopiedRedirectUri(true);
+                          window.setTimeout(() => setCopiedRedirectUri(false), 2000);
+                        })
+                        .catch(() => undefined);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                  >
+                    {copiedRedirectUri ? (
+                      <>
+                        <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                        Copied
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3 w-3" aria-hidden="true" />
+                        Copy URI
+                      </>
+                    )}
+                  </button>
+                </div>
+                <code className="block break-all rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 font-mono text-[11px] text-cyan-100">
+                  {instagramRedirectUriHint}
+                </code>
+                <p className="text-slate-300">
+                  In Meta App Dashboard → <strong className="text-white">Facebook Login for Business → Settings</strong>, enable <strong className="text-white">Client OAuth Login</strong> &amp; <strong className="text-white">Web OAuth Login</strong>, add this exact URL to <strong className="text-white">Valid OAuth Redirect URIs</strong>, and add its domain under <strong className="text-white">App Settings → Basic → App Domains</strong>.
+                </p>
               </div>
             )}
 

@@ -17,7 +17,7 @@
   body {
     background-color: #040b1d;
     color: #f1f5f9;
-    min-height: 100vh;
+    min-height: 100dvh;
   }
 
   h1, h2, h3, h4, .font-display {

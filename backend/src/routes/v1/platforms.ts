@@ -261,6 +261,9 @@ export function createPlatformsRouter(
         return;
       }
 
+      const host = req.get('host');
+      const fallbackRequestOrigin = host ? `${req.protocol}://${host}` : undefined;
+
       const result = await handleInstagramOAuthCallback(
         {
           code,
@@ -276,6 +279,7 @@ export function createPlatformsRouter(
               : hashChecked === '1'
                 ? 'fragment'
                 : 'query',
+          fallbackRequestOrigin,
         },
         {
           stateStore: deps.stateStore,
