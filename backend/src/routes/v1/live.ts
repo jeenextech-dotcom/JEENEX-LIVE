@@ -1,4 +1,4 @@
-import {Router, type NextFunction, type Request, type Response} from 'express';
+import express, {Router, type NextFunction, type Request, type Response} from 'express';
 import {z} from 'zod';
 import {
   createFirebaseAuthMiddleware,
@@ -27,6 +27,7 @@ const startLiveSessionSchema = z
     title: z.string().trim().min(1).max(100),
     description: z.string().max(5000).default(''),
     resolution: z.enum(['480p', '720p', '1080p']).default('720p'),
+    aspectRatio: z.enum(['9:16', '16:9']).default('16:9'),
     privacyStatus: z.enum(['public', 'unlisted', 'private']).default('public'),
     facebookPageId: z.string().trim().max(120).nullable().optional(),
     platforms: z
@@ -87,11 +88,38 @@ export function createLiveRouter(deps: LiveRouterDependencies = {}): Router {
           title: body.title,
           description: body.description,
           resolution: body.resolution,
+          aspectRatio: body.aspectRatio,
           privacyStatus: body.privacyStatus,
           facebookPageId: body.facebookPageId,
           platforms: body.platforms,
         });
         sendSuccess(req, res, started, 201);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/sessions/:sessionId/thumbnail',
+    authMiddleware,
+    validateRequest({params: sessionParamsSchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
+      limit: '4mb',
+    }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {sessionId} = req.params as z.infer<typeof sessionParamsSchema>;
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = req.header('content-type') ?? '';
+        const outcomes = await coordinator.applyLiveSessionThumbnail(
+          req.authUser!.uid,
+          sessionId,
+          rawBody,
+          contentType
+        );
+        sendSuccess(req, res, outcomes);
       } catch (error) {
         next(error);
       }

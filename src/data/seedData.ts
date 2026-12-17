@@ -57,6 +57,8 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
   cameraEnabled: true,
   quality: 'High (HD)',
   resolution: '1080p',
+  aspectRatio: '16:9',
+  liveThumbnail: null,
   selectedPlatforms: {
     youtube: true,
     facebook: true,

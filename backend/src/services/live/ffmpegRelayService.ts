@@ -40,6 +40,7 @@ export interface StartLiveRelayInput {
   sessionId: string;
   targets: LiveRelayTarget[];
   resolution?: '480p' | '720p' | '1080p';
+  aspectRatio?: '9:16' | '16:9';
   bitrateKbps?: number;
   onExit?: (info: {code: number | null; signal: string | null; error: string | null}) => void;
 }
@@ -164,6 +165,7 @@ export async function detectFfmpegRelayCapabilities(
 export function buildFfmpegRtmpArgs(input: {
   targets: LiveRelayTarget[];
   resolution: '480p' | '720p' | '1080p';
+  aspectRatio?: '9:16' | '16:9';
   bitrateKbps: number;
   teeSupported: boolean;
 }): string[] {
@@ -178,6 +180,16 @@ export function buildFfmpegRtmpArgs(input: {
 
   const maxWidth =
     input.resolution === '1080p' ? 1920 : input.resolution === '720p' ? 1280 : 854;
+  const videoFilter =
+    input.aspectRatio === '9:16'
+      ? (() => {
+          const targetW =
+            input.resolution === '1080p' ? 1080 : input.resolution === '720p' ? 720 : 480;
+          const targetH =
+            input.resolution === '1080p' ? 1920 : input.resolution === '720p' ? 1280 : 854;
+          return `scale=w=${targetW}:h=${targetH}:force_original_aspect_ratio=increase,crop=${targetW}:${targetH},setsar=1`;
+        })()
+      : `scale=w='trunc(min(${maxWidth},iw)/2)*2':h=-2:force_original_aspect_ratio=decrease`;
   const clampedBitrate = Math.min(Math.max(input.bitrateKbps, 800), 6000);
   const bufSize = clampedBitrate * 2;
 
@@ -194,7 +206,7 @@ export function buildFfmpegRtmpArgs(input: {
     '-map',
     '0:a:0?',
     '-vf',
-    `scale=w='trunc(min(${maxWidth},iw)/2)*2':h=-2:force_original_aspect_ratio=decrease`,
+    videoFilter,
     '-c:v',
     'libx264',
     '-preset',
@@ -272,6 +284,7 @@ export class LiveRelayProcessManager {
     const args = buildFfmpegRtmpArgs({
       targets: input.targets,
       resolution,
+      aspectRatio: input.aspectRatio ?? '16:9',
       bitrateKbps,
       teeSupported: caps.teeSupported,
     });

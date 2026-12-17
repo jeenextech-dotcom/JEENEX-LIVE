@@ -160,10 +160,11 @@ export function PlatformContentEditors({
     ? validateScheduledPublishTime(instagram.publishAt, {hasInstagram: true})
     : null;
   const igScheduleMode: 'auto' | 'reminder' =
-    instagram.scheduleFallback ??
-    (instagram.temporaryMediaUrl?.trim() ? 'auto' : 'reminder');
+    instagram.scheduleFallback ?? 'auto';
   const igClientUrlCheck =
-    instagram.publishAt && igScheduleMode === 'auto'
+    instagram.publishAt &&
+    igScheduleMode === 'auto' &&
+    instagram.temporaryMediaUrl?.trim()
       ? validateTemporaryMediaUrlClient(instagram.temporaryMediaUrl)
       : null;
 
@@ -899,7 +900,7 @@ export function PlatformContentEditors({
                             : 'text-slate-300 hover:bg-white/5 hover:text-white'
                         }`}
                       >
-                        Auto Publish (HTTPS URL)
+                        Auto Publish
                       </button>
                       <button
                         type="button"
@@ -925,7 +926,7 @@ export function PlatformContentEditors({
                   {igScheduleMode === 'auto' ? (
                     <div className="space-y-1.5">
                       <label className="block text-[11px] font-semibold text-slate-300">
-                        Public HTTPS MP4/MOV Video URL (for unattended auto-publish)
+                        Optional Public HTTPS MP4/MOV URL (uses selected device video if blank)
                       </label>
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <input
@@ -940,7 +941,7 @@ export function PlatformContentEditors({
                               scheduleFallback: 'auto',
                             });
                           }}
-                          placeholder="https://cdn.example.com/reels/my_reel.mp4"
+                          placeholder="Leave blank to schedule selected device file, or paste https://..."
                           className="studio-input h-9 flex-1 rounded-lg px-2.5 text-xs"
                         />
                         <button
@@ -980,17 +981,17 @@ export function PlatformContentEditors({
                         </p>
                       ) : igClientUrlCheck && !igClientUrlCheck.valid ? (
                         <p className="text-[11px] text-amber-200">
-                          {igClientUrlCheck.reason} Or switch to &ldquo;Scheduled Reminder&rdquo; if uploading from your device.
+                          {igClientUrlCheck.reason} Leave blank to use your selected device video, or switch to &ldquo;Scheduled Reminder&rdquo;.
                         </p>
                       ) : (
                         <p className="text-[11px] text-slate-400">
-                          Meta Graph API fetches this HTTPS URL automatically at your scheduled IST/local time, even if you close the app.
+                          Auto Publish stages your selected video &amp; cover and publishes at the scheduled IST/local time automatically. If the free server restarts and clears temporary storage, reopening JEENEX LIVE on this device re-stages and completes it automatically.
                         </p>
                       )}
                     </div>
                   ) : (
                     <p className="text-[11px] text-cyan-200/90">
-                      Local device videos cannot be fetched unattended after you close your browser. JEENEX LIVE saves this as a Scheduled Reminder in Content &amp; History so you can publish your local file in one tap at the scheduled time.
+                      JEENEX LIVE saves this as a Scheduled Reminder in Content &amp; History so you can trigger one-tap Instagram publishing at your scheduled time.
                     </p>
                   )}
 

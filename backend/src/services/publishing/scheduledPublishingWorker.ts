@@ -14,6 +14,11 @@ import type {
 import {AppError, NotFoundError, ValidationError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 import {
+  buildEphemeralInstagramDeliveryUrl,
+  deleteEphemeralInstagramMediaForJob,
+  getStagedEphemeralMediaForJob,
+} from '../media/ephemeralMediaRelayService.js';
+import {
   checkHttpsMediaUrlAccessibility,
   type MediaUrlAccessibilityOptions,
   type MediaUrlAccessibilityResult,
@@ -21,6 +26,7 @@ import {
 import {
   publishToInstagram,
   type InstagramPublishInput,
+  type InstagramPublishOptions,
 } from '../platforms/instagramPublishingService.js';
 import {validateInstagramPublishing} from './mediaValidationService.js';
 import {
@@ -42,6 +48,7 @@ const NON_RETRYABLE_INSTAGRAM_ERROR_CODES = new Set([
   'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
   'INSTAGRAM_MEDIA_URL_EXPIRED',
   'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+  'INSTAGRAM_STAGED_MEDIA_MISSING',
   'INSTAGRAM_TOKEN_DECRYPT_FAILED',
   'INSTAGRAM_VALIDATION_FAILED',
   'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
@@ -53,7 +60,8 @@ const NON_RETRYABLE_INSTAGRAM_ERROR_CODES = new Set([
 ]);
 
 export type InstagramPublishAdapter = (
-  input: InstagramPublishInput
+  input: InstagramPublishInput,
+  options?: InstagramPublishOptions
 ) => Promise<PlatformPublishOutcome>;
 
 export type MediaUrlAccessibilityChecker = (
@@ -94,6 +102,11 @@ export interface ScheduledWorkerOptions {
   nowIso?: string;
   limit?: number;
   lockTtlMs?: number;
+  publicRelayOrigin?: string | null;
+  mediaRelayRoutePrefix?: string;
+  allowInsecureRelayForTest?: boolean;
+  fetchFn?: typeof fetch;
+  ephemeralStorageDir?: string;
 }
 
 export interface ScheduledTickJobOutcome {
@@ -311,11 +324,74 @@ export async function createInstagramScheduledJob(
 
   const fallbackPreference = input.instagramScheduleFallback ?? 'auto';
   const rawMediaUrl = sanitizedVideoRef.temporaryMediaUrl?.trim() ?? '';
+  const hasLocalDeviceReference =
+    sanitizedVideoRef.storageProvider === 'local_device_reference' &&
+    Boolean(sanitizedVideoRef.deviceMediaId?.trim());
 
   if (!rawMediaUrl) {
-    if (fallbackPreference !== 'reminder') {
+    if (fallbackPreference === 'reminder') {
+      validateInstagramReelMetadata(
+        input.sourceType,
+        sanitizedVideoRef,
+        input.instagramContent,
+        false
+      );
+
+      const platformStatuses: PublishingJobRecord['platformStatuses'] = {
+        youtube: 'not_selected',
+        facebook: 'not_selected',
+        instagram: 'reminder_pending',
+      };
+      const finalReminderVideoRef: VideoFileReference = {
+        ...sanitizedVideoRef,
+        temporaryMediaUrl: null,
+      };
+
+      const reminderJob: PublishingJobRecord = {
+        jobId: generateJobId(),
+        userId: input.userId,
+        ...(input.idempotencyKey ? {idempotencyKey: input.idempotencyKey} : {}),
+        sourceType: input.sourceType,
+        videoFileReference: finalReminderVideoRef,
+        thumbnailReference: sanitizedThumbRef,
+        youtubeContent: input.youtubeContent,
+        facebookContent: input.facebookContent,
+        instagramContent: input.instagramContent,
+        platformStatuses,
+        platformPostIds: {youtube: null, facebook: null, instagram: null},
+        publishedUrls: {youtube: null, facebook: null, instagram: null},
+        retryInformation: createInitialRetryInformation(),
+        overallStatus: computeOverallJobStatus(platformStatuses),
+        scheduleMode: 'scheduled',
+        scheduledAt: normalizedScheduledAt,
+        scheduleTimezone: normalizedTimezone,
+        platformScheduleTypes: defaultScheduleTypes(input, 'manual_reminder'),
+        instagramScheduleFallback: 'reminder',
+        instagramReminderNote: buildReminderNote(),
+        cancelledAt: null,
+        executionLockId: null,
+        lockedAt: null,
+        retryAfterAt: null,
+        retryCount: 0,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        completedAt: null,
+      };
+
+      await store.saveJob(reminderJob);
+      await store.upsertContentLibrary(buildContentLibraryRecord(reminderJob));
+      await store.appendAuditLog(reminderJob.userId, 'INSTAGRAM_SCHEDULE_REMINDER_CREATED', {
+        jobId: reminderJob.jobId,
+        scheduledAt: normalizedScheduledAt,
+        scheduleTimezone: normalizedTimezone,
+      });
+
+      return reminderJob;
+    }
+
+    if (!hasLocalDeviceReference) {
       throw new AppError(
-        'Automatic Instagram scheduling requires an accessible direct HTTPS video URL (device browser storage alone cannot be fetched by Instagram servers). Provide an HTTPS video URL or select Scheduled Reminder / Manual Publish mode instead.',
+        'Automatic Instagram scheduling requires a selected device video or an accessible direct HTTPS video URL. Provide an HTTPS video URL or select Scheduled Reminder mode instead.',
         {
           statusCode: 400,
           code: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
@@ -338,19 +414,19 @@ export async function createInstagramScheduledJob(
     const platformStatuses: PublishingJobRecord['platformStatuses'] = {
       youtube: 'not_selected',
       facebook: 'not_selected',
-      instagram: 'reminder_pending',
+      instagram: 'scheduled',
     };
-    const finalReminderVideoRef: VideoFileReference = {
+    const localScheduledVideoRef: VideoFileReference = {
       ...sanitizedVideoRef,
       temporaryMediaUrl: null,
     };
 
-    const reminderJob: PublishingJobRecord = {
+    const localScheduledJob: PublishingJobRecord = {
       jobId: generateJobId(),
       userId: input.userId,
       ...(input.idempotencyKey ? {idempotencyKey: input.idempotencyKey} : {}),
       sourceType: input.sourceType,
-      videoFileReference: finalReminderVideoRef,
+      videoFileReference: localScheduledVideoRef,
       thumbnailReference: sanitizedThumbRef,
       youtubeContent: input.youtubeContent,
       facebookContent: input.facebookContent,
@@ -363,9 +439,9 @@ export async function createInstagramScheduledJob(
       scheduleMode: 'scheduled',
       scheduledAt: normalizedScheduledAt,
       scheduleTimezone: normalizedTimezone,
-      platformScheduleTypes: defaultScheduleTypes(input, 'manual_reminder'),
-      instagramScheduleFallback: 'reminder',
-      instagramReminderNote: buildReminderNote(),
+      platformScheduleTypes: defaultScheduleTypes(input, 'backend_scheduler'),
+      instagramScheduleFallback: 'auto',
+      instagramReminderNote: null,
       cancelledAt: null,
       executionLockId: null,
       lockedAt: null,
@@ -376,15 +452,16 @@ export async function createInstagramScheduledJob(
       completedAt: null,
     };
 
-    await store.saveJob(reminderJob);
-    await store.upsertContentLibrary(buildContentLibraryRecord(reminderJob));
-    await store.appendAuditLog(reminderJob.userId, 'INSTAGRAM_SCHEDULE_REMINDER_CREATED', {
-      jobId: reminderJob.jobId,
+    await store.saveJob(localScheduledJob);
+    await store.upsertContentLibrary(buildContentLibraryRecord(localScheduledJob));
+    await store.appendAuditLog(localScheduledJob.userId, 'INSTAGRAM_SCHEDULED_JOB_CREATED', {
+      jobId: localScheduledJob.jobId,
       scheduledAt: normalizedScheduledAt,
       scheduleTimezone: normalizedTimezone,
+      mediaSource: 'ephemeral_relay_device_video',
     });
 
-    return reminderJob;
+    return localScheduledJob;
   }
 
   validateInstagramReelMetadata(
@@ -562,11 +639,35 @@ export async function updateOrRescheduleScheduledJob(
   let nextIgStatus: PlatformPublishStatus;
   let nextIgScheduleType: PlatformScheduleType;
   let nextReminderNote: string | null = null;
+  const hasLocalDeviceRef =
+    nextVideoRef.storageProvider === 'local_device_reference' &&
+    Boolean(nextVideoRef.deviceMediaId?.trim());
 
   if (!nextUrlRaw) {
-    if (fallbackMode !== 'reminder') {
+    if (fallbackMode === 'reminder') {
+      validateInstagramReelMetadata(
+        existing.sourceType,
+        nextVideoRef,
+        nextInstagramContent,
+        false
+      );
+      nextVideoRef.temporaryMediaUrl = null;
+      nextIgStatus = 'reminder_pending';
+      nextIgScheduleType = 'manual_reminder';
+      nextReminderNote = buildReminderNote();
+    } else if (hasLocalDeviceRef) {
+      validateInstagramReelMetadata(
+        existing.sourceType,
+        nextVideoRef,
+        nextInstagramContent,
+        false
+      );
+      nextVideoRef.temporaryMediaUrl = null;
+      nextIgStatus = 'scheduled';
+      nextIgScheduleType = 'backend_scheduler';
+    } else {
       throw new AppError(
-        'Automatic Instagram scheduling requires an accessible direct HTTPS video URL. Provide an HTTPS video URL or choose Scheduled Reminder mode.',
+        'Automatic Instagram scheduling requires an accessible direct HTTPS video URL or a local device video reference. Provide an HTTPS video URL or choose Scheduled Reminder mode.',
         {
           statusCode: 400,
           code: 'INSTAGRAM_HTTPS_MEDIA_URL_REQUIRED',
@@ -575,16 +676,6 @@ export async function updateOrRescheduleScheduledJob(
         }
       );
     }
-    validateInstagramReelMetadata(
-      existing.sourceType,
-      nextVideoRef,
-      nextInstagramContent,
-      false
-    );
-    nextVideoRef.temporaryMediaUrl = null;
-    nextIgStatus = 'reminder_pending';
-    nextIgScheduleType = 'manual_reminder';
-    nextReminderNote = buildReminderNote();
   } else {
     nextVideoRef.temporaryMediaUrl = nextUrlRaw;
     validateInstagramReelMetadata(
@@ -730,6 +821,12 @@ export async function cancelScheduledPublishingJob(
 
   await store.saveJob(cancelled);
   await store.upsertContentLibrary(buildContentLibraryRecord(cancelled));
+  await deleteEphemeralInstagramMediaForJob(
+    userId,
+    cancelled.jobId,
+    undefined,
+    options.ephemeralStorageDir
+  );
   await store.appendAuditLog(userId, 'INSTAGRAM_SCHEDULE_CANCELLED', {
     jobId: cancelled.jobId,
     cancelledAt: nowIso,
@@ -789,32 +886,113 @@ export async function runInstagramScheduledPublishTick(
 
     let outcome: PlatformPublishOutcome;
     try {
-      const urlCheck = await verifyMediaUrlAccessibility(
-        lockedJob.videoFileReference.temporaryMediaUrl,
-        {nowMs}
+      const stagedCover = getStagedEphemeralMediaForJob(
+        lockedJob.userId,
+        lockedJob.jobId,
+        nowMs,
+        'cover',
+        options.ephemeralStorageDir
       );
+      let resolvedCoverUrl: string | null = null;
+      if (stagedCover) {
+        try {
+          resolvedCoverUrl = buildEphemeralInstagramDeliveryUrl({
+            mediaId: stagedCover.mediaId,
+            token: stagedCover.token,
+            publicOrigin: options.publicRelayOrigin,
+            mediaRoutePrefix: options.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: options.allowInsecureRelayForTest,
+          });
+        } catch {
+          resolvedCoverUrl = null;
+        }
+      }
 
-      if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
-        outcome = {
-          platform: 'instagram',
-          status: 'failed',
-          postId: null,
-          publishedUrl: null,
-          errorCode: urlCheck.errorCode ?? 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
-          errorMessage:
-            urlCheck.reason ??
-            'Scheduled Instagram HTTPS media URL is no longer accessible or has expired.',
-        };
+      const rawScheduledUrl = lockedJob.videoFileReference.temporaryMediaUrl?.trim() ?? '';
+      if (rawScheduledUrl) {
+        const urlCheck = await verifyMediaUrlAccessibility(rawScheduledUrl, {nowMs});
+        if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
+          outcome = {
+            platform: 'instagram',
+            status: 'failed',
+            postId: null,
+            publishedUrl: null,
+            errorCode: urlCheck.errorCode ?? 'INSTAGRAM_MEDIA_URL_INACCESSIBLE',
+            errorMessage:
+              urlCheck.reason ??
+              'Scheduled Instagram HTTPS media URL is no longer accessible or has expired.',
+          };
+        } else {
+          outcome = await instagramAdapter(
+            {
+              userId: lockedJob.userId,
+              sourceType: lockedJob.sourceType,
+              videoFileReference: {
+                ...lockedJob.videoFileReference,
+                temporaryMediaUrl: urlCheck.normalizedUrl,
+              },
+              content: lockedJob.instagramContent,
+              coverUrl: resolvedCoverUrl,
+            },
+            {
+              fetchFn: options.fetchFn,
+              maxPollAttempts: 45,
+              pollIntervalMs: 3000,
+              ...(options.allowInsecureRelayForTest
+                ? {allowInsecureRelayUrlForTest: true}
+                : {}),
+            }
+          );
+        }
       } else {
-        outcome = await instagramAdapter({
-          userId: lockedJob.userId,
-          sourceType: lockedJob.sourceType,
-          videoFileReference: {
-            ...lockedJob.videoFileReference,
-            temporaryMediaUrl: urlCheck.normalizedUrl,
-          },
-          content: lockedJob.instagramContent,
-        });
+        const stagedVideo = getStagedEphemeralMediaForJob(
+          lockedJob.userId,
+          lockedJob.jobId,
+          nowMs,
+          'video',
+          options.ephemeralStorageDir
+        );
+        if (!stagedVideo) {
+          outcome = {
+            platform: 'instagram',
+            status: 'failed',
+            postId: null,
+            publishedUrl: null,
+            errorCode: 'INSTAGRAM_STAGED_MEDIA_MISSING',
+            errorMessage:
+              'Scheduled Instagram video is waiting on local device storage after a server restart. Open JEENEX LIVE on the device where you scheduled it to re-stage and publish automatically.',
+          };
+        } else {
+          const deliveryUrl = buildEphemeralInstagramDeliveryUrl({
+            mediaId: stagedVideo.mediaId,
+            token: stagedVideo.token,
+            publicOrigin: options.publicRelayOrigin,
+            mediaRoutePrefix: options.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: options.allowInsecureRelayForTest,
+          });
+          outcome = await instagramAdapter(
+            {
+              userId: lockedJob.userId,
+              sourceType: lockedJob.sourceType,
+              videoFileReference: {
+                ...lockedJob.videoFileReference,
+                fileSizeBytes: stagedVideo.fileSizeBytes,
+                mimeType: stagedVideo.mimeType,
+                temporaryMediaUrl: deliveryUrl,
+              },
+              content: lockedJob.instagramContent,
+              coverUrl: resolvedCoverUrl,
+            },
+            {
+              fetchFn: options.fetchFn,
+              maxPollAttempts: 45,
+              pollIntervalMs: 3000,
+              ...(options.allowInsecureRelayForTest
+                ? {allowInsecureRelayUrlForTest: true}
+                : {}),
+            }
+          );
+        }
       }
     } catch (err) {
       outcome = {
@@ -835,6 +1013,13 @@ export async function runInstagramScheduledPublishTick(
     const prevRetry = lockedJob.retryInformation.instagram;
 
     if (outcome.status === 'published') {
+      await deleteEphemeralInstagramMediaForJob(
+        lockedJob.userId,
+        lockedJob.jobId,
+        undefined,
+        options.ephemeralStorageDir
+      );
+
       const nextStatuses = {
         ...lockedJob.platformStatuses,
         instagram: 'published' as const,
@@ -991,6 +1176,14 @@ export async function runInstagramScheduledPublishTick(
         errorMessage: outcome.errorMessage,
       });
     } else {
+      if (outcome.errorCode !== 'INSTAGRAM_STAGED_MEDIA_MISSING') {
+        await deleteEphemeralInstagramMediaForJob(
+          lockedJob.userId,
+          lockedJob.jobId,
+          undefined,
+          options.ephemeralStorageDir
+        );
+      }
       const nextStatuses = {
         ...lockedJob.platformStatuses,
         instagram: 'failed' as const,

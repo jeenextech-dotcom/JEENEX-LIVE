@@ -142,6 +142,116 @@ export async function extractImageDimensionsFromFile(file: File): Promise<{
   };
 }
 
+export async function normalizeThumbnailForPlatform(
+  file: File,
+  options: {
+    targetMime: 'image/jpeg' | 'image/png' | 'image/webp';
+    maxBytes: number;
+    maxWidth?: number;
+    maxHeight?: number;
+  }
+): Promise<File> {
+  const isSameMime = file.type.toLowerCase() === options.targetMime;
+  if (
+    isSameMime &&
+    file.size > 0 &&
+    file.size <= options.maxBytes &&
+    !options.maxWidth &&
+    !options.maxHeight
+  ) {
+    return file;
+  }
+
+  if (typeof document === 'undefined' || typeof Image === 'undefined') {
+    return file;
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const loaded = await new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = objectUrl;
+    });
+
+    if (!loaded || loaded.naturalWidth <= 0 || loaded.naturalHeight <= 0) {
+      return file;
+    }
+
+    const maxW = options.maxWidth ?? loaded.naturalWidth;
+    const maxH = options.maxHeight ?? loaded.naturalHeight;
+    const needsResize = loaded.naturalWidth > maxW || loaded.naturalHeight > maxH;
+    if (isSameMime && file.size <= options.maxBytes && !needsResize) {
+      return file;
+    }
+
+    const baseScale = Math.min(1, maxW / loaded.naturalWidth, maxH / loaded.naturalHeight);
+    let targetW = Math.max(1, Math.round(loaded.naturalWidth * baseScale));
+    let targetH = Math.max(1, Math.round(loaded.naturalHeight * baseScale));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+
+    const ext =
+      options.targetMime === 'image/png'
+        ? 'png'
+        : options.targetMime === 'image/webp'
+          ? 'webp'
+          : 'jpg';
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'thumbnail';
+
+    const renderBlob = (w: number, h: number, mime: string, quality: number) =>
+      new Promise<Blob | null>((resolve) => {
+        canvas.width = w;
+        canvas.height = h;
+        if (mime === 'image/jpeg') {
+          ctx.fillStyle = '#000000';
+          ctx.fillRect(0, 0, w, h);
+        } else {
+          ctx.clearRect(0, 0, w, h);
+        }
+        ctx.drawImage(loaded, 0, 0, w, h);
+        canvas.toBlob((blob) => resolve(blob), mime, quality);
+      });
+
+    // Try progressive quality and slight dimension downscaling if image still exceeds maxBytes
+    const qualities =
+      options.targetMime === 'image/png' ? [0.92] : [0.9, 0.8, 0.68, 0.55];
+    let bestBlob: Blob | null = null;
+
+    for (let scaleAttempt = 0; scaleAttempt < 3; scaleAttempt += 1) {
+      const w = Math.max(1, Math.round(targetW * Math.pow(0.78, scaleAttempt)));
+      const h = Math.max(1, Math.round(targetH * Math.pow(0.78, scaleAttempt)));
+
+      for (const q of qualities) {
+        const mime =
+          options.targetMime === 'image/png' && scaleAttempt > 0
+            ? 'image/jpeg'
+            : options.targetMime;
+        const blob = await renderBlob(w, h, mime, q);
+        if (blob && blob.size > 0) {
+          bestBlob = blob;
+          if (blob.size <= options.maxBytes) {
+            const finalExt = mime === 'image/jpeg' ? 'jpg' : ext;
+            return new File([blob], `${baseName}.${finalExt}`, {type: mime});
+          }
+        }
+      }
+    }
+
+    if (bestBlob && bestBlob.size < file.size) {
+      return new File([bestBlob], `${baseName}.${ext}`, {
+        type: bestBlob.type || options.targetMime,
+      });
+    }
+    return file;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function validateTemporaryMediaUrlClient(rawUrl: string | null | undefined): {
   valid: boolean;
   reason: string | null;
@@ -330,15 +440,27 @@ export function validatePublishingClient(params: {
       }
       const mode =
         instagramContent.scheduleFallback ??
-        (instagramContent.temporaryMediaUrl?.trim() ? 'auto' : 'reminder');
+        (instagramContent.temporaryMediaUrl?.trim() || video?.storageProvider === 'local_device_reference'
+          ? 'auto'
+          : 'reminder');
+      const trimmedTempUrl = instagramContent.temporaryMediaUrl?.trim() ?? '';
+      const hasLocalVideoFile = Boolean(
+        video &&
+          video.fileName &&
+          (video.storageProvider === 'local_device_reference' || video.deviceMediaId)
+      );
       if (mode === 'auto') {
-        const urlCheck = validateTemporaryMediaUrlClient(
-          instagramContent.temporaryMediaUrl
-        );
-        if (!urlCheck.valid) {
+        if (trimmedTempUrl) {
+          const urlCheck = validateTemporaryMediaUrlClient(trimmedTempUrl);
+          if (!urlCheck.valid) {
+            errs.push(
+              urlCheck.reason ??
+                'Public HTTPS video URL is invalid for automatic Instagram scheduling.'
+            );
+          }
+        } else if (!hasLocalVideoFile) {
           errs.push(
-            urlCheck.reason ??
-              'Public HTTPS video URL is required for automatic Instagram scheduling, or switch to Scheduled Reminder.'
+            'Select a local device video (<= 512 MB MP4/MOV) or enter a public HTTPS video URL for automatic Instagram scheduling, or switch to Scheduled Reminder.'
           );
         }
       }

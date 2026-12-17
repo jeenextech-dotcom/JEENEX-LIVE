@@ -26,6 +26,7 @@ export type CreateFacebookLiveResult =
   | {
       ok: true;
       liveVideoId: string;
+      liveVideoVideoId?: string | null;
       pageId: string;
       pageName: string;
       watchUrl: string;
@@ -226,7 +227,7 @@ export async function createFacebookLiveBroadcast(
     });
 
     const createRes = await fetchFn(
-      `${META_GRAPH_BASE_URL}/${encodeURIComponent(tokenRes.pageId)}/live_videos`,
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(tokenRes.pageId)}/live_videos?fields=id,stream_url,secure_stream_url,permalink_url,status,video%7Bid%7D`,
       {
         method: 'POST',
         headers: {
@@ -245,6 +246,7 @@ export async function createFacebookLiveBroadcast(
           secure_stream_url?: string;
           permalink_url?: string;
           status?: string;
+          video?: {id?: string};
         } & MetaGraphErrorJson)
       | null;
 
@@ -272,6 +274,7 @@ export async function createFacebookLiveBroadcast(
     return {
       ok: true,
       liveVideoId,
+      liveVideoVideoId: createJson?.video?.id?.trim() || null,
       pageId: tokenRes.pageId,
       pageName: tokenRes.pageName,
       watchUrl,
@@ -287,6 +290,43 @@ export async function createFacebookLiveBroadcast(
           ? `Network error creating Facebook Page live video: ${error.message}`
           : 'Network error creating Facebook Page live video.',
     };
+  }
+}
+
+export async function resolveFacebookLiveTargetVideoId(
+  userId: string,
+  pageId: string | null | undefined,
+  liveVideoId: string,
+  options: FacebookLiveOptions = {}
+): Promise<string | null> {
+  const tokenRes = await getValidFacebookPageToken(userId, {
+    requestedPageId: pageId,
+    connectionStore: options.connectionStore,
+  });
+  if (!tokenRes.ok) {
+    return null;
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  try {
+    const url = new URL(
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(liveVideoId)}`
+    );
+    url.searchParams.set('fields', 'id,video{id}');
+    const res = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${tokenRes.accessToken}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as {
+      id?: string;
+      video?: {id?: string};
+    } | null;
+    return json?.video?.id?.trim() || null;
+  } catch {
+    return null;
   }
 }
 

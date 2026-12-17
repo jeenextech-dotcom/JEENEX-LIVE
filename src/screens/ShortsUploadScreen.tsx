@@ -115,7 +115,9 @@ export function ShortsUploadScreen({
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
-  const [thumbnailWarning, setThumbnailWarning] = useState<string | null>(null);
+  const [thumbnailWarnings, setThumbnailWarnings] = useState<
+    Partial<Record<PlatformId, string>>
+  >({});
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
   const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(
     () => `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
@@ -347,7 +349,7 @@ export function ShortsUploadScreen({
     setYoutubeProgress(null);
     setFacebookProgress(null);
     setInstagramProgress(null);
-    setThumbnailWarning(null);
+    setThumbnailWarnings({});
     try {
       const result = await publishToSelectedPlatforms({
         userId,
@@ -364,15 +366,19 @@ export function ShortsUploadScreen({
         platforms,
         onYouTubeProgress: setYoutubeProgress,
         onYouTubeThumbnailWarning: (warn) => {
-          setThumbnailWarning(warn);
+          setThumbnailWarnings((prev) => ({...prev, youtube: warn}));
           onNotify(warn);
         },
         onFacebookProgress: setFacebookProgress,
         onFacebookThumbnailWarning: (warn) => {
-          setThumbnailWarning(warn);
+          setThumbnailWarnings((prev) => ({...prev, facebook: warn}));
           onNotify(warn);
         },
         onInstagramProgress: setInstagramProgress,
+        onInstagramThumbnailWarning: (warn) => {
+          setThumbnailWarnings((prev) => ({...prev, instagram: warn}));
+          onNotify(warn);
+        },
         onAdditionalJobCreated: (extraJob) => {
           setSecondaryJob(extraJob);
           onJobSaved(extraJob);
@@ -401,13 +407,16 @@ export function ShortsUploadScreen({
 
   const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
     setRetryingPlatform(platform);
+    setThumbnailWarnings((prev) => {
+      const next = {...prev};
+      delete next[platform];
+      return next;
+    });
     if (platform === 'youtube') {
       setYoutubeProgress(null);
-      setThumbnailWarning(null);
     }
     if (platform === 'facebook') {
       setFacebookProgress(null);
-      setThumbnailWarning(null);
     }
     if (platform === 'instagram') {
       setInstagramProgress(null);
@@ -418,15 +427,19 @@ export function ShortsUploadScreen({
         localThumbnailFile: thumbnail?.file,
         onYouTubeProgress: setYoutubeProgress,
         onYouTubeThumbnailWarning: (warn) => {
-          setThumbnailWarning(warn);
+          setThumbnailWarnings((prev) => ({...prev, youtube: warn}));
           onNotify(warn);
         },
         onFacebookProgress: setFacebookProgress,
         onFacebookThumbnailWarning: (warn) => {
-          setThumbnailWarning(warn);
+          setThumbnailWarnings((prev) => ({...prev, facebook: warn}));
           onNotify(warn);
         },
         onInstagramProgress: setInstagramProgress,
+        onInstagramThumbnailWarning: (warn) => {
+          setThumbnailWarnings((prev) => ({...prev, instagram: warn}));
+          onNotify(warn);
+        },
       });
       setActiveJob(updated);
       onJobSaved(updated);
@@ -772,12 +785,19 @@ export function ShortsUploadScreen({
               </div>
             )}
 
-          {thumbnailWarning && (
+          {Object.keys(thumbnailWarnings).length > 0 && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200"
+              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200 space-y-1"
             >
-              {thumbnailWarning}
+              {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map((platform) =>
+                thumbnailWarnings[platform] ? (
+                  <p key={platform}>
+                    <span className="font-bold capitalize">{platform}:</span>{' '}
+                    {thumbnailWarnings[platform]}
+                  </p>
+                ) : null
+              )}
             </div>
           )}
 

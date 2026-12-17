@@ -10,7 +10,9 @@ import {
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
 import {
+  EPHEMERAL_MEDIA_TTL_MS,
   openEphemeralMediaForDelivery,
+  stageEphemeralInstagramCoverImage,
   stageEphemeralInstagramVideoStream,
 } from '../../services/media/ephemeralMediaRelayService.js';
 import {
@@ -532,6 +534,11 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           verifyMediaUrlAccessibility,
           userId,
           limit: 10,
+          publicRelayOrigin: deps.publicRelayOrigin,
+          mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+          allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+          fetchFn: deps.fetchFn,
+          ephemeralStorageDir: deps.ephemeralStorageDir,
         });
         const jobs = await store.listJobsByUser(userId, 50);
         sendSuccess(req, res, {
@@ -619,6 +626,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
         const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
         const job = await cancelScheduledPublishingJob(jobId, req.authUser!.uid, {
           store,
+          ephemeralStorageDir: deps.ephemeralStorageDir,
         });
         sendSuccess(req, res, {job});
       } catch (error) {
@@ -958,6 +966,16 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           throw new NotFoundError('Publishing job was not found.');
         }
 
+        if (job.sourceType === 'short' || job.facebookContent.publishingType === 'reel') {
+          sendSuccess(req, res, {
+            uploaded: false,
+            warningCode: 'FACEBOOK_REEL_CUSTOM_THUMBNAIL_UNSUPPORTED',
+            warningMessage:
+              'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.',
+          });
+          return;
+        }
+
         const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         const contentType = req.header('content-type') ?? '';
         if (rawBody.length === 0) {
@@ -1081,6 +1099,25 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
         const mimeType =
           req.header('content-type') || job.videoFileReference.mimeType;
 
+        const purposeParam =
+          typeof req.query.purpose === 'string' ? req.query.purpose : undefined;
+        const isScheduleStaging =
+          purposeParam === 'schedule' ||
+          (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
+        const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
+        const maxScheduleTtlMs = 14 * 24 * 60 * 60 * 1000;
+        const ttlMs = isScheduleStaging
+          ? Number.isFinite(scheduledMs)
+            ? Math.min(
+                maxScheduleTtlMs,
+                Math.max(
+                  EPHEMERAL_MEDIA_TTL_MS,
+                  scheduledMs - Date.now() + 2 * 60 * 60 * 1000
+                )
+              )
+            : maxScheduleTtlMs
+          : undefined;
+
         const staged = await stageEphemeralInstagramVideoStream(
           {
             userId: req.authUser!.uid,
@@ -1089,7 +1126,93 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             mimeType,
             sourceStream: Buffer.isBuffer(req.body) ? req.body : req,
           },
-          {storageDir: deps.ephemeralStorageDir}
+          {
+            storageDir: deps.ephemeralStorageDir,
+            purpose: isScheduleStaging ? 'schedule' : 'immediate',
+            ttlMs,
+          }
+        );
+
+        sendSuccess(req, res, staged, 201);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/instagram/thumbnail',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'],
+      limit: '8mb',
+    }),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== req.authUser!.uid) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+        if (!job.instagramContent.enabled) {
+          throw new AppError('Instagram is not enabled on this publishing job.', {
+            statusCode: 400,
+            code: 'INSTAGRAM_NOT_ENABLED_ON_JOB',
+            expose: true,
+          });
+        }
+        if (
+          (job.platformStatuses.instagram === 'published' ||
+            job.platformStatuses.instagram === 'scheduled') &&
+          job.platformPostIds.instagram
+        ) {
+          throw new AppError(
+            'This publishing job already has a published Instagram Reel.',
+            {
+              statusCode: 409,
+              code: 'INSTAGRAM_ALREADY_PUBLISHED',
+              expose: true,
+            }
+          );
+        }
+
+        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        const contentType = req.header('content-type') ?? '';
+        const fileName = decodeHeaderFileName(req.header('x-file-name'), 'cover.jpg');
+
+        const purposeParam =
+          typeof req.query.purpose === 'string' ? req.query.purpose : undefined;
+        const isScheduleStaging =
+          purposeParam === 'schedule' ||
+          (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
+        const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
+        const maxScheduleTtlMs = 14 * 24 * 60 * 60 * 1000;
+        const ttlMs = isScheduleStaging
+          ? Number.isFinite(scheduledMs)
+            ? Math.min(
+                maxScheduleTtlMs,
+                Math.max(
+                  EPHEMERAL_MEDIA_TTL_MS,
+                  scheduledMs - Date.now() + 2 * 60 * 60 * 1000
+                )
+              )
+            : maxScheduleTtlMs
+          : undefined;
+
+        const staged = await stageEphemeralInstagramCoverImage(
+          {
+            userId: req.authUser!.uid,
+            jobId,
+            fileName,
+            mimeType: contentType,
+            imageBuffer: rawBody,
+          },
+          {
+            storageDir: deps.ephemeralStorageDir,
+            purpose: isScheduleStaging ? 'schedule' : 'immediate',
+            ttlMs,
+          }
         );
 
         sendSuccess(req, res, staged, 201);
@@ -1114,6 +1237,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           publicRelayOrigin: deps.publicRelayOrigin,
           mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
           allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+          ephemeralStorageDir: deps.ephemeralStorageDir,
           maxPollAttempts: deps.instagramMaxPollAttempts,
           pollIntervalMs: deps.instagramPollIntervalMs,
         });
@@ -1136,7 +1260,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           jobId,
           req.authUser!.uid,
           body,
-          {store}
+          {store, ephemeralStorageDir: deps.ephemeralStorageDir}
         );
         sendSuccess(req, res, {job});
       } catch (error) {
@@ -1155,7 +1279,9 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
         const opened = await openEphemeralMediaForDelivery(
           mediaId,
           rawToken,
-          req.header('range')
+          req.header('range'),
+          Date.now(),
+          deps.ephemeralStorageDir
         );
 
         if (opened.status === 'not_found') {
@@ -1239,6 +1365,11 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           instagramAdapter,
           verifyMediaUrlAccessibility,
           limit: body?.limit,
+          publicRelayOrigin: deps.publicRelayOrigin,
+          mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+          allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+          fetchFn: deps.fetchFn,
+          ephemeralStorageDir: deps.ephemeralStorageDir,
         });
         sendSuccess(req, res, formatCompactTickResponse(summary));
       } catch (error) {

@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import type {AddressInfo} from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import {after, before, describe, it} from 'node:test';
 import {Router} from 'express';
 import {createApp} from '../src/app.js';
 import {parseEnv, resetEnvCacheForTests} from '../src/config/env.js';
 import {createPublishRouter} from '../src/routes/v1/publish.js';
 import {encryptToken} from '../src/security/tokenEncryption.js';
+import {
+  cleanupOrphanedEphemeralRelayDirectory,
+  resetEphemeralMediaStoreForTests,
+} from '../src/services/media/ephemeralMediaRelayService.js';
 import {
   checkHttpsMediaUrlAccessibility,
   inspectMediaUrlExpiry,
@@ -1218,6 +1225,204 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
     assert.equal(wakeCalls, 1);
     assert.equal(tickFinished, true);
     resetSharedSchedulerForTests();
+  });
+
+  it('auto-schedules local device video + JPEG cover, survives restart hydration, publishes with cover_url, and handles missing staged media', async () => {
+    const localTempDir = await fs.promises.mkdtemp(
+      path.join(os.tmpdir(), 'jeenex-sched-local-')
+    );
+    const localStore = new InMemoryScheduleStore();
+    const relayConfig = {origin: ''};
+    let capturedCoverUrl: string | null = null;
+    let capturedVideoUrl: string | null = null;
+
+    const localRouter = Router();
+    localRouter.use(
+      '/test-local-sched',
+      createPublishRouter({
+        store: localStore,
+        schedulerSecret,
+        ephemeralStorageDir: localTempDir,
+        get publicRelayOrigin() {
+          return relayConfig.origin;
+        },
+        mediaRelayRoutePrefix: '/api/v1/test-local-sched',
+        allowInsecureRelayForTest: true,
+        verifyToken: async (token) => {
+          if (token === 'creator-a') return {uid: 'user-ig-1'};
+          throw new Error('Unauthorized');
+        },
+        instagramAdapter: async (input) => {
+          capturedVideoUrl = input.videoFileReference.temporaryMediaUrl ?? null;
+          capturedCoverUrl = input.coverUrl ?? null;
+          return {
+            platform: 'instagram',
+            status: 'published',
+            postId: 'ig_local_sched_post_1',
+            publishedUrl: 'https://www.instagram.com/reel/LOCAL_SCHED/',
+            errorCode: null,
+            errorMessage: null,
+          };
+        },
+      })
+    );
+
+    const localApp = createApp(localRouter);
+    const localServer = await new Promise<ReturnType<typeof localApp.listen>>((resolve) => {
+      const s = localApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const addr = localServer.address() as AddressInfo;
+      relayConfig.origin = `http://127.0.0.1:${addr.port}`;
+      const futureAt = new Date(Date.now() + 3600_000).toISOString();
+
+      // 1. Schedule local_device_reference job (no external temporaryMediaUrl required)
+      const scheduleRes = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/jobs/schedule`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer creator-a',
+          },
+          body: JSON.stringify({
+            ...buildSampleInstagramJobInput({
+              scheduledAt: futureAt,
+              temporaryMediaUrl: null,
+              instagramScheduleFallback: 'auto',
+              idempotencyKey: 'local-sched-1',
+            }),
+            userId: undefined,
+            videoFileReference: {
+              fileName: 'device_sched_reel.mp4',
+              mimeType: 'video/mp4',
+              fileSizeBytes: 256,
+              durationSeconds: 30,
+              width: 1080,
+              height: 1920,
+              aspectRatio: '9:16',
+              storageProvider: 'local_device_reference',
+              deviceMediaId: 'dev_vid_sched_1',
+              temporaryMediaUrl: null,
+            },
+          }),
+        }
+      );
+      assert.equal(scheduleRes.status, 201);
+      const schedJson = (await scheduleRes.json()) as {
+        data: {job: PublishingJobRecord};
+      };
+      const jobId = schedJson.data.job.jobId;
+      assert.equal(schedJson.data.job.platformStatuses.instagram, 'scheduled');
+      assert.equal(
+        schedJson.data.job.platformScheduleTypes?.instagram,
+        'backend_scheduler'
+      );
+
+      // 2. Stage video & cover JPEG with ?purpose=schedule
+      const stageVidRes = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/jobs/${encodeURIComponent(jobId)}/instagram/media?purpose=schedule`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer creator-a',
+            'Content-Type': 'video/mp4',
+            'X-File-Name': 'device_sched_reel.mp4',
+          },
+          body: Buffer.from('000000206674797069736f6d', 'hex'),
+        }
+      );
+      assert.equal(stageVidRes.status, 201);
+
+      const stageCoverRes = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/jobs/${encodeURIComponent(jobId)}/instagram/thumbnail?purpose=schedule`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer creator-a',
+            'Content-Type': 'image/jpeg',
+            'X-File-Name': 'cover.jpg',
+          },
+          body: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+        }
+      );
+      assert.equal(stageCoverRes.status, 201);
+
+      // 3. Simulate server restart: wipe in-memory map + run startup cleanup
+      resetEphemeralMediaStoreForTests();
+      const orphanCleaned = await cleanupOrphanedEphemeralRelayDirectory(localTempDir);
+      assert.equal(orphanCleaned, 0, 'Schedule-staged files must survive server restart');
+
+      // 4. Advance schedule due and run /scheduler/tick -> rehydrates from .meta sidecar & publishes with cover_url
+      const storedJob = await localStore.getJobById(jobId);
+      assert.ok(storedJob);
+      storedJob.scheduledAt = new Date(Date.now() - 30_000).toISOString();
+      await localStore.saveJob(storedJob);
+
+      const tickRes = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/scheduler/tick`,
+        {
+          method: 'POST',
+          headers: {'X-Scheduler-Secret': schedulerSecret},
+        }
+      );
+      assert.equal(tickRes.status, 200);
+      const tickJson = (await tickRes.json()) as {data: {published: number}};
+      assert.equal(tickJson.data.published, 1);
+      assert.ok(capturedVideoUrl?.includes('/media/ig/'));
+      assert.ok(capturedCoverUrl?.includes('/media/ig/'));
+      assert.equal(
+        (await fs.promises.readdir(localTempDir)).length,
+        0,
+        'Published local scheduled media must be cleaned up'
+      );
+
+      // 5. Missing staged files on tick fail fast with INSTAGRAM_STAGED_MEDIA_MISSING
+      const missingJob = await createInstagramScheduledJob(
+        {
+          ...buildSampleInstagramJobInput({
+            scheduledAt: futureAt,
+            temporaryMediaUrl: null,
+            instagramScheduleFallback: 'auto',
+            idempotencyKey: 'local-sched-missing',
+          }),
+          videoFileReference: {
+            fileName: 'wiped.mp4',
+            mimeType: 'video/mp4',
+            fileSizeBytes: 128,
+            durationSeconds: 15,
+            width: 1080,
+            height: 1920,
+            aspectRatio: '9:16',
+            storageProvider: 'local_device_reference',
+            deviceMediaId: 'dev_vid_wiped',
+            temporaryMediaUrl: null,
+          },
+        },
+        {store: localStore}
+      );
+      missingJob.scheduledAt = new Date(Date.now() - 10_000).toISOString();
+      await localStore.saveJob(missingJob);
+
+      const missingTick = await runInstagramScheduledPublishTick({
+        store: localStore,
+        ephemeralStorageDir: localTempDir,
+        publicRelayOrigin: relayConfig.origin,
+        mediaRelayRoutePrefix: '/api/v1/test-local-sched',
+        allowInsecureRelayForTest: true,
+      });
+      assert.equal(missingTick.failed, 1);
+      assert.equal(missingTick.outcomes[0]?.errorCode, 'INSTAGRAM_STAGED_MEDIA_MISSING');
+      assert.equal(missingTick.retried, 0);
+    } finally {
+      resetEphemeralMediaStoreForTests();
+      await fs.promises.rm(localTempDir, {recursive: true, force: true});
+      await fs.promises.rm(`${localTempDir}.meta`, {recursive: true, force: true});
+      await new Promise<void>((resolve, reject) => {
+        localServer.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
   });
 });
 

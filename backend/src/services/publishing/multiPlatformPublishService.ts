@@ -17,7 +17,6 @@ import {
   EPHEMERAL_MEDIA_TTL_MS,
   INSTAGRAM_MAX_MEDIA_BYTES,
   buildEphemeralInstagramDeliveryUrl,
-  deleteEphemeralInstagramMedia,
   deleteEphemeralInstagramMediaForJob,
   getStagedEphemeralMediaForJob,
   resolvePublicBackendHttpsOrigin,
@@ -1137,6 +1136,7 @@ export async function publishStagedInstagramMedia(
     publicRelayOrigin?: string | null;
     mediaRelayRoutePrefix?: string;
     allowInsecureRelayForTest?: boolean;
+    ephemeralStorageDir?: string;
     maxPollAttempts?: number;
     pollIntervalMs?: number;
   } = {}
@@ -1170,11 +1170,22 @@ export async function publishStagedInstagramMedia(
     }
 
     if (isPlatformAlreadyCompleted(job, 'instagram')) {
-      await deleteEphemeralInstagramMediaForJob(userId, jobId);
+      await deleteEphemeralInstagramMediaForJob(
+        userId,
+        jobId,
+        undefined,
+        options.ephemeralStorageDir
+      );
       return job;
     }
 
-    const staged = getStagedEphemeralMediaForJob(userId, jobId);
+    const staged = getStagedEphemeralMediaForJob(
+      userId,
+      jobId,
+      Date.now(),
+      'video',
+      options.ephemeralStorageDir
+    );
     if (!staged) {
       throw new AppError(
         'Uploaded Instagram video was not found or expired before publishing. Please retry publishing.',
@@ -1194,6 +1205,23 @@ export async function publishStagedInstagramMedia(
       allowHttpForLocalTest: options.allowInsecureRelayForTest,
     });
 
+    const stagedCover = getStagedEphemeralMediaForJob(
+      userId,
+      jobId,
+      Date.now(),
+      'cover',
+      options.ephemeralStorageDir
+    );
+    const coverUrl = stagedCover
+      ? buildEphemeralInstagramDeliveryUrl({
+          mediaId: stagedCover.mediaId,
+          token: stagedCover.token,
+          publicOrigin: options.publicRelayOrigin,
+          mediaRoutePrefix: options.mediaRelayRoutePrefix,
+          allowHttpForLocalTest: options.allowInsecureRelayForTest,
+        })
+      : null;
+
     const adapter = options.adapters?.instagram ?? publishToInstagram;
     let outcome: PlatformPublishOutcome;
 
@@ -1209,6 +1237,7 @@ export async function publishStagedInstagramMedia(
             temporaryMediaUrl: internalDeliveryUrl,
           },
           content: job.instagramContent,
+          coverUrl,
         },
         {
           loadConnection: options.loadInstagramConnection,
@@ -1221,7 +1250,12 @@ export async function publishStagedInstagramMedia(
         }
       );
     } finally {
-      await deleteEphemeralInstagramMedia(staged.mediaId);
+      await deleteEphemeralInstagramMediaForJob(
+        userId,
+        jobId,
+        undefined,
+        options.ephemeralStorageDir
+      );
     }
 
     const now = new Date().toISOString();
@@ -1297,7 +1331,7 @@ export async function failInstagramClientUpload(
   jobId: string,
   userId: string,
   failure: {errorCode?: string; errorMessage: string},
-  options: {store?: PublishingStore} = {}
+  options: {store?: PublishingStore; ephemeralStorageDir?: string} = {}
 ): Promise<PublishingJobRecord> {
   const store = options.store ?? defaultPublishingStore;
   const job = await store.getJobById(jobId);
@@ -1305,7 +1339,12 @@ export async function failInstagramClientUpload(
     throw new NotFoundError('Publishing job was not found.');
   }
 
-  await deleteEphemeralInstagramMediaForJob(userId, jobId);
+  await deleteEphemeralInstagramMediaForJob(
+    userId,
+    jobId,
+    undefined,
+    options.ephemeralStorageDir
+  );
 
   if (isPlatformAlreadyCompleted(job, 'instagram')) {
     return job;

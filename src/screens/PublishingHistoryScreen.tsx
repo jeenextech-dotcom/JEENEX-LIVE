@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {DeviceThumbnailImg} from '../components/DeviceThumbnailImg';
 import {PublishStatusCard} from '../components/PublishStatusCard';
 import {getDeviceMediaRecord} from '../services/deviceMediaStorage';
 import {
@@ -189,8 +190,13 @@ export function PublishingHistoryScreen({
       time = def.time;
     }
     const existingUrl = job.videoFileReference.temporaryMediaUrl ?? '';
+    const hasLocalDeviceSource = Boolean(
+      job.videoFileReference.storageProvider === 'local_device_reference' &&
+        job.videoFileReference.deviceMediaId
+    );
     const mode: 'auto' | 'reminder' =
-      job.instagramScheduleFallback ?? (existingUrl ? 'auto' : 'reminder');
+      job.instagramScheduleFallback ??
+      (existingUrl || hasLocalDeviceSource ? 'auto' : 'reminder');
 
     setRescheduleTarget(job);
     setRescheduleDate(date);
@@ -227,12 +233,24 @@ export function PublishingHistoryScreen({
       return;
     }
 
+    const hasLocalDeviceSource = Boolean(
+      rescheduleTarget.videoFileReference.storageProvider === 'local_device_reference' &&
+        rescheduleTarget.videoFileReference.deviceMediaId
+    );
+
     if (rescheduleMode === 'auto') {
-      const urlCheck = validateTemporaryMediaUrlClient(rescheduleMediaUrl);
-      if (!urlCheck.valid) {
+      if (rescheduleMediaUrl.trim()) {
+        const urlCheck = validateTemporaryMediaUrlClient(rescheduleMediaUrl);
+        if (!urlCheck.valid) {
+          setRescheduleError(
+            urlCheck.reason ??
+              'Enter a valid public HTTPS video URL or leave blank to use your saved device video.'
+          );
+          return;
+        }
+      } else if (!hasLocalDeviceSource) {
         setRescheduleError(
-          urlCheck.reason ??
-            'Public HTTPS video URL is required for Auto Publish, or switch to Scheduled Reminder.'
+          'Public HTTPS video URL is required for Auto Publish when no device video is stored, or switch to Scheduled Reminder.'
         );
         return;
       }
@@ -245,7 +263,7 @@ export function PublishingHistoryScreen({
         scheduleTimezone: rescheduleTimezone,
         instagramScheduleFallback: rescheduleMode,
         temporaryMediaUrl:
-          rescheduleMode === 'auto' ? rescheduleMediaUrl.trim() : null,
+          rescheduleMode === 'auto' ? rescheduleMediaUrl.trim() || null : null,
       });
       onJobUpdated(updated);
       if (selectedJob?.jobId === updated.jobId) {
@@ -290,6 +308,7 @@ export function PublishingHistoryScreen({
         onFacebookProgress: setFacebookProgress,
         onFacebookThumbnailWarning: onNotify,
         onInstagramProgress: setInstagramProgress,
+        onInstagramThumbnailWarning: onNotify,
       });
       onJobUpdated(updated);
       setSelectedJob(updated);
@@ -407,19 +426,29 @@ export function PublishingHistoryScreen({
                 className="studio-glass flex flex-col justify-between rounded-2xl p-5 space-y-4"
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-md bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold uppercase text-cyan-200">
-                        {job.sourceType.replace('_', ' ')}
-                      </span>
-                      <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                        {formatDurationLabel(job.videoFileReference.durationSeconds)} ·{' '}
-                        {new Date(displayDateIso).toLocaleDateString()}
-                      </span>
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#050C22]">
+                      <DeviceThumbnailImg
+                        mediaId={job.thumbnailReference?.deviceMediaId}
+                        userId={job.userId}
+                        alt={displayTitle}
+                        className="h-full w-full object-cover"
+                        fallbackIconClassName="h-4 w-4 text-cyan-300"
+                      />
                     </div>
-                    <h3 className="mt-1.5 truncate font-display text-base font-bold text-white">
-                      {displayTitle}
-                    </h3>
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-md bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold uppercase text-cyan-200">
+                          {job.sourceType.replace('_', ' ')}
+                        </span>
+                        <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                          {formatDurationLabel(job.videoFileReference.durationSeconds)} ·{' '}
+                          {new Date(displayDateIso).toLocaleDateString()}
+                        </span>
+                      </div>
+                      <h3 className="mt-1.5 truncate font-display text-base font-bold text-white">
+                        {displayTitle}
+                      </h3>
                     {displayCaption && (
                       <p className="mt-0.5 line-clamp-2 text-xs text-slate-300">
                         {displayCaption}
@@ -448,6 +477,7 @@ export function PublishingHistoryScreen({
                           )}
                         </p>
                       )}
+                      </div>
                   </div>
 
                   <span
@@ -593,12 +623,16 @@ export function PublishingHistoryScreen({
                 key={item.id}
                 className="studio-glass flex items-center gap-3 rounded-2xl p-3.5"
               >
-                {item.thumbnailUrl ? (
-                  <img
-                    src={item.thumbnailUrl}
-                    alt={item.title}
-                    className="h-14 w-20 rounded-xl object-cover shrink-0 bg-[#040B1D]"
-                  />
+                {item.thumbnailDeviceMediaId || item.thumbnailUrl ? (
+                  <div className="h-14 w-20 shrink-0 overflow-hidden rounded-xl bg-[#040B1D]">
+                    <DeviceThumbnailImg
+                      mediaId={item.thumbnailDeviceMediaId}
+                      fallbackUrl={item.thumbnailUrl}
+                      alt={item.title}
+                      className="h-full w-full object-cover"
+                      fallbackIconClassName="h-5 w-5 text-[#FF6A00]"
+                    />
+                  </div>
                 ) : (
                   <span className="flex h-14 w-20 items-center justify-center rounded-xl bg-[#040B1D] text-[#FF6A00] shrink-0">
                     <Radio className="h-5 w-5" aria-hidden="true" />
@@ -781,7 +815,7 @@ export function PublishingHistoryScreen({
                     : 'text-slate-300 hover:bg-white/5 hover:text-white'
                 }`}
               >
-                Auto Publish (HTTPS URL)
+                Auto Publish
               </button>
               <button
                 type="button"
@@ -799,13 +833,13 @@ export function PublishingHistoryScreen({
             {rescheduleMode === 'auto' && (
               <div>
                 <label className="block text-[11px] font-semibold text-slate-300">
-                  Public HTTPS MP4/MOV Video URL
+                  Optional Public HTTPS MP4/MOV Video URL
                 </label>
                 <input
                   type="url"
                   value={rescheduleMediaUrl}
                   onChange={(e) => setRescheduleMediaUrl(e.target.value)}
-                  placeholder="https://cdn.example.com/reels/my_reel.mp4"
+                  placeholder="https://cdn.example.com/reels/my_reel.mp4 (leave blank to use saved device video)"
                   className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
                 />
               </div>

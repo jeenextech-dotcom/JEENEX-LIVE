@@ -832,6 +832,20 @@ export async function uploadFacebookThumbnailToVideo(
       };
     }
 
+    const okJson = (await res.json().catch(() => null)) as
+      | ({success?: boolean} & MetaGraphErrorPayload)
+      | null;
+    if (okJson && okJson.success === false) {
+      return {
+        uploaded: false,
+        warningCode: 'FACEBOOK_THUMBNAIL_UPLOAD_FAILED',
+        warningMessage: sanitizeMetaApiErrorMessage(
+          okJson.error?.message,
+          'Video uploaded, but Facebook Graph API declined to apply this custom thumbnail.'
+        ),
+      };
+    }
+
     return {uploaded: true};
   } catch (error) {
     return {

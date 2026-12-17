@@ -179,8 +179,8 @@ export function ActiveBroadcastScreen({
             {liveSession?.title || config.title}
           </p>
           <p className="text-xs text-cyan-300 font-mono tabular-nums">
-            RTMPS Relay · {liveSession?.resolution || config.resolution} ·{' '}
-            {wsChunksSent} chunks
+            RTMPS Relay · {liveSession?.aspectRatio || config.aspectRatio} ·{' '}
+            {liveSession?.resolution || config.resolution} · {wsChunksSent} chunks
           </p>
         </div>
       </div>
@@ -206,8 +206,14 @@ export function ActiveBroadcastScreen({
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Live Local Camera Monitor */}
         <div className="space-y-4 lg:col-span-7">
-          <div className="studio-glass overflow-hidden rounded-2xl">
-            <div className="relative aspect-video w-full bg-[#040B1D]">
+          <div className="studio-glass overflow-hidden rounded-2xl bg-[#040B1D] flex items-center justify-center">
+            <div
+              className={`relative bg-[#040B1D] overflow-hidden ${
+                (liveSession?.aspectRatio || config.aspectRatio) === '9:16'
+                  ? 'aspect-[9/16] w-full max-w-[260px] sm:max-w-[290px]'
+                  : 'aspect-video w-full'
+              }`}
+            >
               {config.cameraEnabled && mediaStream && !isMutedLocally ? (
                 <video
                   ref={videoRef}

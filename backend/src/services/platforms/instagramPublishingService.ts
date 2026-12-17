@@ -31,6 +31,7 @@ export interface InstagramPublishInput {
   sourceType: PublishingSourceType;
   videoFileReference: VideoFileReference;
   content: InstagramContentPayload;
+  coverUrl?: string | null;
 }
 
 export interface InstagramPublishOptions {
@@ -347,6 +348,17 @@ export async function publishToInstagram(
       share_to_feed: input.content.shareToFeed ? 'true' : 'false',
       access_token: accessToken,
     });
+    const rawCoverUrl = input.coverUrl?.trim();
+    if (rawCoverUrl) {
+      if (options.allowInsecureRelayUrlForTest) {
+        createBody.set('cover_url', rawCoverUrl);
+      } else {
+        const coverCheck = validateTemporaryMediaUrl(rawCoverUrl);
+        if (coverCheck.valid && coverCheck.normalizedUrl) {
+          createBody.set('cover_url', coverCheck.normalizedUrl);
+        }
+      }
+    }
 
     const createRes = await fetchFn(`${graphBaseUrl}/${encodeURIComponent(igUserId)}/media`, {
       method: 'POST',

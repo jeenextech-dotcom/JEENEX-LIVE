@@ -1,5 +1,11 @@
-import type {HistorySessionItem, PlatformId, VideoResolutionOption} from '../types/app';
+import type {
+  HistorySessionItem,
+  LiveAspectRatio,
+  PlatformId,
+  VideoResolutionOption,
+} from '../types/app';
 import {getCurrentFirebaseIdToken} from './googleAuthService';
+import {normalizeThumbnailForPlatform} from './mediaValidationService';
 import {getBackendApiBaseUrl} from './publishingApiService';
 
 export interface FfmpegRelayCapabilitiesClient {
@@ -67,6 +73,7 @@ export interface LiveSessionPublicSummary {
   title: string;
   description: string;
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   privacyStatus: 'public' | 'unlisted' | 'private';
   status: 'preparing' | 'live' | 'ended' | 'failed';
   totalConcurrentViewers: number;
@@ -92,12 +99,25 @@ export interface StartLiveSessionResponse {
   wsTicketExpiresAt: string;
 }
 
+export interface LiveSessionThumbnailPlatformOutcome {
+  uploaded: boolean;
+  warningCode?: string;
+  warningMessage?: string;
+}
+
+export interface LiveSessionThumbnailUploadResult {
+  youtube?: LiveSessionThumbnailPlatformOutcome;
+  facebook?: LiveSessionThumbnailPlatformOutcome;
+  instagram?: LiveSessionThumbnailPlatformOutcome;
+}
+
 export interface LiveSessionHistoryRecord {
   sessionId: string;
   userId: string;
   title: string;
   description: string;
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   privacyStatus: 'public' | 'unlisted' | 'private';
   status: 'preparing' | 'live' | 'ended' | 'failed';
   durationSeconds: number;
@@ -191,6 +211,7 @@ export async function startLiveSessionOnBackend(input: {
   title: string;
   description: string;
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   privacyStatus?: 'public' | 'unlisted' | 'private';
   facebookPageId?: string | null;
   platforms: Record<PlatformId, boolean>;
@@ -230,6 +251,56 @@ export async function startLiveSessionOnBackend(input: {
     throw new Error('Backend did not return a valid live ingest session.');
   }
   return json.data;
+}
+
+export async function uploadLiveSessionThumbnailViaBackend(
+  sessionId: string,
+  imageFile: File
+): Promise<LiveSessionThumbnailUploadResult> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API authentication is required to apply live thumbnail.');
+  }
+
+  const normalizedMime = imageFile.type.toLowerCase();
+  const targetMime =
+    normalizedMime === 'image/png'
+      ? 'image/png'
+      : normalizedMime === 'image/webp'
+        ? 'image/webp'
+        : 'image/jpeg';
+
+  const preparedFile = await normalizeThumbnailForPlatform(imageFile, {
+    targetMime,
+    maxBytes: 2 * 1024 * 1024,
+    maxWidth: 1920,
+    maxHeight: 1920,
+  });
+
+  const res = await fetch(
+    `${baseUrl}/api/v1/live/sessions/${encodeURIComponent(sessionId)}/thumbnail`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': preparedFile.type || 'image/jpeg',
+      },
+      body: preparedFile,
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(
+      await parseLiveBackendError(res, 'Failed to apply live stream thumbnail')
+    );
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: LiveSessionThumbnailUploadResult;
+  };
+  return json.data ?? {};
 }
 
 export async function pollLiveSessionOnBackend(
@@ -380,6 +451,7 @@ export function mapLiveSessionHistoryToUiItem(
     duration: formatClockDuration(record.durationSeconds),
     platforms: selectedPlatforms,
     thumbnailUrl: '',
+    aspectRatio: record.aspectRatio,
     description: record.description,
     isSample: false,
     watchUrls: {

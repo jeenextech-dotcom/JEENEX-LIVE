@@ -36,6 +36,7 @@ import {
   isFirebaseConfigured,
   testFirestoreConnection,
 } from './services/firebaseClient';
+import {saveDeviceMediaFile} from './services/deviceMediaStorage';
 import {
   syncUserProfileOnLogin,
   updateFirestoreUserProfile,
@@ -60,6 +61,7 @@ import {
   pollLiveSessionOnBackend,
   startLiveSessionOnBackend,
   stopLiveSessionOnBackend,
+  uploadLiveSessionThumbnailViaBackend,
   type LiveEligibilitySnapshot,
   type LiveSessionPublicSummary,
 } from './services/liveStreamingApiService';
@@ -89,6 +91,7 @@ import {
   fetchPlatformConnectionsWithStatusFromBackend,
   fetchUserPublishingJobsFromCloud,
   getBackendApiBaseUrl,
+  restageAndPublishDueInstagramJobsFromIndexedDb,
   selectFacebookPageFromBackend,
   startFacebookOAuthFromBackend,
   startInstagramOAuthFromBackend,
@@ -242,6 +245,10 @@ export default function App() {
   const [liveWsChunksSent, setLiveWsChunksSent] = useState(0);
   const [liveWsErrorMessage, setLiveWsErrorMessage] = useState<string | null>(null);
   const [isLiveMutedLocally, setIsLiveMutedLocally] = useState(false);
+  const activeLiveThumbnailMediaIdRef = useRef<{
+    sessionId: string;
+    mediaId: string;
+  } | null>(null);
 
   const currentScreen = screenStack[screenStack.length - 1] ?? 'splash';
 
@@ -501,18 +508,42 @@ export default function App() {
 
         let effectiveCloudJobs = cloudJobs;
         const nowMs = Date.now();
-        const hasOverdueScheduledIg = Boolean(
-          effectiveCloudJobs?.some(
-            (job) =>
-              job.platformStatuses.instagram === 'scheduled' &&
-              job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
-              Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs)
-          )
+        const candidateJobsForSync = effectiveCloudJobs ?? existingOrDefault.publishingJobs;
+        const hasDueLocalRestageIg = candidateJobsForSync.some(
+          (job) =>
+            job.userId === scopedUid &&
+            job.instagramContent.enabled &&
+            job.instagramScheduleFallback !== 'reminder' &&
+            !job.videoFileReference.temporaryMediaUrl?.trim() &&
+            Boolean(job.videoFileReference.deviceMediaId) &&
+            ((job.platformStatuses.instagram === 'scheduled' &&
+              Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs + 60_000)) ||
+              (job.platformStatuses.instagram === 'failed' &&
+                job.retryInformation.instagram.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING'))
         );
-        if (hasOverdueScheduledIg) {
-          const caughtUp = await catchUpDueInstagramJobsViaBackend().catch(() => null);
-          if (caughtUp && caughtUp.jobs.length > 0) {
-            effectiveCloudJobs = caughtUp.jobs;
+
+        if (hasDueLocalRestageIg) {
+          const restaged = await restageAndPublishDueInstagramJobsFromIndexedDb(
+            scopedUid,
+            candidateJobsForSync
+          ).catch(() => null);
+          if (restaged && restaged.length > 0) {
+            effectiveCloudJobs = restaged;
+          }
+        } else {
+          const hasOverdueScheduledIg = Boolean(
+            effectiveCloudJobs?.some(
+              (job) =>
+                job.platformStatuses.instagram === 'scheduled' &&
+                job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+                Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs)
+            )
+          );
+          if (hasOverdueScheduledIg) {
+            const caughtUp = await catchUpDueInstagramJobsViaBackend().catch(() => null);
+            if (caughtUp && caughtUp.jobs.length > 0) {
+              effectiveCloudJobs = caughtUp.jobs;
+            }
           }
         }
 
@@ -650,9 +681,12 @@ export default function App() {
   const lastClientCatchUpMsRef = useRef(0);
   const scheduledIgWakeTargetCount = persisted.publishingJobs.filter(
     (job) =>
-      job.platformStatuses.instagram === 'scheduled' &&
-      job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
-      Boolean(job.scheduledAt)
+      (job.platformStatuses.instagram === 'scheduled' &&
+        job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+        Boolean(job.scheduledAt)) ||
+      (job.platformStatuses.instagram === 'failed' &&
+        job.retryInformation.instagram.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING' &&
+        Boolean(job.videoFileReference.deviceMediaId))
   ).length;
 
   useEffect(() => {
@@ -669,27 +703,42 @@ export default function App() {
       const nowMs = Date.now();
       const hasDueJob = persisted.publishingJobs.some(
         (job) =>
-          job.platformStatuses.instagram === 'scheduled' &&
-          job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
-          Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs)
+          (job.platformStatuses.instagram === 'scheduled' &&
+            job.platformScheduleTypes?.instagram === 'backend_scheduler' &&
+            Boolean(job.scheduledAt && Date.parse(job.scheduledAt) <= nowMs + 60_000)) ||
+          (job.platformStatuses.instagram === 'failed' &&
+            job.retryInformation.instagram.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING' &&
+            Boolean(job.videoFileReference.deviceMediaId))
       );
       if (!hasDueJob) return;
       if (nowMs - lastClientCatchUpMsRef.current < 45_000) return;
       lastClientCatchUpMsRef.current = nowMs;
 
-      void catchUpDueInstagramJobsViaBackend()
-        .then((res) => {
-          if (!res || res.jobs.length === 0) return;
+      void (async () => {
+        const restagedJobs = await restageAndPublishDueInstagramJobsFromIndexedDb(
+          persisted.user.uid,
+          persisted.publishingJobs
+        ).catch(() => persisted.publishingJobs);
+
+        const caughtUp = await catchUpDueInstagramJobsViaBackend().catch(() => null);
+        const updates =
+          caughtUp && caughtUp.jobs.length > 0
+            ? caughtUp.jobs
+            : restagedJobs !== persisted.publishingJobs
+              ? restagedJobs
+              : [];
+
+        if (updates.length > 0) {
           setPersisted((prev) => {
-            const nextJobs = mergeJobs(prev.publishingJobs, res.jobs);
+            const nextJobs = mergeJobs(prev.publishingJobs, updates);
             return {
               ...prev,
               publishingJobs: nextJobs,
               contentLibrary: nextJobs.map(buildContentLibraryFromJob),
             };
           });
-        })
-        .catch(() => undefined);
+        }
+      })();
     };
 
     runCatchUpIfDue();
@@ -704,6 +753,7 @@ export default function App() {
   }, [
     persisted.isAuthenticated,
     persisted.publishingJobs,
+    persisted.user.uid,
     scheduledIgWakeTargetCount,
   ]);
 
@@ -1364,6 +1414,7 @@ export default function App() {
     try {
       const stream = await acquireCameraMicStream({
         resolution: studioConfig.resolution,
+        aspectRatio: studioConfig.aspectRatio,
         cameraFacing: studioConfig.cameraFacing,
         micEnabled: studioConfig.micEnabled,
         cameraEnabled: studioConfig.cameraEnabled,
@@ -1381,6 +1432,7 @@ export default function App() {
     }
   }, [
     studioConfig.resolution,
+    studioConfig.aspectRatio,
     studioConfig.cameraFacing,
     studioConfig.micEnabled,
     studioConfig.cameraEnabled,
@@ -1488,6 +1540,7 @@ export default function App() {
         title: studioConfig.title.trim(),
         description: studioConfig.description.trim(),
         resolution: studioConfig.resolution,
+        aspectRatio: studioConfig.aspectRatio,
         privacyStatus: 'public',
         facebookPageId: persisted.platforms.facebook.accountId,
         platforms: targets,
@@ -1534,6 +1587,7 @@ export default function App() {
             const recorder = createLiveMediaRecorder({
               stream,
               resolution: studioConfig.resolution,
+              aspectRatio: studioConfig.aspectRatio,
               timesliceMs: 1000,
               onChunk: (blob) => {
                 if (ws.readyState === WebSocket.OPEN) {
@@ -1603,6 +1657,50 @@ export default function App() {
         throw wsError;
       });
 
+      activeLiveThumbnailMediaIdRef.current = null;
+      if (studioConfig.liveThumbnail?.file) {
+        const thumbFile = studioConfig.liveThumbnail.file;
+        const thumbFileName = studioConfig.liveThumbnail.reference.fileName;
+        const sessionIdForThumb = started.session.sessionId;
+        void saveDeviceMediaFile({
+          userId: persisted.user.uid,
+          kind: 'thumbnail',
+          file: thumbFile,
+          fileName: thumbFileName,
+          linkedJobId: sessionIdForThumb,
+        })
+          .then((saved) => {
+            if (saved.storedInIndexedDb && saved.mediaId) {
+              activeLiveThumbnailMediaIdRef.current = {
+                sessionId: sessionIdForThumb,
+                mediaId: saved.mediaId,
+              };
+            }
+          })
+          .catch(() => undefined);
+
+        void uploadLiveSessionThumbnailViaBackend(sessionIdForThumb, thumbFile)
+          .then((outcomes) => {
+            const warnings = [
+              outcomes.youtube,
+              outcomes.facebook,
+              outcomes.instagram,
+            ]
+              .filter((o) => o && !o.uploaded && o.warningMessage)
+              .map((o) => o!.warningMessage!);
+            if (warnings.length > 0) {
+              showToast(warnings[0]);
+            }
+          })
+          .catch((thumbErr) => {
+            const warnMsg =
+              thumbErr instanceof Error
+                ? `Live started, but thumbnail upload reported: ${thumbErr.message}`
+                : 'Live started, but custom thumbnail could not be applied.';
+            showToast(warnMsg);
+          });
+      }
+
       setActiveLiveSession(started.session);
       navigateTo('broadcast');
       return null;
@@ -1615,8 +1713,10 @@ export default function App() {
     liveCameraError,
     studioConfig,
     persisted.platforms,
+    persisted.user.uid,
     liveEligibility,
     navigateTo,
+    showToast,
   ]);
 
   const handleToggleLocalLiveMute = useCallback(() => {
@@ -1654,6 +1754,12 @@ export default function App() {
     const finalDuration = stoppedSummary?.durationSeconds ?? durationSeconds;
     const peakViewers = stoppedSummary?.totalConcurrentViewers ?? 0;
     const sessionId = stoppedSummary?.sessionId ?? `live_${Date.now()}`;
+    const resolvedAspectRatio = stoppedSummary?.aspectRatio ?? studioConfig.aspectRatio;
+    const savedThumbRef =
+      activeLiveThumbnailMediaIdRef.current?.sessionId === sessionId
+        ? activeLiveThumbnailMediaIdRef.current.mediaId
+        : null;
+    activeLiveThumbnailMediaIdRef.current = null;
 
     const newHistoryEntry: HistorySessionItem = {
       id: sessionId,
@@ -1663,6 +1769,8 @@ export default function App() {
       duration: formatDurationClock(finalDuration),
       platforms: activePlatforms,
       thumbnailUrl: '',
+      thumbnailDeviceMediaId: savedThumbRef,
+      aspectRatio: resolvedAspectRatio,
       description: stoppedSummary?.description ?? studioConfig.description,
       isSample: false,
       watchUrls: stoppedSummary
@@ -1715,6 +1823,7 @@ export default function App() {
       description: newHistoryEntry.description,
       durationSeconds: finalDuration,
       endedAt: now.toISOString(),
+      aspectRatio: resolvedAspectRatio,
       selectedPlatforms: {
         youtube: activePlatforms.includes('youtube'),
         facebook: activePlatforms.includes('facebook'),
@@ -1795,6 +1904,7 @@ export default function App() {
       ...prev,
       title: session.title,
       description: session.description,
+      aspectRatio: session.aspectRatio ?? prev.aspectRatio,
       selectedPlatforms: {
         youtube: session.platforms.includes('youtube'),
         facebook: session.platforms.includes('facebook'),
@@ -1833,6 +1943,14 @@ export default function App() {
 
   const handleSignOut = () => {
     teardownLiveMediaTransport();
+    activeLiveThumbnailMediaIdRef.current = null;
+    if (studioConfig.liveThumbnail?.previewObjectUrl) {
+      URL.revokeObjectURL(studioConfig.liveThumbnail.previewObjectUrl);
+    }
+    setStudioConfig((prev) => ({
+      ...prev,
+      liveThumbnail: null,
+    }));
     setActiveLiveSession(null);
     setFacebookPages([]);
     setConnectModalPlatform(null);

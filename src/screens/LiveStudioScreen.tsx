@@ -1,20 +1,24 @@
-import {useEffect, useRef, useState} from 'react';
+import {ChangeEvent, useEffect, useRef, useState} from 'react';
 import {
   AlertCircle,
   Camera,
   CameraOff,
   CheckCircle2,
+  ImagePlus,
   Mic,
   MicOff,
   Radio,
   RefreshCw,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import type {LiveEligibilitySnapshot} from '../services/liveStreamingApiService';
+import {extractImageDimensionsFromFile} from '../services/mediaValidationService';
 import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import {
+  LiveAspectRatio,
   PlatformAccount,
   PlatformId,
   StudioConfig,
@@ -147,6 +151,31 @@ export function LiveStudioScreen({
   };
 
   const micActive = Boolean(config.micEnabled && mediaStream);
+  const isPortrait = config.aspectRatio === '9:16';
+
+  const handleLiveThumbnailChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (config.liveThumbnail?.previewObjectUrl) {
+      URL.revokeObjectURL(config.liveThumbnail.previewObjectUrl);
+    }
+    const extracted = await extractImageDimensionsFromFile(file);
+    onUpdateConfig({
+      ...config,
+      liveThumbnail: extracted,
+    });
+    e.target.value = '';
+  };
+
+  const handleRemoveLiveThumbnail = () => {
+    if (config.liveThumbnail?.previewObjectUrl) {
+      URL.revokeObjectURL(config.liveThumbnail.previewObjectUrl);
+    }
+    onUpdateConfig({
+      ...config,
+      liveThumbnail: null,
+    });
+  };
 
   return (
     <div className="space-y-6">
@@ -177,6 +206,8 @@ export function LiveStudioScreen({
               </div>
 
               <div className="flex items-center gap-2 font-mono text-xs text-cyan-300 tabular-nums">
+                <span>{config.aspectRatio}</span>
+                <span aria-hidden="true">·</span>
                 <span>{config.resolution}</span>
                 <span aria-hidden="true">·</span>
                 <span>{config.quality.split(' ')[0]}</span>
@@ -184,21 +215,28 @@ export function LiveStudioScreen({
             </div>
 
             {/* Real Device Camera Preview Viewport + Audio Signal Indicator */}
-            <div className="relative aspect-video w-full bg-[#040B1D]">
-              {config.cameraEnabled && mediaStream ? (
-                <>
-                  <video
-                    ref={videoRef}
-                    autoPlay
-                    muted
-                    playsInline
-                    className={`h-full w-full object-cover ${
-                      config.cameraFacing === 'front' ? '-scale-x-100' : ''
-                    }`}
-                  />
-                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
-                </>
-              ) : (
+            <div className="w-full bg-[#040B1D] flex items-center justify-center">
+              <div
+                className={`relative bg-[#040B1D] overflow-hidden ${
+                  isPortrait
+                    ? 'aspect-[9/16] w-full max-w-[260px] sm:max-w-[290px]'
+                    : 'aspect-video w-full'
+                }`}
+              >
+                {config.cameraEnabled && mediaStream ? (
+                  <>
+                    <video
+                      ref={videoRef}
+                      autoPlay
+                      muted
+                      playsInline
+                      className={`h-full w-full object-cover ${
+                        config.cameraFacing === 'front' ? '-scale-x-100' : ''
+                      }`}
+                    />
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
+                  </>
+                ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center bg-[#060F28] p-6 text-center text-white">
                   <CameraOff className="mb-3 h-10 w-10 text-slate-400" aria-hidden="true" />
                   <p className="font-display text-base font-semibold">
@@ -258,9 +296,10 @@ export function LiveStudioScreen({
                       ? 'Camera Off'
                       : 'No Camera Signal'}
                 </span>
-                <span className={micActive ? 'text-emerald-300' : 'text-slate-400'}>
-                  {micActive ? 'Mic Ready' : 'Mic Muted'}
-                </span>
+                  <span className={micActive ? 'text-emerald-300' : 'text-slate-400'}>
+                    {micActive ? 'Mic Ready' : 'Mic Muted'}
+                  </span>
+                </div>
               </div>
             </div>
 
@@ -348,29 +387,64 @@ export function LiveStudioScreen({
             </div>
           </div>
 
-          {/* Quality Selector Card */}
-          <div className="studio-glass rounded-2xl p-4">
-            <p className="mb-2.5 text-xs font-bold text-white">Video Quality</p>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                ['Standard (SD)', 'High (HD)', 'Ultra (Full HD)'] as VideoQualityOption[]
-              ).map((q) => {
-                const active = config.quality === q;
-                return (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => onUpdateConfig({...config, quality: q})}
-                    className={`min-h-[44px] rounded-xl border px-2 text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'border-cyan-400 bg-gradient-to-r from-[#0D6EFD] to-[#0099FF] text-white'
-                        : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
-                    }`}
-                  >
-                    {q}
-                  </button>
-                );
-              })}
+          {/* Aspect Ratio & Quality Selector Card */}
+          <div className="studio-glass rounded-2xl p-4 space-y-4">
+            <div>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-white">Live Aspect Ratio</p>
+                <span className="text-[11px] text-slate-400">
+                  {config.aspectRatio === '9:16' ? 'Vertical mobile feed' : 'Widescreen HD feed'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {(
+                  [
+                    {value: '16:9', label: '16:9 – Landscape'},
+                    {value: '9:16', label: '9:16 – Portrait'},
+                  ] as Array<{value: LiveAspectRatio; label: string}>
+                ).map((opt) => {
+                  const active = config.aspectRatio === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => onUpdateConfig({...config, aspectRatio: opt.value})}
+                      className={`min-h-[42px] rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[#FF6A00] bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white'
+                          : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-bold text-white">Video Quality</p>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  ['Standard (SD)', 'High (HD)', 'Ultra (Full HD)'] as VideoQualityOption[]
+                ).map((q) => {
+                  const active = config.quality === q;
+                  return (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => onUpdateConfig({...config, quality: q})}
+                      className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'border-cyan-400 bg-gradient-to-r from-[#0D6EFD] to-[#0099FF] text-white'
+                          : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      {q}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
@@ -537,6 +611,66 @@ export function LiveStudioScreen({
               />
             </div>
 
+            {/* Live Stream Thumbnail Upload & Preview */}
+            <div className="rounded-xl border border-white/10 bg-[#040B1D]/75 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white">Live Stream Thumbnail</p>
+                  <p className="truncate text-[11px] text-slate-400">
+                    Applied on YouTube Live &amp; Facebook Live when supported
+                  </p>
+                </div>
+                <label className="btn-studio-blue inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold">
+                  <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {config.liveThumbnail ? 'Change' : 'Upload Thumbnail'}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleLiveThumbnailChange(e)}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
+
+              {config.liveThumbnail && (
+                <div className="flex items-center justify-between gap-2.5 rounded-lg bg-[#071330]/90 p-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={config.liveThumbnail.previewObjectUrl}
+                      alt="Selected live stream thumbnail preview"
+                      className={`rounded-md bg-[#040B1D] object-cover shrink-0 ${
+                        isPortrait ? 'h-14 w-9' : 'h-12 w-20'
+                      }`}
+                    />
+                    <div className="min-w-0 text-xs">
+                      <p className="truncate font-semibold text-white">
+                        {config.liveThumbnail.reference.fileName}
+                      </p>
+                      <p className="text-[11px] text-slate-400 tabular-nums">
+                        {config.liveThumbnail.reference.width && config.liveThumbnail.reference.height
+                          ? `${config.liveThumbnail.reference.width}x${config.liveThumbnail.reference.height}px`
+                          : config.liveThumbnail.reference.mimeType}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleRemoveLiveThumbnail}
+                    aria-label="Remove live thumbnail"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/15 hover:text-rose-200 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              {config.liveThumbnail && config.selectedPlatforms.instagram && !isInstagramLiveBlocked && (
+                <p className="text-[11px] text-amber-200">
+                  Note: Instagram Live API does not support custom live thumbnail uploads.
+                </p>
+              )}
+            </div>
+
             {validationError && (
               <div
                 role="alert"
@@ -597,10 +731,26 @@ export function LiveStudioScreen({
               </p>
               <p>
                 <span className="font-semibold text-white">Stream Setup:</span>{' '}
+                {config.aspectRatio === '9:16' ? '9:16 Portrait' : '16:9 Landscape'} ·{' '}
                 {config.resolution} · {config.quality} ·{' '}
                 {config.micEnabled ? 'Mic ON' : 'Mic OFF'} ·{' '}
                 {config.cameraEnabled ? 'Camera ON' : 'Camera OFF'}
               </p>
+              {config.liveThumbnail && (
+                <div className="flex items-center gap-2.5 pt-1">
+                  <img
+                    src={config.liveThumbnail.previewObjectUrl}
+                    alt="Live broadcast thumbnail preview"
+                    className="h-10 w-16 rounded-md object-cover bg-[#040B1D] shrink-0"
+                  />
+                  <div className="min-w-0">
+                    <p className="font-semibold text-white">Live Thumbnail Ready</p>
+                    <p className="truncate text-[11px] text-slate-400">
+                      {config.liveThumbnail.reference.fileName}
+                    </p>
+                  </div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <span className="font-semibold text-white">Targets:</span>
                 {PLATFORM_IDS.filter(

@@ -94,6 +94,24 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
     assert.ok(singleArgs.includes('flv'));
     assert.ok(singleArgs.includes('rtmps://a.rtmps.youtube.com/live2/yt-stream-key'));
 
+    const portraitArgs = buildFfmpegRtmpArgs({
+      targets: [
+        {
+          platform: 'youtube',
+          rtmpUrl: 'rtmps://a.rtmps.youtube.com/live2/yt-portrait-key',
+        },
+      ],
+      resolution: '720p',
+      aspectRatio: '9:16',
+      bitrateKbps: 2500,
+      teeSupported: true,
+    });
+    assert.ok(
+      portraitArgs.some((a) =>
+        a.includes('scale=w=720:h=1280:force_original_aspect_ratio=increase,crop=720:1280,setsar=1')
+      )
+    );
+
     const teeArgs = buildFfmpegRtmpArgs({
       targets: [
         {platform: 'youtube', rtmpUrl: 'rtmps://a.rtmps.youtube.com/live2/yt-key'},
@@ -567,6 +585,7 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
       createFacebookBroadcast: async () => ({
         ok: true,
         liveVideoId: 'fb_live_xyz',
+        liveVideoVideoId: 'fb_live_xyz',
         pageId: 'pg_123',
         pageName: 'JEENEX Live Page',
         watchUrl: 'https://www.facebook.com/pg_123/videos/fb_live_xyz',
@@ -602,6 +621,15 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
         errorMessage: INSTAGRAM_LIVE_UNAVAILABLE_MESSAGE,
         detail: 'Ineligible',
       }),
+      uploadYouTubeThumbnail: async ({videoId}) => {
+        assert.equal(videoId, 'yt_live_abc');
+        return {uploaded: true};
+      },
+      uploadFacebookThumbnail: async ({videoId, pageId}) => {
+        assert.equal(videoId, 'fb_live_xyz');
+        assert.equal(pageId, 'pg_123');
+        return {uploaded: true};
+      },
     });
 
     const verifyToken = async (token: string) => ({
@@ -659,6 +687,7 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
           title: 'Urgent Seminar Stream',
           description: 'Live keynote demo',
           resolution: '720p',
+          aspectRatio: '9:16',
           privacyStatus: 'public',
           platforms: {youtube: true, facebook: true, instagram: true},
         }),
@@ -672,6 +701,7 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
         data: {
           session: {
             sessionId: string;
+            aspectRatio: string;
             destinations: Record<string, {status: string; errorMessage: string | null}>;
           };
           wsTicket: string;
@@ -679,10 +709,52 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
         };
       };
       const {sessionId} = startJson.data.session;
+      assert.equal(startJson.data.session.aspectRatio, '9:16');
       assert.equal(startJson.data.session.destinations.instagram.status, 'not_available');
       assert.equal(
         startJson.data.session.destinations.instagram.errorMessage,
         INSTAGRAM_LIVE_UNAVAILABLE_MESSAGE
+      );
+
+      // 3b. Ownership check + custom live thumbnail application
+      const forbiddenThumbRes = await fetch(
+        `${baseUrl}/api/v1/test-live/sessions/${sessionId}/thumbnail`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer user-other',
+            'Content-Type': 'image/jpeg',
+          },
+          body: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+        }
+      );
+      assert.equal(forbiddenThumbRes.status, 404);
+
+      const thumbRes = await fetch(
+        `${baseUrl}/api/v1/test-live/sessions/${sessionId}/thumbnail`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer valid-user',
+            'Content-Type': 'image/jpeg',
+          },
+          body: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+        }
+      );
+      assert.equal(thumbRes.status, 200);
+      const thumbJson = (await thumbRes.json()) as {
+        data: {
+          youtube?: {uploaded: boolean};
+          facebook?: {uploaded: boolean};
+          instagram?: {uploaded: boolean; warningCode: string};
+        };
+      };
+      assert.equal(thumbJson.data.youtube?.uploaded, true);
+      assert.equal(thumbJson.data.facebook?.uploaded, true);
+      assert.equal(thumbJson.data.instagram?.uploaded, false);
+      assert.equal(
+        thumbJson.data.instagram?.warningCode,
+        'INSTAGRAM_LIVE_THUMBNAIL_UNSUPPORTED'
       );
 
       // 4. Connect authenticated WebSocket & stream binary frame
@@ -751,10 +823,11 @@ describe('Live streaming backend services, routes, and WebSocket ingest relay', 
       });
       assert.equal(historyRes.status, 200);
       const historyJson = (await historyRes.json()) as {
-        data: {sessions: Array<{sessionId: string; status: string}>};
+        data: {sessions: Array<{sessionId: string; status: string; aspectRatio?: string}>};
       };
       assert.equal(historyJson.data.sessions.length, 1);
       assert.equal(historyJson.data.sessions[0]?.status, 'ended');
+      assert.equal(historyJson.data.sessions[0]?.aspectRatio, '9:16');
     } finally {
       server.close();
     }

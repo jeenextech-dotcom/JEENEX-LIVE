@@ -1,3 +1,5 @@
+import type {LocalThumbnailSelection} from './publishing';
+
 export type AppScreen =
   | 'splash'
   | 'auth'
@@ -33,6 +35,7 @@ export type VideoQualityOption = 'Standard (SD)' | 'High (HD)' | 'Ultra (Full HD
 export type VideoResolutionOption = '480p' | '720p' | '1080p';
 export type BitrateOption = '2500 kbps' | '4500 kbps' | '6000 kbps';
 export type CameraOrientationOption = 'Portrait (9:16)' | 'Landscape (16:9)' | 'Auto';
+export type LiveAspectRatio = '9:16' | '16:9';
 export type AppLanguageOption = 'English' | 'Hindi' | 'Spanish' | 'French';
 
 export type AuthProvider = 'google' | 'email' | 'prototype_preview';
@@ -105,6 +108,8 @@ export interface StudioConfig {
   cameraEnabled: boolean;
   quality: VideoQualityOption;
   resolution: VideoResolutionOption;
+  aspectRatio: LiveAspectRatio;
+  liveThumbnail: LocalThumbnailSelection | null;
   selectedPlatforms: Record<PlatformId, boolean>;
 }
 
@@ -125,6 +130,8 @@ export interface HistorySessionItem {
   duration: string;
   platforms: PlatformId[];
   thumbnailUrl: string;
+  thumbnailDeviceMediaId?: string | null;
+  aspectRatio?: LiveAspectRatio;
   description: string;
   isSample?: boolean;
   watchUrls?: Partial<Record<PlatformId, string>>;

@@ -213,9 +213,17 @@ export function PublishStatusCard({
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
                       </a>
                     ) : retryInfo.lastError ? (
-                      <p className="text-xs text-rose-200">
-                        {retryInfo.lastError}
-                      </p>
+                      <div className="space-y-0.5">
+                        <p className="text-xs text-rose-200">
+                          {retryInfo.lastError}
+                        </p>
+                        {platform === 'instagram' &&
+                          retryInfo.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING' && (
+                            <p className="text-[11px] text-cyan-200/90">
+                              Tap Retry from the original device to re-stage your saved video from IndexedDB and publish immediately.
+                            </p>
+                          )}
+                      </div>
                     ) : (status === 'scheduled' || status === 'reminder_pending') &&
                       (platform === 'instagram'
                         ? job.scheduledAt

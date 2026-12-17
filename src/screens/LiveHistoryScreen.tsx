@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {DeviceThumbnailImg} from '../components/DeviceThumbnailImg';
 import {HistorySessionItem, PlatformId} from '../types/app';
 
 interface LiveHistoryScreenProps {
@@ -85,12 +86,13 @@ export function LiveHistoryScreen({
               >
                 <div>
                   <div className="relative aspect-video w-full bg-[#040B1D]">
-                    {session.thumbnailUrl ? (
-                      <img
-                        src={session.thumbnailUrl}
+                    {session.thumbnailDeviceMediaId || session.thumbnailUrl ? (
+                      <DeviceThumbnailImg
+                        mediaId={session.thumbnailDeviceMediaId}
+                        fallbackUrl={session.thumbnailUrl}
                         alt={session.title}
-                        referrerPolicy="no-referrer"
                         className="h-full w-full object-cover"
+                        fallbackIconClassName="h-8 w-8 text-[#FF6A00]"
                       />
                     ) : (
                       <div className="flex h-full w-full flex-col items-center justify-center bg-[#060F28] text-white">
@@ -101,6 +103,11 @@ export function LiveHistoryScreen({
                       </div>
                     )}
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+                    {session.aspectRatio && (
+                      <span className="absolute top-2.5 left-3 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-200">
+                        {session.aspectRatio}
+                      </span>
+                    )}
                     <span className="absolute bottom-2.5 right-3 rounded-md bg-black/80 px-2 py-1 font-mono text-xs font-semibold text-white tabular-nums">
                       {session.duration}
                     </span>

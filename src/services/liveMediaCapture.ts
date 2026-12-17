@@ -1,4 +1,4 @@
-import type {VideoResolutionOption} from '../types/app';
+import type {LiveAspectRatio, VideoResolutionOption} from '../types/app';
 
 export const LIVE_RECORDER_MIME_CANDIDATES = [
   'video/webm;codecs=vp8,opus',
@@ -35,31 +35,46 @@ export function pickSupportedRecorderMimeType(
   return null;
 }
 
-export function resolveCaptureVideoDimensions(resolution: VideoResolutionOption): {
+export function resolveCaptureVideoDimensions(
+  resolution: VideoResolutionOption,
+  aspectRatio: LiveAspectRatio = '16:9'
+): {
   width: number;
   height: number;
   videoBitsPerSecond: number;
 } {
-  switch (resolution) {
-    case '1080p':
-      return {width: 1920, height: 1080, videoBitsPerSecond: 3_500_000};
-    case '480p':
-      return {width: 854, height: 480, videoBitsPerSecond: 1_500_000};
-    case '720p':
-    default:
-      return {width: 1280, height: 720, videoBitsPerSecond: 2_500_000};
+  let width = 1280;
+  let height = 720;
+  let videoBitsPerSecond = 2_500_000;
+
+  if (resolution === '1080p') {
+    width = 1920;
+    height = 1080;
+    videoBitsPerSecond = 3_500_000;
+  } else if (resolution === '480p') {
+    width = 854;
+    height = 480;
+    videoBitsPerSecond = 1_500_000;
   }
+
+  if (aspectRatio === '9:16') {
+    return {width: height, height: width, videoBitsPerSecond};
+  }
+  return {width, height, videoBitsPerSecond};
 }
 
 export function resolveCaptureConstraints(params: {
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   cameraFacing: 'front' | 'back';
 }): MediaStreamConstraints {
-  const dims = resolveCaptureVideoDimensions(params.resolution);
+  const aspectRatio = params.aspectRatio ?? '16:9';
+  const dims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
   return {
     video: {
       width: {ideal: dims.width},
       height: {ideal: dims.height},
+      aspectRatio: {ideal: aspectRatio === '9:16' ? 9 / 16 : 16 / 9},
       frameRate: {ideal: 30, max: 30},
       facingMode: params.cameraFacing === 'back' ? 'environment' : 'user',
     },
@@ -125,6 +140,7 @@ export function stopMediaStreamTracks(stream: MediaStream | null): void {
 
 export async function acquireCameraMicStream(params: {
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   cameraFacing: 'front' | 'back';
   micEnabled: boolean;
   cameraEnabled: boolean;
@@ -144,6 +160,7 @@ export async function acquireCameraMicStream(params: {
     stream = await navigator.mediaDevices.getUserMedia(
       resolveCaptureConstraints({
         resolution: params.resolution,
+        aspectRatio: params.aspectRatio,
         cameraFacing: params.cameraFacing,
       })
     );
@@ -153,7 +170,7 @@ export async function acquireCameraMicStream(params: {
         ? String((error as {name?: unknown}).name ?? '')
         : '';
     if (errName === 'OverconstrainedError' || errName === 'ConstraintNotSatisfiedError') {
-      // Fallback for desktop webcams that reject facingMode constraints
+      // Fallback for webcams/mobile lenses that reject strict aspectRatio/facingMode constraints
       stream = await navigator.mediaDevices.getUserMedia({
         video: true,
         audio: true,
@@ -173,6 +190,7 @@ export async function acquireCameraMicStream(params: {
 export function createLiveMediaRecorder(params: {
   stream: MediaStream;
   resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
   timesliceMs?: number;
   onChunk: (chunk: Blob) => void;
   onError?: (message: string) => void;
@@ -182,7 +200,7 @@ export function createLiveMediaRecorder(params: {
   }
 
   const mimeType = pickSupportedRecorderMimeType();
-  const dims = resolveCaptureVideoDimensions(params.resolution);
+  const dims = resolveCaptureVideoDimensions(params.resolution, params.aspectRatio);
 
   const options: MediaRecorderOptions = {
     videoBitsPerSecond: dims.videoBitsPerSecond,

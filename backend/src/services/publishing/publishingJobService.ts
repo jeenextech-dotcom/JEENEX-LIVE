@@ -296,7 +296,7 @@ export class FirestorePublishingStore implements PublishingStore {
     nowIso: string,
     lockTtlMs: number
   ): Promise<PublishingJobRecord | null> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     const jobRef = db.collection('publishing_jobs').doc(jobId);
     const contentRef = db.collection('content_library').doc(jobId);
 
@@ -362,12 +362,12 @@ export class FirestorePublishingStore implements PublishingStore {
   }
 
   async saveJob(job: PublishingJobRecord): Promise<void> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     await db.collection('publishing_jobs').doc(job.jobId).set(job, {merge: true});
   }
 
   async upsertContentLibrary(item: ContentLibraryRecord): Promise<void> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     await db.collection('content_library').doc(item.contentId).set(item, {merge: true});
   }
 
@@ -376,7 +376,7 @@ export class FirestorePublishingStore implements PublishingStore {
     action: string,
     metadata: Record<string, unknown>
   ): Promise<void> {
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     await db.collection('audit_logs').add({
       userId,
       action,

@@ -50,10 +50,14 @@ import {
 import {getCurrentFirebaseIdToken} from './googleAuthService';
 import {
   INSTAGRAM_STAGE_LABELS,
+  uploadThumbnailFileToInstagramRelay,
   uploadVideoFileToInstagramRelay,
   type InstagramUploadProgress,
 } from './instagramService';
-import {validatePublishingClient} from './mediaValidationService';
+import {
+  normalizeThumbnailForPlatform,
+  validatePublishingClient,
+} from './mediaValidationService';
 import {
   uploadVideoFileToYouTubeResumableUrl,
   type YouTubeUploadProgress,
@@ -111,6 +115,7 @@ export interface SubmitPublishingJobParams {
   onFacebookProgress?: (progress: FacebookUploadProgress) => void;
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
   onInstagramProgress?: (progress: InstagramUploadProgress) => void;
+  onInstagramThumbnailWarning?: (warningMessage: string) => void;
   onAdditionalJobCreated?: (job: PublishingJobRecord) => void;
   backendAuthOverride?: {baseUrl: string; idToken: string};
 }
@@ -123,6 +128,7 @@ export interface RetryPublishingJobOptions {
   onFacebookProgress?: (progress: FacebookUploadProgress) => void;
   onFacebookThumbnailWarning?: (warningMessage: string) => void;
   onInstagramProgress?: (progress: InstagramUploadProgress) => void;
+  onInstagramThumbnailWarning?: (warningMessage: string) => void;
 }
 
 export interface MediaStorageCapabilitiesResponse {
@@ -428,6 +434,93 @@ export async function catchUpDueInstagramJobsViaBackend(
     published: json.data.summary?.published ?? 0,
     jobs: Array.isArray(json.data.jobs) ? json.data.jobs : [],
   };
+}
+
+const restagedJobAttempts = new Map<string, number>();
+
+export async function restageAndPublishDueInstagramJobsFromIndexedDb(
+  userId: string,
+  jobs: PublishingJobRecord[],
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<PublishingJobRecord[]> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) return jobs;
+
+  const nowMs = Date.now();
+  const dueLocalJobs = jobs.filter((job) => {
+    if (job.userId !== userId || !job.instagramContent.enabled) return false;
+    if (job.instagramScheduleFallback === 'reminder') return false;
+    if (job.videoFileReference.temporaryMediaUrl?.trim()) return false;
+    if (!job.videoFileReference.deviceMediaId) return false;
+    const isDueWaiting =
+      job.platformStatuses.instagram === 'scheduled' &&
+      Boolean(job.scheduledAt) &&
+      Date.parse(job.scheduledAt!) <= nowMs + 60_000;
+    const isMissingStaged =
+      job.platformStatuses.instagram === 'failed' &&
+      job.retryInformation.instagram.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING';
+    if (!isDueWaiting && !isMissingStaged) return false;
+    const prevAttemptAt = restagedJobAttempts.get(job.jobId) ?? 0;
+    return nowMs - prevAttemptAt > 60_000;
+  });
+
+  if (dueLocalJobs.length === 0) return jobs;
+
+  let stagedAny = false;
+  for (const job of dueLocalJobs) {
+    restagedJobAttempts.set(job.jobId, nowMs);
+    try {
+      const {videoFile, thumbnailFile} = await resolveLocalUploadFiles({
+        userId,
+        videoMediaId: job.videoFileReference.deviceMediaId,
+        thumbnailMediaId: job.thumbnailReference?.deviceMediaId,
+      });
+      if (!videoFile) continue;
+
+      await uploadVideoFileToInstagramRelay({
+        backendBaseUrl: baseUrl,
+        jobId: job.jobId,
+        idToken,
+        file: videoFile,
+        fileName: videoFile.name || job.videoFileReference.fileName,
+        mimeType: videoFile.type || job.videoFileReference.mimeType,
+        purpose: 'schedule',
+      });
+
+      if (thumbnailFile) {
+        try {
+          const jpegCover = await normalizeThumbnailForPlatform(thumbnailFile, {
+            targetMime: 'image/jpeg',
+            maxBytes: 8 * 1024 * 1024,
+            maxWidth: 1920,
+            maxHeight: 1920,
+          });
+          await uploadThumbnailFileToInstagramRelay({
+            backendBaseUrl: baseUrl,
+            jobId: job.jobId,
+            idToken,
+            file: jpegCover,
+            fileName: jpegCover.name || 'cover.jpg',
+            purpose: 'schedule',
+          });
+        } catch {
+          // Non-fatal: still publish Reel even if cover re-staging failed
+        }
+      }
+      stagedAny = true;
+    } catch {
+      // Ignore individual restage error; job status reflects state cleanly
+    }
+  }
+
+  if (!stagedAny) return jobs;
+
+  const catchUpResult = await catchUpDueInstagramJobsViaBackend({baseUrl, idToken});
+  if (catchUpResult?.jobs?.length) {
+    return catchUpResult.jobs;
+  }
+  return jobs;
 }
 
 export interface ValidateMediaUrlResult {
@@ -792,10 +885,19 @@ async function runBrowserYouTubeResumableSequence(params: {
         message: 'Uploading custom thumbnail to YouTube...',
       });
       try {
+        const mime = params.thumbnailFile.type.toLowerCase();
+        const ytTargetMime =
+          mime === 'image/png' ? 'image/png' : mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+        const preparedYtThumb = await normalizeThumbnailForPlatform(params.thumbnailFile, {
+          targetMime: ytTargetMime,
+          maxBytes: 2 * 1024 * 1024,
+          maxWidth: 1920,
+          maxHeight: 1080,
+        });
         const thumbOutcome = await uploadYouTubeThumbnailViaBackend({
           jobId: params.job.jobId,
           videoId,
-          thumbnailFile: params.thumbnailFile,
+          thumbnailFile: preparedYtThumb,
         });
         if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
           params.onYouTubeThumbnailWarning?.(thumbOutcome.warningMessage);
@@ -1072,29 +1174,44 @@ async function runBrowserFacebookUploadSequence(params: {
     });
 
     if (params.thumbnailFile) {
-      params.onFacebookProgress?.({
-        phase: 'thumbnail',
-        percent: 100,
-        bytesUploaded: params.videoFile.size,
-        totalBytes: params.videoFile.size,
-        message: 'Uploading custom thumbnail to Facebook...',
-      });
-      try {
-        const thumbOutcome = await uploadFacebookThumbnailViaBackend({
-          jobId: params.job.jobId,
-          pageId: params.session.pageId,
-          videoId: params.session.videoId,
-          thumbnailFile: params.thumbnailFile,
+      if (params.session.publishingType === 'reel') {
+        params.onFacebookThumbnailWarning?.(
+          'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.'
+        );
+      } else {
+        params.onFacebookProgress?.({
+          phase: 'thumbnail',
+          percent: 100,
+          bytesUploaded: params.videoFile.size,
+          totalBytes: params.videoFile.size,
+          message: 'Uploading custom thumbnail to Facebook...',
         });
-        if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
-          params.onFacebookThumbnailWarning?.(thumbOutcome.warningMessage);
+        try {
+          const mime = params.thumbnailFile.type.toLowerCase();
+          const fbTargetMime =
+            mime === 'image/png' ? 'image/png' : mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+          const preparedFbThumb = await normalizeThumbnailForPlatform(params.thumbnailFile, {
+            targetMime: fbTargetMime,
+            maxBytes: 4 * 1024 * 1024,
+            maxWidth: 1920,
+            maxHeight: 1920,
+          });
+          const thumbOutcome = await uploadFacebookThumbnailViaBackend({
+            jobId: params.job.jobId,
+            pageId: params.session.pageId,
+            videoId: params.session.videoId,
+            thumbnailFile: preparedFbThumb,
+          });
+          if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
+            params.onFacebookThumbnailWarning?.(thumbOutcome.warningMessage);
+          }
+        } catch (thumbErr) {
+          const warnMsg =
+            thumbErr instanceof Error
+              ? thumbErr.message
+              : 'Facebook thumbnail upload failed, but your video upload finished.';
+          params.onFacebookThumbnailWarning?.(warnMsg);
         }
-      } catch (thumbErr) {
-        const warnMsg =
-          thumbErr instanceof Error
-            ? thumbErr.message
-            : 'Facebook thumbnail upload failed, but your video upload finished.';
-        params.onFacebookThumbnailWarning?.(warnMsg);
       }
     }
 
@@ -1237,7 +1354,9 @@ async function runBrowserInstagramUploadSequence(params: {
   job: PublishingJobRecord;
   session: InstagramUploadSessionPayload;
   videoFile: File;
+  thumbnailFile?: File | null;
   onInstagramProgress?: (progress: InstagramUploadProgress) => void;
+  onInstagramThumbnailWarning?: (warningMessage: string) => void;
 }): Promise<PublishingJobRecord> {
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
@@ -1255,6 +1374,30 @@ async function runBrowserInstagramUploadSequence(params: {
       mimeType: params.videoFile.type || params.job.videoFileReference.mimeType,
       onProgress: params.onInstagramProgress,
     });
+
+    if (params.thumbnailFile) {
+      try {
+        const preparedIgCover = await normalizeThumbnailForPlatform(params.thumbnailFile, {
+          targetMime: 'image/jpeg',
+          maxBytes: 8 * 1024 * 1024,
+          maxWidth: 1920,
+          maxHeight: 1920,
+        });
+        await uploadThumbnailFileToInstagramRelay({
+          backendBaseUrl: baseUrl,
+          jobId: params.job.jobId,
+          idToken,
+          file: preparedIgCover,
+          fileName: preparedIgCover.name || 'cover.jpg',
+        });
+      } catch (coverErr) {
+        const warnMsg =
+          coverErr instanceof Error
+            ? `Custom Instagram cover could not be staged (${coverErr.message}). Your Reel still published.`
+            : 'Custom Instagram cover could not be staged, but your Reel still published.';
+        params.onInstagramThumbnailWarning?.(warnMsg);
+      }
+    }
 
     params.onInstagramProgress?.({
       phase: 'publishing',
@@ -1425,7 +1568,7 @@ export async function submitPublishingJobToBackendOrHonestLocal(
     params.mode === 'publish' &&
     (params.youtubeContent.enabled ||
       params.facebookContent.enabled ||
-      (params.instagramContent.enabled && !isInstagramScheduledPublish));
+      params.instagramContent.enabled);
 
   const {videoFile, thumbnailFile} = needsBrowserVideoFile
     ? await resolveLocalUploadFiles({
@@ -1446,8 +1589,14 @@ export async function submitPublishingJobToBackendOrHonestLocal(
     idempotencySuffix: string
   ): Promise<PublishingJobRecord> => {
     const trimmedUrl = params.instagramContent.temporaryMediaUrl?.trim() || null;
+    const hasLocalDeviceSource = Boolean(
+      videoFile ||
+        (params.videoFileReference.storageProvider === 'local_device_reference' &&
+          params.videoFileReference.deviceMediaId)
+    );
     const scheduleFallback =
-      params.instagramContent.scheduleFallback ?? (trimmedUrl ? 'auto' : 'reminder');
+      params.instagramContent.scheduleFallback ??
+      (trimmedUrl || hasLocalDeviceSource ? 'auto' : 'reminder');
     const igVideoRef: VideoFileReference = {
       ...params.videoFileReference,
       storageProvider:
@@ -1473,6 +1622,55 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       authOverride,
     });
     await linkDeviceMediaToJob(params.userId, deviceMediaIds, igJob.jobId);
+
+    if (scheduleFallback === 'auto' && !trimmedUrl) {
+      if (!videoFile) {
+        await cancelPublishingJobViaBackend(igJob.jobId, authOverride).catch(() => null);
+        throw new Error(
+          'Local device video file could not be read from browser storage for automatic Instagram scheduling.'
+        );
+      }
+      try {
+        await uploadVideoFileToInstagramRelay({
+          backendBaseUrl: baseUrl!,
+          jobId: igJob.jobId,
+          idToken: idToken!,
+          file: videoFile,
+          fileName: videoFile.name || params.videoFileReference.fileName,
+          mimeType: videoFile.type || params.videoFileReference.mimeType,
+          purpose: 'schedule',
+        });
+
+        if (thumbnailFile) {
+          try {
+            const preparedIgCover = await normalizeThumbnailForPlatform(thumbnailFile, {
+              targetMime: 'image/jpeg',
+              maxBytes: 8 * 1024 * 1024,
+              maxWidth: 1920,
+              maxHeight: 1920,
+            });
+            await uploadThumbnailFileToInstagramRelay({
+              backendBaseUrl: baseUrl!,
+              jobId: igJob.jobId,
+              idToken: idToken!,
+              file: preparedIgCover,
+              fileName: preparedIgCover.name || 'cover.jpg',
+              purpose: 'schedule',
+            });
+          } catch (coverErr) {
+            const warnMsg =
+              coverErr instanceof Error
+                ? `Custom Instagram cover could not be staged (${coverErr.message}); your Reel schedule was saved.`
+                : 'Custom Instagram cover could not be staged; your Reel schedule was saved.';
+            params.onInstagramThumbnailWarning?.(warnMsg);
+          }
+        }
+      } catch (stageError) {
+        await cancelPublishingJobViaBackend(igJob.jobId, authOverride).catch(() => null);
+        throw stageError;
+      }
+    }
+
     return igJob;
   };
 
@@ -1489,23 +1687,34 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         );
       }
       const trimmedUrl = params.instagramContent.temporaryMediaUrl?.trim() || null;
+      const hasLocalDeviceSource = Boolean(
+        videoFile ||
+          (params.videoFileReference.storageProvider === 'local_device_reference' &&
+            params.videoFileReference.deviceMediaId)
+      );
       const scheduleFallback =
-        params.instagramContent.scheduleFallback ?? (trimmedUrl ? 'auto' : 'reminder');
+        params.instagramContent.scheduleFallback ??
+        (trimmedUrl || hasLocalDeviceSource ? 'auto' : 'reminder');
       if (scheduleFallback === 'auto') {
-        if (!trimmedUrl) {
-          throw new Error(
-            'Automatic Instagram scheduling requires an accessible direct HTTPS video URL (or switch Instagram Schedule Mode to Scheduled Reminder).'
+        if (trimmedUrl) {
+          const urlCheck = await validateInstagramScheduleMediaUrlViaBackend(
+            trimmedUrl,
+            params.instagramContent.publishAt!,
+            authOverride
           );
-        }
-        const urlCheck = await validateInstagramScheduleMediaUrlViaBackend(
-          trimmedUrl,
-          params.instagramContent.publishAt!,
-          authOverride
-        );
-        if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
+          if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
+            throw new Error(
+              urlCheck.reason ??
+                'HTTPS media URL is not accessible for automatic Instagram scheduling.'
+            );
+          }
+        } else if (!hasLocalDeviceSource) {
           throw new Error(
-            urlCheck.reason ??
-              'HTTPS media URL is not accessible for automatic Instagram scheduling.'
+            'Automatic Instagram scheduling requires a selected local device video or accessible HTTPS video URL (or switch to Scheduled Reminder).'
+          );
+        } else if (videoFile && videoFile.size > 1024 * 1024 * 1024) {
+          throw new Error(
+            'Instagram Reels scheduled uploads support videos up to 1 GB.'
           );
         }
       }
@@ -1732,7 +1941,9 @@ export async function submitPublishingJobToBackendOrHonestLocal(
                 job: initialJob,
                 session: igSession,
                 videoFile,
+                thumbnailFile,
                 onInstagramProgress: params.onInstagramProgress,
+                onInstagramThumbnailWarning: params.onInstagramThumbnailWarning,
               }).then((job) => ({platform: 'instagram', job}))
             );
           }
@@ -2042,7 +2253,9 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
                 job: initialJob,
                 session: igSession,
                 videoFile,
+                thumbnailFile,
                 onInstagramProgress: options.onInstagramProgress,
+                onInstagramThumbnailWarning: options.onInstagramThumbnailWarning,
               }).then((updated) => ({platform: 'instagram', job: updated}))
             );
           }

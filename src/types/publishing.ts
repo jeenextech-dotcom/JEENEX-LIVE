@@ -1,4 +1,4 @@
-import type {PlatformId} from './app';
+import type {LiveAspectRatio, PlatformId} from './app';
 
 export type PublishingSourceType = 'live_recording' | 'video' | 'short';
 
@@ -210,6 +210,7 @@ export interface CompletedLiveDraftContext {
   description: string;
   durationSeconds: number;
   endedAt: string;
+  aspectRatio?: LiveAspectRatio;
   selectedPlatforms: Record<PlatformId, boolean>;
   sampleStats: {views: number; likes: number; comments: number};
 }

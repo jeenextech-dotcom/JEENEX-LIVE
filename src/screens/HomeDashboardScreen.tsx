@@ -20,6 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {DeviceThumbnailImg} from '../components/DeviceThumbnailImg';
 import type {
   AppScreen,
   HistorySessionItem,
@@ -395,7 +396,13 @@ export function HomeDashboardScreen({
                     className="studio-glass flex w-full items-center gap-3 rounded-xl p-2.5 text-left cursor-pointer"
                   >
                     <div className="relative flex h-11 w-16 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#050C22] border border-white/10">
-                      <Play className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                      <DeviceThumbnailImg
+                        mediaId={job.thumbnailReference?.deviceMediaId}
+                        userId={job.userId}
+                        alt={getJobDisplayTitle(job)}
+                        className="h-full w-full object-cover"
+                        fallbackIconClassName="h-4 w-4 text-cyan-300"
+                      />
                       <span className="absolute bottom-0.5 right-0.5 rounded bg-black/80 px-1 text-[9px] font-bold text-white tabular-nums">
                         {formatDurationBadge(job.videoFileReference.durationSeconds)}
                       </span>
@@ -787,7 +794,13 @@ export function HomeDashboardScreen({
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div className="relative flex h-11 w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-lg border border-white/10 bg-[#050C22]">
-                          <Play className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                          <DeviceThumbnailImg
+                            mediaId={job.thumbnailReference?.deviceMediaId}
+                            userId={job.userId}
+                            alt={getJobDisplayTitle(job)}
+                            className="h-full w-full object-cover"
+                            fallbackIconClassName="h-4 w-4 text-cyan-300"
+                          />
                           <span className="absolute bottom-0.5 right-0.5 rounded bg-black/80 px-1 text-[9px] font-bold text-white tabular-nums">
                             {formatDurationBadge(job.videoFileReference.durationSeconds)}
                           </span>

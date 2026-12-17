@@ -5,12 +5,21 @@ import {getFirebaseAdminDb, getFirebaseAdminStatus} from '../../config/firebaseA
 import type {PlatformId} from '../../types/publishing.js';
 import {AppError, NotFoundError, ValidationError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
+import {
+  uploadFacebookThumbnailToVideo,
+  type UploadFacebookThumbnailResult,
+} from '../platforms/facebookPublishingService.js';
+import {
+  uploadYouTubeThumbnailToVideo,
+  type UploadYouTubeThumbnailResult,
+} from '../platforms/youtubePublishingService.js';
 import {isFirestoreMissingIndexError} from '../publishing/publishingJobService.js';
 import {
   checkFacebookLiveEligibility,
   createFacebookLiveBroadcast,
   endFacebookLiveBroadcast,
   pollFacebookLiveStatus,
+  resolveFacebookLiveTargetVideoId,
   type FacebookLiveEligibilityResult,
 } from './facebookLiveService.js';
 import {
@@ -72,6 +81,7 @@ export interface LiveSessionPublicSummary {
   title: string;
   description: string;
   resolution: '480p' | '720p' | '1080p';
+  aspectRatio: '9:16' | '16:9';
   privacyStatus: 'public' | 'unlisted' | 'private';
   status: LiveSessionLifecycleStatus;
   totalConcurrentViewers: number;
@@ -90,6 +100,16 @@ export interface LiveSessionPublicSummary {
   destinations: Record<PlatformId, LiveDestinationPublicState>;
 }
 
+export interface LiveSessionThumbnailUploadResult {
+  youtube?: UploadYouTubeThumbnailResult;
+  facebook?: UploadFacebookThumbnailResult;
+  instagram?: {
+    uploaded: false;
+    warningCode: string;
+    warningMessage: string;
+  };
+}
+
 export interface LiveEligibilitySnapshot {
   checkedAt: string;
   relay: FfmpegRelayCapabilities;
@@ -105,6 +125,7 @@ export interface StartLiveSessionInput {
   title: string;
   description: string;
   resolution?: '480p' | '720p' | '1080p';
+  aspectRatio?: '9:16' | '16:9';
   privacyStatus?: 'public' | 'unlisted' | 'private';
   facebookPageId?: string | null;
   platforms: Record<PlatformId, boolean>;
@@ -123,6 +144,7 @@ export interface LiveSessionHistoryRecord {
   title: string;
   description: string;
   resolution: '480p' | '720p' | '1080p';
+  aspectRatio?: '9:16' | '16:9';
   privacyStatus: 'public' | 'unlisted' | 'private';
   status: LiveSessionLifecycleStatus;
   durationSeconds: number;
@@ -198,6 +220,7 @@ export class FirestoreLiveSessionStore implements LiveSessionStore {
       title: record.title,
       description: record.description,
       resolution: record.resolution,
+      aspectRatio: record.aspectRatio ?? '16:9',
       privacyStatus: record.privacyStatus,
       status: record.status,
       durationSeconds: record.durationSeconds,
@@ -258,6 +281,7 @@ export class FirestoreLiveSessionStore implements LiveSessionStore {
         data.resolution === '1080p'
           ? data.resolution
           : '720p',
+      aspectRatio: data.aspectRatio === '9:16' ? '9:16' : '16:9',
       privacyStatus:
         data.privacyStatus === 'unlisted' || data.privacyStatus === 'private'
           ? data.privacyStatus
@@ -336,59 +360,14 @@ export class FirestoreLiveSessionStore implements LiveSessionStore {
   }
 
   async getSessionById(sessionId: string): Promise<LiveSessionHistoryRecord | null> {
-    if (!getFirebaseAdminStatus().firestoreReady) {
+    if (!this.isFirestoreReady()) {
       return null;
     }
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     const doc = await db.collection('live_sessions').doc(sessionId).get();
     if (!doc.exists) return null;
     const data = doc.data() as Record<string, unknown>;
-    const rawDest = (data.destinations ?? {}) as Partial<
-      Record<PlatformId, LiveDestinationPublicState>
-    >;
-    return {
-      sessionId: typeof data.sessionId === 'string' ? data.sessionId : doc.id,
-      userId: String(data.userId ?? ''),
-      title: String(data.title ?? 'Live Session'),
-      description: typeof data.description === 'string' ? data.description : '',
-      resolution:
-        data.resolution === '480p' ||
-        data.resolution === '720p' ||
-        data.resolution === '1080p'
-          ? data.resolution
-          : '720p',
-      privacyStatus:
-        data.privacyStatus === 'unlisted' || data.privacyStatus === 'private'
-          ? data.privacyStatus
-          : 'public',
-      status:
-        data.status === 'preparing' ||
-        data.status === 'live' ||
-        data.status === 'ended' ||
-        data.status === 'failed'
-          ? data.status
-          : 'ended',
-      durationSeconds:
-        typeof data.durationSeconds === 'number' && Number.isFinite(data.durationSeconds)
-          ? data.durationSeconds
-          : 0,
-      peakViewers:
-        typeof data.peakViewers === 'number' && Number.isFinite(data.peakViewers)
-          ? data.peakViewers
-          : 0,
-      startedAt: data.startedAt ? toIsoStringSafe(data.startedAt) : null,
-      endedAt: data.endedAt ? toIsoStringSafe(data.endedAt) : null,
-      createdAt: toIsoStringSafe(data.createdAt),
-      updatedAt:
-        typeof data.updatedAt === 'string'
-          ? data.updatedAt
-          : toIsoStringSafe(data.createdAt),
-      destinations: {
-        youtube: rawDest.youtube ?? buildDestinationRecord('youtube', false),
-        facebook: rawDest.facebook ?? buildDestinationRecord('facebook', false),
-        instagram: rawDest.instagram ?? buildDestinationRecord('instagram', false),
-      },
-    };
+    return this.mapSessionDoc(doc.id, data, '');
   }
 
   async appendAuditLog(
@@ -396,10 +375,10 @@ export class FirestoreLiveSessionStore implements LiveSessionStore {
     action: string,
     metadata: Record<string, unknown>
   ): Promise<void> {
-    if (!getFirebaseAdminStatus().firestoreReady) {
+    if (!this.isFirestoreReady()) {
       return;
     }
-    const db = getFirebaseAdminDb();
+    const db = this.getDb();
     await db.collection('audit_logs').add({
       userId,
       action,
@@ -444,6 +423,7 @@ interface InternalLiveRuntimeSession {
   summary: LiveSessionPublicSummary;
   peakViewers: number;
   facebookPageId: string | null;
+  facebookLiveVideoAssetId: string | null;
   youtubeStreamId: string | null;
   activeTicketNonce: string | null;
   wsTicketExpiresAtMs: number;
@@ -466,6 +446,9 @@ export interface LiveSessionServiceDeps {
   createInstagramBroadcast?: typeof createInstagramLiveBroadcast;
   pollInstagramStatus?: typeof pollInstagramLiveStatus;
   endInstagramBroadcast?: typeof endInstagramLiveBroadcast;
+  uploadYouTubeThumbnail?: typeof uploadYouTubeThumbnailToVideo;
+  uploadFacebookThumbnail?: typeof uploadFacebookThumbnailToVideo;
+  fetchFn?: typeof fetch;
   ticketHmacSecret?: string;
 }
 
@@ -551,6 +534,9 @@ export class LiveSessionCoordinator {
   private readonly createInstagramBroadcast: typeof createInstagramLiveBroadcast;
   private readonly pollInstagramStatus: typeof pollInstagramLiveStatus;
   private readonly endInstagramBroadcast: typeof endInstagramLiveBroadcast;
+  private readonly uploadYouTubeThumbnail: typeof uploadYouTubeThumbnailToVideo;
+  private readonly uploadFacebookThumbnail: typeof uploadFacebookThumbnailToVideo;
+  private readonly fetchFn?: typeof fetch;
   private readonly ticketHmacSecretOverride?: string;
 
   private runtimeSessions = new Map<string, InternalLiveRuntimeSession>();
@@ -578,6 +564,11 @@ export class LiveSessionCoordinator {
     this.pollInstagramStatus = deps.pollInstagramStatus ?? pollInstagramLiveStatus;
     this.endInstagramBroadcast =
       deps.endInstagramBroadcast ?? endInstagramLiveBroadcast;
+    this.uploadYouTubeThumbnail =
+      deps.uploadYouTubeThumbnail ?? uploadYouTubeThumbnailToVideo;
+    this.uploadFacebookThumbnail =
+      deps.uploadFacebookThumbnail ?? uploadFacebookThumbnailToVideo;
+    this.fetchFn = deps.fetchFn;
     this.ticketHmacSecretOverride = deps.ticketHmacSecret;
   }
 
@@ -694,6 +685,7 @@ export class LiveSessionCoordinator {
       title: runtime.summary.title,
       description: runtime.summary.description,
       resolution: runtime.summary.resolution,
+      aspectRatio: runtime.summary.aspectRatio,
       privacyStatus: runtime.summary.privacyStatus,
       status: runtime.summary.status,
       durationSeconds: runtime.summary.durationSeconds,
@@ -748,6 +740,7 @@ export class LiveSessionCoordinator {
     const sessionId = `live_${crypto.randomUUID()}`;
     const nowIso = new Date().toISOString();
     const resolution = input.resolution ?? '720p';
+    const aspectRatio = input.aspectRatio === '9:16' ? '9:16' : '16:9';
     const privacyStatus = input.privacyStatus ?? 'public';
 
     const destinations: Record<PlatformId, LiveDestinationPublicState> = {
@@ -759,6 +752,7 @@ export class LiveSessionCoordinator {
     const rtmpTargets: LiveRelayTarget[] = [];
     let youtubeStreamId: string | null = null;
     let facebookPageId: string | null = input.facebookPageId ?? null;
+    let facebookLiveVideoAssetId: string | null = null;
 
     await Promise.all(
       selectedPlatforms.map(async (platform) => {
@@ -809,6 +803,7 @@ export class LiveSessionCoordinator {
           });
           if (fb.ok) {
             facebookPageId = fb.pageId;
+            facebookLiveVideoAssetId = fb.liveVideoVideoId ?? null;
             destinations.facebook = {
               platform: 'facebook',
               selected: true,
@@ -892,6 +887,7 @@ export class LiveSessionCoordinator {
       sessionId,
       targets: rtmpTargets,
       resolution,
+      aspectRatio,
       onExit: ({error}) => {
         const activeRuntime = this.runtimeSessions.get(sessionId);
         if (!activeRuntime) return;
@@ -918,6 +914,7 @@ export class LiveSessionCoordinator {
       title: cleanTitle,
       description: input.description.trim(),
       resolution,
+      aspectRatio,
       privacyStatus,
       status: 'preparing',
       totalConcurrentViewers: 0,
@@ -940,6 +937,7 @@ export class LiveSessionCoordinator {
       summary,
       peakViewers: 0,
       facebookPageId,
+      facebookLiveVideoAssetId,
       youtubeStreamId,
       activeTicketNonce: ticketNonce,
       wsTicketExpiresAtMs,
@@ -961,6 +959,7 @@ export class LiveSessionCoordinator {
       .appendAuditLog(input.userId, 'LIVE_SESSION_STARTED', {
         sessionId,
         resolution,
+        aspectRatio,
         targets: rtmpTargets.map((t) => t.platform),
       })
       .catch(() => undefined);
@@ -971,6 +970,105 @@ export class LiveSessionCoordinator {
       wsPath: '/api/v1/live/ws',
       wsTicketExpiresAt: new Date(wsTicketExpiresAtMs).toISOString(),
     };
+  }
+
+  public async applyLiveSessionThumbnail(
+    userId: string,
+    sessionId: string,
+    imageBuffer: Buffer,
+    mimeType: string
+  ): Promise<LiveSessionThumbnailUploadResult> {
+    if (imageBuffer.length === 0) {
+      throw new ValidationError('Thumbnail image payload is empty.');
+    }
+    const normalizedMime = mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (
+      normalizedMime !== 'image/jpeg' &&
+      normalizedMime !== 'image/jpg' &&
+      normalizedMime !== 'image/png' &&
+      normalizedMime !== 'image/webp'
+    ) {
+      throw new ValidationError(
+        'Live stream thumbnails must be JPEG, PNG, or WebP images.'
+      );
+    }
+
+    const runtime = this.runtimeSessions.get(sessionId);
+    const stored = runtime ? null : await this.store.getSessionById(sessionId);
+    const sessionOwner = runtime?.summary.userId ?? stored?.userId;
+    const destinations = runtime?.summary.destinations ?? stored?.destinations;
+
+    if (!destinations || sessionOwner !== userId) {
+      throw new NotFoundError('Live session was not found.');
+    }
+
+    const result: LiveSessionThumbnailUploadResult = {};
+    const tasks: Promise<void>[] = [];
+
+    if (destinations.youtube.selected && destinations.youtube.externalBroadcastId) {
+      const broadcastId = destinations.youtube.externalBroadcastId;
+      tasks.push(
+        this.uploadYouTubeThumbnail(
+          {
+            userId,
+            videoId: broadcastId,
+            imageBuffer,
+            mimeType: normalizedMime,
+          },
+          {fetchFn: this.fetchFn}
+        ).then((res) => {
+          result.youtube = res;
+        })
+      );
+    }
+
+    if (destinations.facebook.selected && destinations.facebook.externalBroadcastId) {
+      const liveVideoId = destinations.facebook.externalBroadcastId;
+      const pageId = runtime?.facebookPageId ?? null;
+      tasks.push(
+        (async () => {
+          const targetVideoId =
+            runtime?.facebookLiveVideoAssetId ||
+            (await resolveFacebookLiveTargetVideoId(userId, pageId, liveVideoId, {
+              fetchFn: this.fetchFn,
+            }));
+          if (!targetVideoId) {
+            result.facebook = {
+              uploaded: false,
+              warningCode: 'FACEBOOK_LIVE_THUMBNAIL_TARGET_MISSING',
+              warningMessage:
+                'Facebook did not expose an underlying video ID for this live stream yet, so the thumbnail could not be attached.',
+            };
+            return;
+          }
+          if (runtime) {
+            runtime.facebookLiveVideoAssetId = targetVideoId;
+          }
+          result.facebook = await this.uploadFacebookThumbnail(
+            {
+              userId,
+              pageId,
+              videoId: targetVideoId,
+              imageBuffer,
+              mimeType: normalizedMime,
+            },
+            {fetchFn: this.fetchFn}
+          );
+        })()
+      );
+    }
+
+    if (destinations.instagram.selected) {
+      result.instagram = {
+        uploaded: false,
+        warningCode: 'INSTAGRAM_LIVE_THUMBNAIL_UNSUPPORTED',
+        warningMessage:
+          'Instagram Live does not support pre-stream custom thumbnails via Meta Graph API.',
+      };
+    }
+
+    await Promise.all(tasks);
+    return result;
   }
 
   public async pollLiveSession(
@@ -986,6 +1084,7 @@ export class LiveSessionCoordinator {
       const metrics = this.relayManager.getRelayMetrics(sessionId) ?? defaultRelayMetrics(sessionId);
       return {
         ...stored,
+        aspectRatio: stored.aspectRatio ?? '16:9',
         totalConcurrentViewers: stored.peakViewers,
         relay: {
           active: metrics.active,
@@ -1137,6 +1236,7 @@ export class LiveSessionCoordinator {
       await this.relayManager.stopRelay(sessionId);
       return {
         ...stored,
+        aspectRatio: stored.aspectRatio ?? '16:9',
         totalConcurrentViewers: stored.peakViewers,
         relay: {
           active: false,

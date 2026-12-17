@@ -22,6 +22,8 @@ import {
   stageEphemeralInstagramVideoStream,
 } from '../src/services/media/ephemeralMediaRelayService.js';
 import type {PlatformConnectionDoc} from '../src/services/platforms/youtubePublishingService.js';
+import {uploadFacebookThumbnailToVideo} from '../src/services/platforms/facebookPublishingService.js';
+import {InMemoryFacebookConnectionStore} from '../src/services/platforms/facebookOAuthService.js';
 import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
 import type {ContentLibraryRecord, PublishingJobRecord} from '../src/types/publishing.js';
 
@@ -94,6 +96,7 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
   let store: InMemoryPublishingStore;
   let nextMetaScenario: 'success' | 'container_error' = 'success';
   let capturedVideoUrlSentToMeta = '';
+  let capturedCoverUrlSentToMeta: string | null = null;
   let metaHeadStatus = 0;
   let metaRangeStatus = 0;
   let metaFetchedByteLength = 0;
@@ -134,6 +137,7 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
         assert.equal(bodyParams.get('media_type'), 'REELS');
         const deliveryUrl = bodyParams.get('video_url') ?? '';
         capturedVideoUrlSentToMeta = deliveryUrl;
+        capturedCoverUrlSentToMeta = bodyParams.get('cover_url');
 
         // Exercise real HTTP HEAD + Range GET against our ephemeral relay route
         const headRes = await fetch(deliveryUrl, {method: 'HEAD'});
@@ -819,5 +823,225 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     const statuses = [firstC.status, secondC.status].sort((a, b) => a - b);
     assert.deepEqual(statuses, [200, 409]);
     assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+  });
+
+  it('stages Instagram JPEG cover via /instagram/thumbnail, forwards cover_url to Meta, and cleans up both video and cover', async () => {
+    nextMetaScenario = 'success';
+    capturedVideoUrlSentToMeta = '';
+    capturedCoverUrlSentToMeta = null;
+
+    const createRes = await fetch(`${baseUrl}/api/v1/test-ig/jobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        mode: 'publish',
+        sourceType: 'short',
+        deferInstagramClientUpload: true,
+        videoFileReference: {
+          fileName: 'covered_reel.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: SAMPLE_VIDEO_BYTES.length,
+          durationSeconds: 18,
+          width: 1080,
+          height: 1920,
+          aspectRatio: '9:16',
+          storageProvider: 'local_device_reference',
+          deviceMediaId: 'dev_vid_cover',
+        },
+        thumbnailReference: {
+          fileName: 'cover.jpg',
+          mimeType: 'image/jpeg',
+        },
+        youtubeContent: {
+          enabled: false,
+          title: '',
+          description: '',
+          hashtags: [],
+          tags: [],
+          privacy: 'public',
+        },
+        facebookContent: {
+          enabled: false,
+          caption: '',
+          hashtags: [],
+          publishingType: 'reel',
+        },
+        instagramContent: {
+          enabled: true,
+          caption: 'Covered Reel test',
+          hashtags: ['#Reels'],
+          shareToFeed: true,
+        },
+      }),
+    });
+    assert.equal(createRes.status, 200);
+    const {
+      data: {
+        job: {jobId},
+      },
+    } = (await createRes.json()) as {data: {job: {jobId: string}}};
+
+    const uploadVidRes = await fetch(
+      `${baseUrl}/api/v1/test-ig/jobs/${encodeURIComponent(jobId)}/instagram/media`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-1',
+          'Content-Type': 'video/mp4',
+          'X-File-Name': 'covered_reel.mp4',
+        },
+        body: SAMPLE_VIDEO_BYTES,
+      }
+    );
+    assert.equal(uploadVidRes.status, 201);
+
+    const uploadCoverRes = await fetch(
+      `${baseUrl}/api/v1/test-ig/jobs/${encodeURIComponent(jobId)}/instagram/thumbnail`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-1',
+          'Content-Type': 'image/jpeg',
+          'X-File-Name': 'cover.jpg',
+        },
+        body: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+      }
+    );
+    assert.equal(uploadCoverRes.status, 201);
+    assert.equal((await fs.promises.readdir(tempDir)).length, 2);
+
+    const pubRes = await fetch(
+      `${baseUrl}/api/v1/test-ig/jobs/${encodeURIComponent(jobId)}/instagram/publish`,
+      {
+        method: 'POST',
+        headers: {Authorization: 'Bearer token-user-1'},
+      }
+    );
+    assert.equal(pubRes.status, 200);
+    assert.ok(capturedCoverUrlSentToMeta?.includes('/media/ig/'));
+    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+  });
+
+  it('honestly skips Facebook Reel custom thumbnails and catches HTTP 200 {success: false} on Facebook thumbnail uploads', async () => {
+    const createReelRes = await fetch(`${baseUrl}/api/v1/test-ig/jobs`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token-user-1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        mode: 'draft',
+        sourceType: 'short',
+        videoFileReference: {
+          fileName: 'fb_reel.mp4',
+          mimeType: 'video/mp4',
+          fileSizeBytes: SAMPLE_VIDEO_BYTES.length,
+          durationSeconds: 18,
+          width: 1080,
+          height: 1920,
+          aspectRatio: '9:16',
+          storageProvider: 'local_device_reference',
+          deviceMediaId: 'dev_fb_reel',
+        },
+        thumbnailReference: null,
+        youtubeContent: {
+          enabled: false,
+          title: '',
+          description: '',
+          hashtags: [],
+          tags: [],
+          privacy: 'public',
+        },
+        facebookContent: {
+          enabled: true,
+          caption: 'FB Reel Test',
+          hashtags: [],
+          publishingType: 'reel',
+        },
+        instagramContent: {
+          enabled: false,
+          caption: '',
+          hashtags: [],
+          shareToFeed: true,
+        },
+      }),
+    });
+    assert.equal(createReelRes.status, 201);
+    const {
+      data: {
+        job: {jobId},
+      },
+    } = (await createReelRes.json()) as {data: {job: {jobId: string}}};
+
+    const reelThumbRes = await fetch(
+      `${baseUrl}/api/v1/test-ig/jobs/${encodeURIComponent(jobId)}/facebook/thumbnail?videoId=9876543210`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-user-1',
+          'Content-Type': 'image/jpeg',
+        },
+        body: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+      }
+    );
+    assert.equal(reelThumbRes.status, 200);
+    const reelThumbJson = (await reelThumbRes.json()) as {
+      data: {uploaded: boolean; warningCode: string};
+    };
+    assert.equal(reelThumbJson.data.uploaded, false);
+    assert.equal(
+      reelThumbJson.data.warningCode,
+      'FACEBOOK_REEL_CUSTOM_THUMBNAIL_UNSUPPORTED'
+    );
+
+    const fbConnStore = new InMemoryFacebookConnectionStore();
+    const nowIso = new Date().toISOString();
+    await fbConnStore.upsertFacebookConnection({
+      userId: TEST_UID,
+      platform: 'facebook',
+      accountId: 'pg_thumb_1',
+      accountName: 'Thumb Page',
+      accountDisplayName: 'Thumb Page',
+      connectionStatus: 'connected',
+      encryptedAccessToken: encryptToken('fb_user_tok', {aad: `${TEST_UID}:facebook`}),
+      encryptedRefreshToken: null,
+      tokenType: 'bearer',
+      tokenExpiry: new Date(Date.now() + 3600_000).toISOString(),
+      grantedScopes: ['pages_manage_posts', 'pages_show_list'],
+      activePageId: 'pg_thumb_1',
+      activePageName: 'Thumb Page',
+      activePageEncryptedAccessToken: encryptToken('fb_page_tok', {
+        aad: `${TEST_UID}:facebook:pg_thumb_1`,
+      }),
+      activePageTasks: ['MANAGE', 'CREATE_CONTENT'],
+      pages: [],
+      oauthProvider: 'meta_facebook_oauth',
+      connectedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const fbThumbOutcome = await uploadFacebookThumbnailToVideo(
+      {
+        userId: TEST_UID,
+        pageId: 'pg_thumb_1',
+        videoId: '1234567890',
+        imageBuffer: Buffer.from('ffd8ffe000104a4649460001', 'hex'),
+        mimeType: 'image/jpeg',
+      },
+      {
+        connectionStore: fbConnStore,
+        fetchFn: async () =>
+          new Response(JSON.stringify({success: false}), {
+            status: 200,
+            headers: {'Content-Type': 'application/json'},
+          }),
+      }
+    );
+    assert.equal(fbThumbOutcome.uploaded, false);
+    assert.equal(fbThumbOutcome.warningCode, 'FACEBOOK_THUMBNAIL_UPLOAD_FAILED');
   });
 });

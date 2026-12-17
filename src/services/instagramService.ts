@@ -141,6 +141,7 @@ export async function uploadVideoFileToInstagramRelay(params: {
   file: Blob;
   fileName: string;
   mimeType?: string;
+  purpose?: 'immediate' | 'schedule';
   onProgress?: (progress: InstagramUploadProgress) => void;
   transport?: InstagramUploadTransport;
   retryDelayMs?: number;
@@ -153,9 +154,10 @@ export async function uploadVideoFileToInstagramRelay(params: {
   const transport = params.transport ?? createInstagramBrowserXhrTransport();
   const retryDelayMs = params.retryDelayMs ?? 900;
   const resolvedMime = params.mimeType || params.file.type || 'video/mp4';
+  const purposeQuery = params.purpose === 'schedule' ? '?purpose=schedule' : '';
   const endpointUrl = `${params.backendBaseUrl}/api/v1/publishing/jobs/${encodeURIComponent(
     params.jobId
-  )}/instagram/media`;
+  )}/instagram/media${purposeQuery}`;
 
   params.onProgress?.({
     phase: 'preparing',
@@ -241,6 +243,46 @@ export async function uploadVideoFileToInstagramRelay(params: {
         : new Error('Instagram Reel upload stream failed.');
     }
   }
+}
+
+export async function uploadThumbnailFileToInstagramRelay(params: {
+  backendBaseUrl: string;
+  jobId: string;
+  idToken: string;
+  file: Blob;
+  fileName: string;
+  purpose?: 'immediate' | 'schedule';
+}): Promise<{mediaId?: string; totalBytes: number}> {
+  if (params.file.size <= 0) {
+    throw new Error('Selected cover image is empty (0 bytes).');
+  }
+  const purposeQuery = params.purpose === 'schedule' ? '?purpose=schedule' : '';
+  const endpointUrl = `${params.backendBaseUrl}/api/v1/publishing/jobs/${encodeURIComponent(
+    params.jobId
+  )}/instagram/thumbnail${purposeQuery}`;
+
+  const response = await fetch(endpointUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.idToken}`,
+      'Content-Type': params.file.type || 'image/jpeg',
+      'X-File-Name': encodeURIComponent(params.fileName || 'cover.jpg'),
+    },
+    body: params.file,
+  });
+
+  if (!response.ok) {
+    const bodyText = await response.text().catch(() => '');
+    throw new Error(parseBackendErrorText(bodyText, response.status));
+  }
+
+  const json = (await response.json().catch(() => ({}))) as {
+    data?: {mediaId?: string};
+  };
+  return {
+    mediaId: json.data?.mediaId,
+    totalBytes: params.file.size,
+  };
 }
 
 export function getInstagramPreflightStatus(params: {
