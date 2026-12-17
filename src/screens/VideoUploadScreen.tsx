@@ -1,17 +1,10 @@
 import {useEffect, useState} from 'react';
-import {Clapperboard, Save, Send, ShieldAlert, UploadCloud} from 'lucide-react';
-import {PlatformContentEditors} from '../components/PlatformContentEditors';
-import {PlatformSelector} from '../components/PlatformSelector';
-import {PublishStatusCard} from '../components/PublishStatusCard';
-import {VideoThumbnailPicker} from '../components/VideoThumbnailPicker';
+import {UploadStudioForm} from '../components/UploadStudioForm';
 import {
   createFileFromDeviceMediaRecord,
   getDeviceMediaRecord,
 } from '../services/deviceMediaStorage';
-import {
-  formatFileSize,
-  validatePublishingClient,
-} from '../services/mediaValidationService';
+import {validatePublishingClient} from '../services/mediaValidationService';
 import {
   publishToSelectedPlatforms,
   retryFailedPlatformsOnJob,
@@ -28,6 +21,17 @@ import type {
   PublishingJobRecord,
   YouTubeContentPayload,
 } from '../types/publishing';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  getDefaultScheduleInputs,
+  localDateTimeToUtcIso,
+  utcIsoToLocalInputs,
+} from '../utils/scheduleTimezone';
+import {
+  applyCommonDetailsCopyAll,
+  mergePendingTags,
+  truncateYouTubeTitle,
+} from '../utils/uploadFormCopyAll';
 
 interface VideoUploadScreenProps {
   userId: string;
@@ -50,12 +54,20 @@ export function VideoUploadScreen({
 }: VideoUploadScreenProps) {
   const [video, setVideo] = useState<LocalVideoSelection | null>(null);
   const [thumbnail, setThumbnail] = useState<LocalThumbnailSelection | null>(null);
-  const [videoTitle, setVideoTitle] = useState(
-    initialDraft?.youtubeContent.title ?? ''
+
+  const [commonTitle, setCommonTitle] = useState(
+    initialDraft?.youtubeContent.title ||
+      initialDraft?.facebookContent.title ||
+      initialDraft?.instagramContent.caption ||
+      ''
   );
   const [commonDescription, setCommonDescription] = useState(
     initialDraft?.youtubeContent.description ?? ''
   );
+  const [commonTags, setCommonTags] = useState<string[]>(
+    initialDraft?.youtubeContent.tags ?? ['jeenex', 'creator']
+  );
+  const [pendingTagInput, setPendingTagInput] = useState('');
 
   const [youtubeContent, setYoutubeContent] = useState<YouTubeContentPayload>(
     initialDraft?.youtubeContent ?? {
@@ -64,7 +76,7 @@ export function VideoUploadScreen({
       channelName: platforms.youtube.accountHandle,
       title: '',
       description: '',
-      hashtags: ['#JeenexLive'],
+      hashtags: [],
       tags: ['jeenex', 'creator'],
       privacy: 'public',
       thumbnailName: null,
@@ -78,7 +90,7 @@ export function VideoUploadScreen({
       pageName: platforms.facebook.accountHandle,
       title: '',
       caption: '',
-      hashtags: ['#JeenexLive'],
+      hashtags: [],
       publishingType: 'video',
       coverImageName: null,
     }
@@ -90,11 +102,49 @@ export function VideoUploadScreen({
       accountId: platforms.instagram.accountId || platforms.instagram.accountHandle,
       accountHandle: platforms.instagram.accountHandle,
       caption: '',
-      hashtags: ['#Reels', '#JeenexLive'],
+      hashtags: [],
       shareToFeed: true,
       coverImageName: null,
     }
   );
+
+  const initialTz =
+    initialDraft?.scheduleTimezone ??
+    initialDraft?.youtubeContent.scheduleTimezone ??
+    initialDraft?.facebookContent.scheduleTimezone ??
+    initialDraft?.instagramContent.scheduleTimezone ??
+    DEFAULT_SCHEDULE_TIMEZONE;
+
+  const initialScheduleIso =
+    initialDraft?.scheduledAt ??
+    initialDraft?.youtubeContent.publishAt ??
+    initialDraft?.facebookContent.publishAt ??
+    initialDraft?.instagramContent.publishAt ??
+    null;
+
+  const initialScheduleInputs = (() => {
+    if (initialScheduleIso) {
+      try {
+        return utcIsoToLocalInputs(initialScheduleIso, initialTz);
+      } catch {
+        // fallback below
+      }
+    }
+    const def = getDefaultScheduleInputs(initialTz, 60);
+    return {date: def.date, time: def.time};
+  })();
+
+  const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(
+    Boolean(initialScheduleIso)
+  );
+  const [scheduleDate, setScheduleDate] = useState<string>(initialScheduleInputs.date);
+  const [scheduleTime, setScheduleTime] = useState<string>(initialScheduleInputs.time);
+  const [scheduleTimezone, setScheduleTimezone] = useState<string>(initialTz);
+  const [scheduleTargets, setScheduleTargets] = useState<Record<PlatformId, boolean>>({
+    youtube: initialDraft ? initialDraft.youtubeContent.enabled : true,
+    facebook: initialDraft ? initialDraft.facebookContent.enabled : true,
+    instagram: initialDraft ? initialDraft.instagramContent.enabled : false,
+  });
 
   const [validationError, setValidationError] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
@@ -182,72 +232,109 @@ export function VideoUploadScreen({
     };
   }, [initialDraft, userId]);
 
-  const syncTitle = (nextTitle: string) => {
-    setVideoTitle(nextTitle);
-    setYoutubeContent((prev) => ({
-      ...prev,
-      title: prev.title === videoTitle || !prev.title ? nextTitle : prev.title,
-    }));
-    setFacebookContent((prev) => ({
-      ...prev,
-      title: prev.title === videoTitle || !prev.title ? nextTitle : prev.title,
-    }));
-  };
-
-  const handleTogglePlatform = (id: PlatformId) => {
-    if (id === 'youtube') {
-      setYoutubeContent((prev) => ({...prev, enabled: !prev.enabled}));
-    } else if (id === 'facebook') {
-      setFacebookContent((prev) => ({...prev, enabled: !prev.enabled}));
-    } else {
-      setInstagramContent((prev) => ({...prev, enabled: !prev.enabled}));
+  const handleCopyAll = () => {
+    const flushedTags = mergePendingTags(commonTags, pendingTagInput);
+    if (pendingTagInput.trim()) {
+      setCommonTags(flushedTags);
+      setPendingTagInput('');
     }
+
+    const copied = applyCommonDetailsCopyAll({
+      commonTitle,
+      commonDescription,
+      commonTags: flushedTags,
+      youtube: youtubeContent,
+      facebook: facebookContent,
+      instagram: instagramContent,
+    });
+
+    setYoutubeContent(copied.youtube);
+    setFacebookContent(copied.facebook);
+    setInstagramContent(copied.instagram);
+
+    onNotify(
+      commonTitle.length > 100
+        ? 'Copied Common Details (YouTube title set to first 100 characters; Facebook & Instagram received full title)'
+        : 'Copied Common Details to YouTube, Facebook & Instagram'
+    );
   };
 
-  const handleCopyCommonToAll = () => {
-    const desc = commonDescription.trim();
-    if (!desc) {
-      onNotify('Write a common description first');
-      return;
-    }
-    setYoutubeContent((prev) => ({...prev, description: desc}));
-    setFacebookContent((prev) => ({...prev, caption: desc}));
-    setInstagramContent((prev) => ({...prev, caption: desc.slice(0, 2200)}));
-    onNotify('Copied common description to all enabled platform editors');
-  };
-
-  const handleSubmit = async (mode: 'draft' | 'publish', forceAllThree = false) => {
+  const handleSubmit = async (mode: 'draft' | 'publish') => {
     if (isSubmitting) return;
     setValidationError(null);
 
+    const flushedTags = mergePendingTags(commonTags, pendingTagInput);
+    if (pendingTagInput.trim()) {
+      setCommonTags(flushedTags);
+      setPendingTagInput('');
+    }
+
+    let scheduledPublishAtIso: string | null = null;
+    if (scheduleEnabled) {
+      try {
+        scheduledPublishAtIso = localDateTimeToUtcIso(
+          scheduleDate,
+          scheduleTime,
+          scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE
+        );
+      } catch (err) {
+        setValidationError(
+          err instanceof Error
+            ? err.message
+            : 'Please enter a valid future schedule date and time.'
+        );
+        return;
+      }
+    }
+
+    const effectiveYtEnabled = youtubeContent.enabled && scheduleTargets.youtube;
+    const effectiveFbEnabled = facebookContent.enabled && scheduleTargets.facebook;
+    const effectiveIgEnabled = instagramContent.enabled && scheduleTargets.instagram;
+
     const nextYoutube: YouTubeContentPayload = {
       ...youtubeContent,
-      enabled: forceAllThree ? true : youtubeContent.enabled,
-      title: youtubeContent.title.trim() || videoTitle.trim(),
+      enabled: effectiveYtEnabled,
+      title: youtubeContent.title.trim()
+        ? youtubeContent.title.trim()
+        : truncateYouTubeTitle(commonTitle.trim()),
+      description: youtubeContent.description || commonDescription,
+      tags: youtubeContent.tags.length > 0 ? youtubeContent.tags : flushedTags,
+      hashtags: [],
       thumbnailName: thumbnail?.reference.fileName ?? youtubeContent.thumbnailName ?? null,
-    };
-    const nextFacebook: FacebookContentPayload = {
-      ...facebookContent,
-      enabled: forceAllThree ? true : facebookContent.enabled,
-      pageId: platforms.facebook.accountId || facebookContent.pageId || null,
-      pageName:
-        platforms.facebook.accountId
-          ? platforms.facebook.accountHandle
-          : facebookContent.pageName,
-      title: facebookContent.title?.trim() || videoTitle.trim(),
-      coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
-    };
-    const nextInstagram: InstagramContentPayload = {
-      ...instagramContent,
-      enabled: forceAllThree ? true : instagramContent.enabled,
-      coverImageName: thumbnail?.reference.fileName ?? instagramContent.coverImageName ?? null,
+      publishAt: scheduleEnabled && effectiveYtEnabled ? scheduledPublishAtIso : null,
+      scheduleTimezone:
+        scheduleEnabled && effectiveYtEnabled ? scheduleTimezone : null,
     };
 
-    if (forceAllThree) {
-      setYoutubeContent(nextYoutube);
-      setFacebookContent(nextFacebook);
-      setInstagramContent(nextInstagram);
-    }
+    const nextFacebook: FacebookContentPayload = {
+      ...facebookContent,
+      enabled: effectiveFbEnabled,
+      pageId: platforms.facebook.accountId || facebookContent.pageId || null,
+      pageName: platforms.facebook.accountId
+        ? platforms.facebook.accountHandle
+        : facebookContent.pageName,
+      title: facebookContent.title?.trim()
+        ? facebookContent.title.trim()
+        : commonTitle.trim(),
+      hashtags: [],
+      coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
+      publishAt: scheduleEnabled && effectiveFbEnabled ? scheduledPublishAtIso : null,
+      scheduleTimezone:
+        scheduleEnabled && effectiveFbEnabled ? scheduleTimezone : null,
+    };
+
+    const nextInstagram: InstagramContentPayload = {
+      ...instagramContent,
+      enabled: effectiveIgEnabled,
+      caption: instagramContent.caption.trim()
+        ? instagramContent.caption.trim()
+        : commonTitle.trim(),
+      hashtags: [],
+      coverImageName: thumbnail?.reference.fileName ?? instagramContent.coverImageName ?? null,
+      publishAt: scheduleEnabled && effectiveIgEnabled ? scheduledPublishAtIso : null,
+      scheduleTimezone:
+        scheduleEnabled && effectiveIgEnabled ? scheduleTimezone : null,
+    };
 
     const effectiveVideoRef = video
       ? {
@@ -277,12 +364,15 @@ export function VideoUploadScreen({
       });
 
       if (check.enabledPlatforms.length === 0) {
-        setValidationError('Enable at least one destination platform.');
+        setValidationError(
+          'Enable at least one platform in Platform Details and keep it checked under Schedule Publish.'
+        );
         return;
       }
 
       if (
         check.enabledPlatforms.every((p) => !check.checks[p].valid) ||
+        (scheduleEnabled && check.enabledPlatforms.some((p) => !check.checks[p].valid)) ||
         (nextInstagram.enabled && nextInstagram.publishAt && !check.checks.instagram.valid)
       ) {
         const firstErr =
@@ -310,7 +400,7 @@ export function VideoUploadScreen({
     try {
       const result = await publishToSelectedPlatforms({
         userId,
-        idempotencyKey: `${sessionIdempotencyKey}_${mode}_${forceAllThree ? 'all' : 'sel'}`,
+        idempotencyKey: `${sessionIdempotencyKey}_${mode}`,
         mode,
         sourceType: 'video',
         videoFileReference: effectiveVideoRef,
@@ -369,15 +459,10 @@ export function VideoUploadScreen({
       delete next[platform];
       return next;
     });
-    if (platform === 'youtube') {
-      setYoutubeProgress(null);
-    }
-    if (platform === 'facebook') {
-      setFacebookProgress(null);
-    }
-    if (platform === 'instagram') {
-      setInstagramProgress(null);
-    }
+    if (platform === 'youtube') setYoutubeProgress(null);
+    if (platform === 'facebook') setFacebookProgress(null);
+    if (platform === 'instagram') setInstagramProgress(null);
+
     try {
       const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
         localVideoFile: video?.file,
@@ -407,249 +492,59 @@ export function VideoUploadScreen({
   };
 
   return (
-    <div className="space-y-3.5 sm:space-y-4">
-      {/* Compact Format Switcher */}
-      <div className="studio-glass flex items-center justify-between gap-3 rounded-2xl p-1.5 sm:px-3 sm:py-2">
-        <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-[#040B1D]/85 p-1 sm:w-auto sm:min-w-[280px]">
-          <button
-            type="button"
-            onClick={() => onNavigate('upload_video')}
-            className="btn-studio-orange inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold whitespace-nowrap cursor-pointer"
-          >
-            <UploadCloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Video</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('upload_shorts')}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold text-slate-300 hover:bg-white/10 hover:text-white whitespace-nowrap cursor-pointer"
-          >
-            <Clapperboard className="h-3.5 w-3.5 shrink-0 text-cyan-300" aria-hidden="true" />
-            <span>Shorts / Reels</span>
-          </button>
-        </div>
-        <p className="hidden text-xs text-slate-400 sm:block">
-          Direct multi-platform upload from your device
-        </p>
-      </div>
-
-      <div className="grid grid-cols-1 gap-3.5 sm:gap-4 lg:grid-cols-12 lg:gap-5">
-        <div className="space-y-3 sm:space-y-3.5 lg:col-span-7">
-          <VideoThumbnailPicker
-            userId={userId}
-            sourceType="video"
-            video={video}
-            thumbnail={thumbnail}
-            missingDeviceMediaNotice={missingDeviceMediaNotice}
-            onVideoSelected={setVideo}
-            onThumbnailSelected={setThumbnail}
-          />
-
-          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-1.5">
-            <label
-              htmlFor="video-upload-title"
-              className="block text-xs font-bold text-white"
-            >
-              Video Title *
-            </label>
-            <input
-              id="video-upload-title"
-              type="text"
-              maxLength={100}
-              value={videoTitle}
-              onChange={(e) => syncTitle(e.target.value)}
-              placeholder="Enter main video title (syncs to YouTube & Facebook)"
-              className="studio-input h-10 w-full rounded-xl px-3 text-sm"
-            />
-          </div>
-
-          <PlatformContentEditors
-            platforms={platforms}
-            commonDescription={commonDescription}
-            onCommonDescriptionChange={setCommonDescription}
-            onCopyCommonToAll={handleCopyCommonToAll}
-            youtube={youtubeContent}
-            facebook={facebookContent}
-            instagram={instagramContent}
-            onYouTubeChange={setYoutubeContent}
-            onFacebookChange={setFacebookContent}
-            onInstagramChange={setInstagramContent}
-          />
-        </div>
-
-        <div className="space-y-3 sm:space-y-3.5 lg:col-span-5">
-          <PlatformSelector
-            platforms={platforms}
-            selected={{
-              youtube: youtubeContent.enabled,
-              facebook: facebookContent.enabled,
-              instagram: instagramContent.enabled,
-            }}
-            onToggle={handleTogglePlatform}
-            onOpenConnectFlow={onOpenConnectFlow}
-          />
-
-          {validationError && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs font-medium text-rose-200"
-            >
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
-              <span>{validationError}</span>
-            </div>
-          )}
-
-          <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-2.5">
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => handleSubmit('publish', true)}
-              className="btn-studio-orange flex h-11 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold disabled:opacity-60 cursor-pointer"
-            >
-              <Send className="h-4 w-4" aria-hidden="true" />
-              {isSubmitting
-                ? 'Submitting...'
-                : youtubeContent.publishAt ||
-                    facebookContent.publishAt ||
-                    instagramContent.publishAt
-                  ? 'Publish / Schedule All'
-                  : 'Publish to All Connected'}
-            </button>
-
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => handleSubmit('publish', false)}
-                className="btn-studio-blue h-10 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
-              >
-                {youtubeContent.publishAt ||
-                facebookContent.publishAt ||
-                instagramContent.publishAt
-                  ? 'Submit Selected'
-                  : 'Publish Selected'}
-              </button>
-
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
-              >
-                <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                Save Draft
-              </button>
-            </div>
-
-            <p className="text-[11px] text-slate-400">
-              Uploads stream directly from your device to connected platforms.
-            </p>
-          </div>
-
-          {youtubeProgress &&
-            youtubeProgress.phase !== 'completed' &&
-            youtubeProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
-                  <span>{youtubeProgress.message}</span>
-                  <span className="text-cyan-300">
-                    {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
-                    {formatFileSize(youtubeProgress.totalBytes)})
-                  </span>
-                </div>
-                <progress
-                  value={youtubeProgress.percent}
-                  max={100}
-                  aria-label="YouTube video upload progress"
-                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-                />
-              </div>
-            )}
-
-          {facebookProgress &&
-            facebookProgress.phase !== 'completed' &&
-            facebookProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-cyan-400/35 p-3 space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
-                  <span>{facebookProgress.message}</span>
-                  <span className="text-cyan-300">
-                    {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
-                    {formatFileSize(facebookProgress.totalBytes)})
-                  </span>
-                </div>
-                <progress
-                  value={facebookProgress.percent}
-                  max={100}
-                  aria-label="Facebook Page video upload progress"
-                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-                />
-              </div>
-            )}
-
-          {instagramProgress &&
-            instagramProgress.phase !== 'completed' &&
-            instagramProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-pink-400/35 p-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
-                  <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
-                  <span className="text-cyan-300">
-                    {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
-                    {formatFileSize(instagramProgress.totalBytes)})
-                  </span>
-                </div>
-                <progress
-                  value={instagramProgress.percent}
-                  max={100}
-                  aria-label="Instagram Reels automatic upload progress"
-                  className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-                />
-              </div>
-            )}
-
-          {Object.keys(thumbnailWarnings).length > 0 && (
-            <div
-              role="status"
-              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200 space-y-1"
-            >
-              {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map((platform) =>
-                thumbnailWarnings[platform] ? (
-                  <p key={platform}>
-                    <span className="font-bold capitalize">{platform}:</span>{' '}
-                    {thumbnailWarnings[platform]}
-                  </p>
-                ) : null
-              )}
-            </div>
-          )}
-
-          {activeJob && (
-            <div className="space-y-2.5">
-              <PublishStatusCard
-                job={activeJob}
-                retryingPlatform={retryingPlatform}
-                youtubeUploadProgress={youtubeProgress}
-                facebookUploadProgress={facebookProgress}
-                instagramUploadProgress={instagramProgress}
-                onRetryPlatform={handleRetry}
-              />
-              {secondaryJob && (
-                <PublishStatusCard
-                  job={secondaryJob}
-                  retryingPlatform={retryingPlatform}
-                  onRetryPlatform={handleRetry}
-                />
-              )}
-              <button
-                type="button"
-                onClick={() => onNavigate('content')}
-                className="h-10 w-full rounded-xl border border-cyan-400/30 bg-[#071330]/80 text-xs font-bold text-cyan-200 hover:bg-white/10 cursor-pointer"
-              >
-                Open Content &amp; History
-              </button>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <UploadStudioForm
+      modeType="video"
+      userId={userId}
+      platforms={platforms}
+      video={video}
+      thumbnail={thumbnail}
+      missingDeviceMediaNotice={missingDeviceMediaNotice}
+      onVideoSelected={setVideo}
+      onThumbnailSelected={setThumbnail}
+      commonTitle={commonTitle}
+      onCommonTitleChange={setCommonTitle}
+      commonDescription={commonDescription}
+      onCommonDescriptionChange={setCommonDescription}
+      commonTags={commonTags}
+      onCommonTagsChange={setCommonTags}
+      pendingTagInput={pendingTagInput}
+      onPendingTagInputChange={setPendingTagInput}
+      onCopyAll={handleCopyAll}
+      youtube={youtubeContent}
+      facebook={facebookContent}
+      instagram={instagramContent}
+      onYouTubeChange={setYoutubeContent}
+      onFacebookChange={setFacebookContent}
+      onInstagramChange={setInstagramContent}
+      scheduleEnabled={scheduleEnabled}
+      onScheduleEnabledChange={setScheduleEnabled}
+      scheduleDate={scheduleDate}
+      scheduleTime={scheduleTime}
+      scheduleTimezone={scheduleTimezone}
+      onScheduleDateTimeChange={(date, time, tz) => {
+        setScheduleDate(date);
+        setScheduleTime(time);
+        setScheduleTimezone(tz);
+      }}
+      scheduleTargets={scheduleTargets}
+      onScheduleTargetChange={(platform, checked) =>
+        setScheduleTargets((prev) => ({...prev, [platform]: checked}))
+      }
+      isSubmitting={isSubmitting}
+      validationError={validationError}
+      onPublishAll={() => void handleSubmit('publish')}
+      onSaveDraft={() => void handleSubmit('draft')}
+      onNavigate={onNavigate}
+      onOpenConnectFlow={onOpenConnectFlow}
+      onNotify={onNotify}
+      youtubeProgress={youtubeProgress}
+      facebookProgress={facebookProgress}
+      instagramProgress={instagramProgress}
+      thumbnailWarnings={thumbnailWarnings}
+      activeJob={activeJob}
+      secondaryJob={secondaryJob}
+      retryingPlatform={retryingPlatform}
+      onRetryPlatform={handleRetry}
+    />
   );
 }

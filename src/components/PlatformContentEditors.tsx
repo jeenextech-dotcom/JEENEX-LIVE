@@ -42,13 +42,6 @@ interface PlatformContentEditorsProps {
   isShortMode?: boolean;
 }
 
-function parseCommaOrSpaceList(raw: string): string[] {
-  return raw
-    .split(/[\s,]+/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
 export function PlatformContentEditors({
   platforms,
   commonDescription,
@@ -333,50 +326,30 @@ export function PlatformContentEditors({
                 onChange={(e) =>
                   onYouTubeChange({...youtube, description: e.target.value})
                 }
-                placeholder="YouTube video or Short description..."
+                placeholder="YouTube video or Short description (include #hashtags here if needed)..."
                 className="studio-input mt-1 w-full rounded-lg p-2.5 text-sm"
               />
             </div>
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <div>
-                <label className="block text-[11px] font-bold text-slate-200">
-                  Hashtags
-                </label>
-                <input
-                  type="text"
-                  value={youtube.hashtags.join(' ')}
-                  onChange={(e) =>
-                    onYouTubeChange({
-                      ...youtube,
-                      hashtags: parseCommaOrSpaceList(e.target.value),
-                    })
-                  }
-                  placeholder="#JeenexLive #Shorts"
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
-                />
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-bold text-slate-200">
-                  Tags / Keywords
-                </label>
-                <input
-                  type="text"
-                  value={youtube.tags.join(', ')}
-                  onChange={(e) =>
-                    onYouTubeChange({
-                      ...youtube,
-                      tags: e.target.value
-                        .split(',')
-                        .map((t) => t.trim())
-                        .filter(Boolean),
-                    })
-                  }
-                  placeholder="creator studio, livestream"
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
-                />
-              </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-200">
+                Tags / Keywords
+              </label>
+              <input
+                type="text"
+                value={youtube.tags.join(', ')}
+                onChange={(e) =>
+                  onYouTubeChange({
+                    ...youtube,
+                    tags: e.target.value
+                      .split(',')
+                      .map((t) => t.trim())
+                      .filter(Boolean),
+                  })
+                }
+                placeholder="creator studio, livestream"
+                className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
+              />
             </div>
 
             {/* Optional YouTube Native Scheduling */}
@@ -517,7 +490,7 @@ export function PlatformContentEditors({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label className="block text-[11px] font-bold text-slate-200">
-                  Facebook Video Title
+                  Facebook Title
                 </label>
                 <input
                   type="text"
@@ -526,7 +499,7 @@ export function PlatformContentEditors({
                   onChange={(e) =>
                     onFacebookChange({...facebook, title: e.target.value})
                   }
-                  placeholder="Optional Facebook title"
+                  placeholder="Enter Facebook title"
                   className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
                 />
               </div>
@@ -550,39 +523,6 @@ export function PlatformContentEditors({
                   <option value="reel">Facebook Reel (3–90s vertical)</option>
                 </select>
               </div>
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-200">
-                Facebook Caption / Description
-              </label>
-              <textarea
-                rows={2}
-                value={facebook.caption}
-                onChange={(e) =>
-                  onFacebookChange({...facebook, caption: e.target.value})
-                }
-                placeholder="Write a Facebook Page post caption..."
-                className="studio-input mt-1 w-full rounded-lg p-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold text-slate-200">
-                Facebook Hashtags
-              </label>
-              <input
-                type="text"
-                value={facebook.hashtags.join(' ')}
-                onChange={(e) =>
-                  onFacebookChange({
-                    ...facebook,
-                    hashtags: parseCommaOrSpaceList(e.target.value),
-                  })
-                }
-                placeholder="#JeenexTech #LiveCreator"
-                className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
-              />
             </div>
 
             {/* Optional Facebook Page Native Scheduling */}
@@ -726,42 +666,19 @@ export function PlatformContentEditors({
 
         {openSection.instagram && (
           <div className="space-y-2.5 px-3.5 pb-3.5 pt-1 sm:px-4 sm:pb-4">
-            <div>
-              <div className="flex items-center justify-between">
-                <label className="block text-[11px] font-bold text-slate-200">
-                  Instagram Reel Caption
-                </label>
-                <span className="text-[11px] text-slate-400 tabular-nums">
-                  {instagram.caption.length} / 2200
-                </span>
-              </div>
-              <textarea
-                rows={2}
-                maxLength={2200}
-                value={instagram.caption}
-                onChange={(e) =>
-                  onInstagramChange({...instagram, caption: e.target.value})
-                }
-                placeholder="Write an Instagram Reel caption..."
-                className="studio-input mt-1 w-full rounded-lg p-2.5 text-sm"
-              />
-            </div>
-
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
                 <label className="block text-[11px] font-bold text-slate-200">
-                  Instagram Hashtags
+                  Instagram Title
                 </label>
                 <input
                   type="text"
-                  value={instagram.hashtags.join(' ')}
+                  maxLength={2200}
+                  value={instagram.caption}
                   onChange={(e) =>
-                    onInstagramChange({
-                      ...instagram,
-                      hashtags: parseCommaOrSpaceList(e.target.value),
-                    })
+                    onInstagramChange({...instagram, caption: e.target.value})
                   }
-                  placeholder="#Reels #Creator"
+                  placeholder="Enter Instagram title"
                   className="studio-input mt-1 h-9 w-full rounded-lg px-3 text-sm"
                 />
               </div>

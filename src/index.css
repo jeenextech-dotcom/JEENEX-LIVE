@@ -143,6 +143,72 @@
     mask-composite: exclude;
     pointer-events: none;
   }
+
+  /* Scoped Video & Shorts/Reels Upload Studio Theme: Midnight Indigo + Electric Purple + Cyan + Orange */
+  .upload-studio-shell {
+    background:
+      radial-gradient(ellipse 85% 55% at 15% 0%, rgba(124, 58, 237, 0.24), transparent 60%),
+      radial-gradient(ellipse 70% 50% at 90% 10%, rgba(34, 211, 238, 0.16), transparent 55%),
+      radial-gradient(ellipse 65% 45% at 50% 100%, rgba(255, 106, 0, 0.1), transparent 60%),
+      #070b22;
+    border: 1px solid rgba(34, 211, 238, 0.26);
+    box-shadow:
+      0 20px 55px rgba(3, 6, 22, 0.78),
+      inset 0 1px 0 rgba(167, 139, 250, 0.16);
+  }
+
+  .upload-studio-card {
+    background: linear-gradient(155deg, rgba(28, 20, 74, 0.9) 0%, rgba(13, 17, 50, 0.94) 100%);
+    border: 1px solid rgba(34, 211, 238, 0.3);
+    box-shadow:
+      0 12px 32px rgba(4, 6, 24, 0.55),
+      inset 0 1px 0 rgba(167, 139, 250, 0.14);
+  }
+
+  .upload-studio-row {
+    background: linear-gradient(145deg, rgba(21, 16, 58, 0.88) 0%, rgba(10, 14, 42, 0.94) 100%);
+    border: 1px solid rgba(34, 211, 238, 0.28);
+  }
+
+  .upload-studio-row-expanded {
+    background: linear-gradient(155deg, rgba(35, 22, 82, 0.94) 0%, rgba(12, 16, 46, 0.96) 100%);
+    border: 1.5px solid rgba(255, 133, 51, 0.85);
+    box-shadow: 0 0 22px rgba(255, 106, 0, 0.16);
+  }
+
+  .upload-studio-input {
+    background-color: rgba(7, 11, 34, 0.92);
+    border: 1px solid rgba(34, 211, 238, 0.34);
+    color: #f8fafc;
+    transition: border-color 180ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .upload-studio-input::placeholder {
+    color: #94a3b8;
+  }
+
+  .upload-studio-input:focus {
+    outline: none;
+    border-color: #22d3ee;
+    box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.2);
+  }
+
+  .upload-studio-cyan-btn {
+    background: linear-gradient(135deg, rgba(16, 36, 84, 0.95) 0%, rgba(28, 22, 76, 0.95) 100%);
+    border: 1px solid rgba(34, 211, 238, 0.58);
+    color: #e0f7ff;
+    box-shadow: 0 4px 16px rgba(34, 211, 238, 0.14);
+    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      border-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+      background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .upload-studio-cyan-btn:hover:not(:disabled) {
+    border-color: #22d3ee;
+    background: linear-gradient(135deg, rgba(20, 50, 108, 0.98) 0%, rgba(42, 30, 98, 0.98) 100%);
+    transform: translateY(-1px);
+  }
 }
 
 /* Custom sleek dark scrollbar */

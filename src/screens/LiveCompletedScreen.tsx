@@ -58,7 +58,7 @@ export function LiveCompletedScreen({
     channelName: platforms.youtube.accountHandle,
     title: context.title,
     description: context.description,
-    hashtags: ['#JeenexLive', '#LiveReplay'],
+    hashtags: [],
     tags: ['jeenex live', 'live replay'],
     privacy: 'public',
     thumbnailName: null,
@@ -70,7 +70,7 @@ export function LiveCompletedScreen({
     pageName: platforms.facebook.accountHandle,
     title: context.title,
     caption: context.description,
-    hashtags: ['#JeenexLive'],
+    hashtags: [],
     publishingType: 'video',
     coverImageName: null,
   });
@@ -80,7 +80,7 @@ export function LiveCompletedScreen({
     accountId: platforms.instagram.accountId || platforms.instagram.accountHandle,
     accountHandle: platforms.instagram.accountHandle,
     caption: context.description,
-    hashtags: ['#JeenexLive', '#Reels'],
+    hashtags: [],
     shareToFeed: true,
     coverImageName: null,
   });

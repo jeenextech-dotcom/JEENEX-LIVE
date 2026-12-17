@@ -338,7 +338,7 @@ export function validatePublishingClient(params: {
       }
     }
     if (!youtubeContent.title.trim()) errs.push('YouTube title is required.');
-    if (youtubeContent.title.trim().length > 100) {
+    if (youtubeContent.title.length > 100) {
       errs.push('YouTube title must be 100 characters or fewer.');
     }
     if (youtubeContent.publishAt) {
@@ -429,7 +429,7 @@ export function validatePublishingClient(params: {
       .filter(Boolean)
       .join(' ');
     if (fullCaption.length > 2200) {
-      errs.push('Instagram caption + hashtags cannot exceed 2,200 characters.');
+      errs.push('Instagram title cannot exceed 2,200 characters.');
     }
     if (instagramContent.publishAt) {
       const schedCheck = validateScheduledPublishTime(instagramContent.publishAt, {
