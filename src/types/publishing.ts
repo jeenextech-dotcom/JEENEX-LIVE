@@ -23,6 +23,21 @@ export type PlatformPublishStatus =
   | 'cancelled'
   | 'integration_pending';
 
+export type PlatformThumbnailStatus =
+  | 'not_applicable'
+  | 'pending'
+  | 'applied'
+  | 'failed'
+  | 'unsupported';
+
+export interface PlatformThumbnailState {
+  status: PlatformThumbnailStatus;
+  thumbnailUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  updatedAt: string | null;
+}
+
 export type JobOverallStatus =
   | 'draft'
   | 'waiting'
@@ -158,6 +173,7 @@ export interface PublishingJobRecord {
   platformStatuses: Record<PlatformId, PlatformPublishStatus>;
   platformPostIds: Record<PlatformId, string | null>;
   publishedUrls: Record<PlatformId, string | null>;
+  platformThumbnailStates?: Partial<Record<PlatformId, PlatformThumbnailState>>;
   retryInformation: Record<PlatformId, PlatformRetryEntry>;
   overallStatus: JobOverallStatus;
   scheduleMode?: ScheduleMode;
@@ -188,6 +204,7 @@ export interface ContentLibraryRecord {
   overallStatus: JobOverallStatus;
   platformStatuses: Record<PlatformId, PlatformPublishStatus>;
   publishedUrls: Record<PlatformId, string | null>;
+  platformThumbnailStates?: Partial<Record<PlatformId, PlatformThumbnailState>>;
   scheduleMode?: ScheduleMode;
   scheduledAt?: string | null;
   scheduleTimezone?: string | null;

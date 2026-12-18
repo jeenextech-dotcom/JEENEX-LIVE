@@ -7,6 +7,10 @@ import {
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
 import {
+  transcribeLiveCaptionAudio,
+  type AudioInteractionsClient,
+} from '../../services/live/liveCaptionService.js';
+import {
   getSharedLiveSessionCoordinator,
   type LiveSessionCoordinator,
 } from '../../services/live/liveSessionService.js';
@@ -46,9 +50,31 @@ const sessionParamsSchema = z
   })
   .strict();
 
+const commentsQuerySchema = z
+  .object({
+    ytPageToken: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
+const postCommentBodySchema = z
+  .object({
+    message: z.string().trim().min(1).max(500),
+    platforms: z.array(z.enum(['youtube', 'facebook', 'instagram'])).min(1).max(3).optional(),
+  })
+  .strict();
+
+const transcribeCaptionBodySchema = z
+  .object({
+    audioBase64: z.string().min(16).max(1_100_000),
+    mimeType: z.string().trim().min(3).max(80).default('audio/wav'),
+    language: z.enum(['hi', 'en']).default('hi'),
+  })
+  .strict();
+
 export interface LiveRouterDependencies {
   verifyToken?: FirebaseTokenVerifier;
   coordinator?: LiveSessionCoordinator;
+  captionAiClient?: AudioInteractionsClient;
 }
 
 export function createLiveRouter(deps: LiveRouterDependencies = {}): Router {
@@ -144,6 +170,63 @@ export function createLiveRouter(deps: LiveRouterDependencies = {}): Router {
     }
   );
 
+  router.get(
+    '/sessions/:sessionId/comments',
+    authMiddleware,
+    validateRequest({params: sessionParamsSchema, query: commentsQuerySchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {sessionId} = req.params as z.infer<typeof sessionParamsSchema>;
+        const query = req.query as z.infer<typeof commentsQuerySchema>;
+        const result = await coordinator.getLiveComments(
+          req.authUser!.uid,
+          sessionId,
+          {ytPageToken: query.ytPageToken}
+        );
+        sendSuccess(req, res, result);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/sessions/:sessionId/comments',
+    authMiddleware,
+    validateRequest({params: sessionParamsSchema, body: postCommentBodySchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {sessionId} = req.params as z.infer<typeof sessionParamsSchema>;
+        const body = req.body as z.infer<typeof postCommentBodySchema>;
+        const result = await coordinator.postLiveComment(
+          req.authUser!.uid,
+          sessionId,
+          body
+        );
+        sendSuccess(req, res, result, 201);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/captions/transcribe',
+    authMiddleware,
+    validateRequest({body: transcribeCaptionBodySchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const body = req.body as z.infer<typeof transcribeCaptionBodySchema>;
+        const result = await transcribeLiveCaptionAudio(body, {
+          aiClient: deps.captionAiClient,
+        });
+        sendSuccess(req, res, result);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
   router.post(
     '/sessions/:sessionId/stop',
     authMiddleware,
@@ -181,3 +264,4 @@ export function createLiveRouter(deps: LiveRouterDependencies = {}): Router {
 const liveRouter = createLiveRouter();
 
 export {liveRouter};
+

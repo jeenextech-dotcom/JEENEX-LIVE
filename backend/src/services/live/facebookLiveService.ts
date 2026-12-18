@@ -478,3 +478,174 @@ export async function endFacebookLiveBroadcast(
     };
   }
 }
+
+export interface FacebookLiveComment {
+  id: string;
+  authorName: string;
+  message: string;
+  createdTime: string;
+  isPageOwner: boolean;
+}
+
+export async function fetchFacebookLiveComments(
+  params: {
+    userId: string;
+    pageId?: string | null;
+    liveVideoId: string;
+  },
+  options: FacebookLiveOptions = {}
+): Promise<{
+  available: boolean;
+  canReply: boolean;
+  comments: FacebookLiveComment[];
+  reason: string | null;
+}> {
+  const tokenRes = await getValidFacebookPageToken(params.userId, {
+    requestedPageId: params.pageId,
+    connectionStore: options.connectionStore,
+  });
+  if (!tokenRes.ok) {
+    return {
+      available: false,
+      canReply: false,
+      comments: [],
+      reason: tokenRes.errorMessage,
+    };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  try {
+    const url = new URL(
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(params.liveVideoId)}/comments`
+    );
+    url.searchParams.set('fields', 'id,from{id,name},message,created_time');
+    url.searchParams.set('order', 'chronological');
+    url.searchParams.set('limit', '50');
+
+    const res = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${tokenRes.accessToken}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const json = (await res.json().catch(() => null)) as
+      | ({
+          data?: Array<{
+            id?: string;
+            from?: {id?: string; name?: string};
+            message?: string;
+            created_time?: string;
+          }>;
+        } & MetaGraphErrorJson)
+      | null;
+
+    if (!res.ok) {
+      return {
+        available: false,
+        canReply: false,
+        comments: [],
+        reason:
+          json?.error?.message?.trim() ||
+          `Facebook Live comments unavailable (HTTP ${res.status}).`,
+      };
+    }
+
+    const comments: FacebookLiveComment[] = [];
+    for (const item of json?.data ?? []) {
+      const id = item.id?.trim();
+      const message = item.message?.trim();
+      if (!id || !message) continue;
+      comments.push({
+        id,
+        authorName: item.from?.name?.trim() || 'Facebook Viewer',
+        message,
+        createdTime: item.created_time?.trim() || new Date().toISOString(),
+        isPageOwner: item.from?.id === tokenRes.pageId,
+      });
+    }
+
+    return {
+      available: true,
+      canReply: tokenRes.canPublishPosts,
+      comments,
+      reason: null,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      canReply: false,
+      comments: [],
+      reason: error instanceof Error ? error.message : 'Unable to fetch Facebook Live comments.',
+    };
+  }
+}
+
+export async function sendFacebookLiveComment(
+  params: {
+    userId: string;
+    pageId?: string | null;
+    liveVideoId: string;
+    messageText: string;
+  },
+  options: FacebookLiveOptions = {}
+): Promise<{ok: boolean; comment?: FacebookLiveComment; errorMessage: string | null}> {
+  const tokenRes = await getValidFacebookPageToken(params.userId, {
+    requestedPageId: params.pageId,
+    connectionStore: options.connectionStore,
+  });
+  if (!tokenRes.ok) {
+    return {ok: false, errorMessage: tokenRes.errorMessage};
+  }
+  const cleanText = params.messageText.trim().slice(0, 8000);
+  if (!cleanText) {
+    return {ok: false, errorMessage: 'Comment text cannot be empty.'};
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  try {
+    const body = new URLSearchParams({message: cleanText});
+    const res = await fetchFn(
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(params.liveVideoId)}/comments`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenRes.accessToken}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: body.toString(),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+    const json = (await res.json().catch(() => null)) as
+      | ({id?: string} & MetaGraphErrorJson)
+      | null;
+    if (!res.ok || !json?.id) {
+      return {
+        ok: false,
+        errorMessage:
+          json?.error?.message?.trim() ||
+          `Facebook rejected live comment reply (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      comment: {
+        id: json.id,
+        authorName: tokenRes.pageName || 'Facebook Page',
+        message: cleanText,
+        createdTime: new Date().toISOString(),
+        isPageOwner: true,
+      },
+      errorMessage: null,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      errorMessage:
+        error instanceof Error ? error.message : 'Unable to post Facebook Live comment.',
+    };
+  }
+}

@@ -498,3 +498,104 @@ export async function endInstagramLiveBroadcast(
     };
   }
 }
+
+export interface InstagramLiveComment {
+  id: string;
+  authorName: string;
+  message: string;
+  timestamp: string;
+}
+
+export async function fetchInstagramLiveComments(
+  params: {
+    userId: string;
+    liveMediaId: string;
+  },
+  options: InstagramLiveOptions = {}
+): Promise<{
+  available: boolean;
+  canReply: boolean;
+  comments: InstagramLiveComment[];
+  reason: string | null;
+}> {
+  const loader =
+    options.loadConnection ?? ((id: string) => loadUserPlatformConnection(id, 'instagram'));
+  const connection = await loader(params.userId);
+  const ctx = getInstagramTokenContext(connection, params.userId);
+  if (!ctx.ok) {
+    return {
+      available: false,
+      canReply: false,
+      comments: [],
+      reason: ctx.detail,
+    };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  try {
+    const url = new URL(
+      `${META_GRAPH_BASE_URL}/${encodeURIComponent(params.liveMediaId)}/comments`
+    );
+    url.searchParams.set('fields', 'id,text,timestamp,username,from{id,username}');
+    url.searchParams.set('limit', '50');
+
+    const res = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${ctx.accessToken}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    const json = (await res.json().catch(() => null)) as
+      | ({
+          data?: Array<{
+            id?: string;
+            text?: string;
+            timestamp?: string;
+            username?: string;
+            from?: {username?: string};
+          }>;
+        } & MetaErrorJson)
+      | null;
+
+    if (!res.ok) {
+      return {
+        available: false,
+        canReply: false,
+        comments: [],
+        reason:
+          json?.error?.message?.trim() ||
+          `Instagram Live comments are unavailable (HTTP ${res.status}).`,
+      };
+    }
+
+    const comments: InstagramLiveComment[] = [];
+    for (const item of json?.data ?? []) {
+      const id = item.id?.trim();
+      const message = item.text?.trim();
+      if (!id || !message) continue;
+      const username = item.from?.username?.trim() || item.username?.trim() || 'Instagram Viewer';
+      comments.push({
+        id,
+        authorName: username.startsWith('@') ? username : `@${username}`,
+        message,
+        timestamp: item.timestamp?.trim() || new Date().toISOString(),
+      });
+    }
+
+    return {
+      available: true,
+      canReply: false, // Meta Graph API does not allow host replies onto Instagram Live video comments
+      comments,
+      reason: null,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      canReply: false,
+      comments: [],
+      reason:
+        error instanceof Error ? error.message : 'Unable to fetch Instagram Live comments.',
+    };
+  }
+}

@@ -84,6 +84,9 @@ export function buildContentLibraryRecord(job: PublishingJobRecord): ContentLibr
     overallStatus: job.overallStatus,
     platformStatuses: {...job.platformStatuses},
     publishedUrls: {...job.publishedUrls},
+    ...(job.platformThumbnailStates
+      ? {platformThumbnailStates: structuredClone(job.platformThumbnailStates)}
+      : {}),
     ...(job.scheduleMode ? {scheduleMode: job.scheduleMode} : {}),
     ...(job.scheduledAt !== undefined ? {scheduledAt: job.scheduledAt} : {}),
     ...(job.scheduleTimezone !== undefined

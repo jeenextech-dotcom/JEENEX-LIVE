@@ -1,4 +1,10 @@
-import type {LiveAspectRatio, VideoResolutionOption} from '../types/app';
+import type {
+  LiveAspectRatio,
+  LiveCaptionLanguage,
+  LiveCaptionStylePreset,
+  LiveCaptionTextSize,
+  VideoResolutionOption,
+} from '../types/app';
 
 export const LIVE_RECORDER_MIME_CANDIDATES = [
   'video/webm;codecs=vp8,opus',
@@ -185,6 +191,501 @@ export async function acquireCameraMicStream(params: {
     cameraEnabled: params.cameraEnabled,
   });
   return stream;
+}
+
+export async function acquireVideoTrackForFacing(params: {
+  resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
+  cameraFacing: 'front' | 'back';
+  currentDeviceId?: string | null;
+}): Promise<{track: MediaStreamTrack; switchedToAlternateDevice: boolean}> {
+  if (
+    typeof navigator === 'undefined' ||
+    !navigator.mediaDevices ||
+    typeof navigator.mediaDevices.getUserMedia !== 'function'
+  ) {
+    throw new Error('Camera switching requires browser getUserMedia support.');
+  }
+
+  const aspectRatio = params.aspectRatio ?? '16:9';
+  const dims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
+  const desiredFacing = params.cameraFacing === 'back' ? 'environment' : 'user';
+
+  let stream: MediaStream | null = null;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        width: {ideal: dims.width},
+        height: {ideal: dims.height},
+        aspectRatio: {ideal: aspectRatio === '9:16' ? 9 / 16 : 16 / 9},
+        frameRate: {ideal: 30, max: 30},
+        facingMode: {exact: desiredFacing},
+      },
+      audio: false,
+    });
+  } catch {
+    // Retry with ideal facingMode or alternate camera deviceId if exact facingMode is unavailable
+    try {
+      const devices =
+        typeof navigator.mediaDevices.enumerateDevices === 'function'
+          ? (await navigator.mediaDevices.enumerateDevices()).filter(
+              (d) => d.kind === 'videoinput'
+            )
+          : [];
+      const alternate =
+        params.currentDeviceId && devices.length > 1
+          ? devices.find((d) => d.deviceId && d.deviceId !== params.currentDeviceId)
+          : undefined;
+
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: alternate
+          ? {
+              deviceId: {exact: alternate.deviceId},
+              width: {ideal: dims.width},
+              height: {ideal: dims.height},
+            }
+          : {
+              width: {ideal: dims.width},
+              height: {ideal: dims.height},
+              facingMode: {ideal: desiredFacing},
+            },
+        audio: false,
+      });
+    } catch (fallbackError) {
+      throw new Error(formatMediaCaptureError(fallbackError));
+    }
+  }
+
+  const videoTrack = stream.getVideoTracks()[0];
+  if (!videoTrack) {
+    stopMediaStreamTracks(stream);
+    throw new Error('Selected camera lens did not provide an active video track.');
+  }
+
+  const nextDeviceId = videoTrack.getSettings().deviceId ?? null;
+  return {
+    track: videoTrack,
+    switchedToAlternateDevice: Boolean(
+      !params.currentDeviceId || !nextDeviceId || nextDeviceId !== params.currentDeviceId
+    ),
+  };
+}
+
+export interface LiveCompositeRenderState {
+  cameraEnabled: boolean;
+  micEnabled: boolean;
+  facing: 'front' | 'back';
+  overlayEnabled: boolean;
+  overlayText: string;
+  captionEnabled: boolean;
+  captionText: string;
+  captionLanguage: LiveCaptionLanguage;
+  captionTextSize: LiveCaptionTextSize;
+  captionStyle: LiveCaptionStylePreset;
+}
+
+export interface LiveCompositeController {
+  getBroadcastStream: () => MediaStream;
+  getPreviewStream: () => MediaStream;
+  setState: (patch: Partial<LiveCompositeRenderState>) => void;
+  flipCamera: (
+    nextFacing: 'front' | 'back'
+  ) => Promise<{
+    previewStream: MediaStream;
+    switchedPhysicalLens: boolean;
+    notice?: string;
+  }>;
+  dispose: () => void;
+}
+
+function wrapCanvasLines(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number
+): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return [];
+  const lines: string[] = [];
+  let current = '';
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (ctx.measureText(candidate).width <= maxWidth) {
+      current = candidate;
+    } else {
+      if (current) lines.push(current);
+      current = word;
+      if (lines.length >= maxLines) break;
+    }
+  }
+
+  if (current && lines.length < maxLines) {
+    lines.push(current);
+  }
+  return lines.slice(0, maxLines);
+}
+
+export function createLiveCompositeController(params: {
+  sourceStream: MediaStream;
+  resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
+  initialState: LiveCompositeRenderState;
+}): LiveCompositeController {
+  let activeSourceStream = params.sourceStream;
+  const aspectRatio = params.aspectRatio ?? '16:9';
+  const dims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
+  let state: LiveCompositeRenderState = {...params.initialState};
+
+  applyStreamTrackStates(activeSourceStream, {
+    micEnabled: state.micEnabled,
+    cameraEnabled: state.cameraEnabled,
+  });
+
+  if (
+    typeof document === 'undefined' ||
+    typeof HTMLCanvasElement === 'undefined' ||
+    typeof HTMLCanvasElement.prototype.captureStream !== 'function'
+  ) {
+    return {
+      getBroadcastStream: () => activeSourceStream,
+      getPreviewStream: () => activeSourceStream,
+      setState: (patch) => {
+        state = {...state, ...patch};
+        applyStreamTrackStates(activeSourceStream, {
+          micEnabled: state.micEnabled,
+          cameraEnabled: state.cameraEnabled,
+        });
+      },
+      flipCamera: async (nextFacing) => {
+        const currentVideo = activeSourceStream.getVideoTracks()[0];
+        const res = await acquireVideoTrackForFacing({
+          resolution: params.resolution,
+          aspectRatio,
+          cameraFacing: nextFacing,
+          currentDeviceId: currentVideo?.getSettings().deviceId ?? null,
+        });
+        if (currentVideo) {
+          activeSourceStream.removeTrack(currentVideo);
+          currentVideo.stop();
+        }
+        res.track.enabled = state.cameraEnabled;
+        activeSourceStream.addTrack(res.track);
+        state.facing = nextFacing;
+        return {
+          previewStream: activeSourceStream,
+          switchedPhysicalLens: res.switchedToAlternateDevice,
+          notice: res.switchedToAlternateDevice
+            ? undefined
+            : 'Single camera detected; switched preview framing.',
+        };
+      },
+      dispose: () => {
+        // External teardown stops activeSourceStream tracks
+      },
+    };
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = dims.width;
+  canvas.height = dims.height;
+  const ctx = canvas.getContext('2d');
+
+  // Video-only mirror stream keeps <video> playback silent and prevents mic feedback
+  const videoElement = document.createElement('video');
+  videoElement.muted = true;
+  videoElement.playsInline = true;
+  videoElement.autoplay = true;
+
+  const syncVideoElementSource = () => {
+    const vTracks = activeSourceStream.getVideoTracks();
+    const videoOnlyStream = new MediaStream(vTracks);
+    videoElement.srcObject = videoOnlyStream;
+    void videoElement.play().catch(() => undefined);
+  };
+  syncVideoElementSource();
+
+  // AudioContext + GainNode routes microphone continuously to MediaRecorder even if muted cleanly
+  let audioCtx: AudioContext | null = null;
+  let audioGain: GainNode | null = null;
+  let audioDest: MediaStreamAudioDestinationNode | null = null;
+  let audioSource: MediaStreamAudioSourceNode | null = null;
+
+  const AudioContextCtor =
+    typeof window !== 'undefined'
+      ? window.AudioContext ||
+        (window as unknown as {webkitAudioContext?: typeof AudioContext})
+          .webkitAudioContext
+      : undefined;
+
+  if (AudioContextCtor && activeSourceStream.getAudioTracks().length > 0) {
+    try {
+      audioCtx = new AudioContextCtor();
+      if (audioCtx.state === 'suspended') {
+        void audioCtx.resume().catch(() => undefined);
+      }
+      audioSource = audioCtx.createMediaStreamSource(
+        new MediaStream(activeSourceStream.getAudioTracks())
+      );
+      audioGain = audioCtx.createGain();
+      audioGain.gain.value = state.micEnabled ? 1 : 0;
+      audioDest = audioCtx.createMediaStreamDestination();
+      audioSource.connect(audioGain);
+      audioGain.connect(audioDest);
+    } catch {
+      audioCtx = null;
+      audioGain = null;
+      audioDest = null;
+    }
+  }
+
+  const canvasStream = canvas.captureStream(30);
+  const broadcastStream = new MediaStream();
+  for (const vTrack of canvasStream.getVideoTracks()) {
+    broadcastStream.addTrack(vTrack);
+  }
+  const mixedAudioTracks = audioDest
+    ? audioDest.stream.getAudioTracks()
+    : activeSourceStream.getAudioTracks();
+  for (const aTrack of mixedAudioTracks) {
+    broadcastStream.addTrack(aTrack);
+  }
+
+  const renderFrame = () => {
+    if (!ctx) return;
+    const w = canvas.width;
+    const h = canvas.height;
+
+    ctx.fillStyle = '#040B1D';
+    ctx.fillRect(0, 0, w, h);
+
+    const hasLiveVideo =
+      state.cameraEnabled &&
+      videoElement.readyState >= 2 &&
+      videoElement.videoWidth > 0 &&
+      videoElement.videoHeight > 0 &&
+      activeSourceStream
+        .getVideoTracks()
+        .some((t) => t.enabled && t.readyState === 'live');
+
+    if (hasLiveVideo) {
+      const vw = videoElement.videoWidth;
+      const vh = videoElement.videoHeight;
+      const scale = Math.max(w / vw, h / vh);
+      const drawW = vw * scale;
+      const drawH = vh * scale;
+      const dx = (w - drawW) / 2;
+      const dy = (h - drawH) / 2;
+
+      ctx.save();
+      if (state.facing === 'front') {
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(videoElement, dx, dy, drawW, drawH);
+      ctx.restore();
+    } else {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#040B1D');
+      grad.addColorStop(1, '#0C1E44');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.textAlign = 'center';
+      ctx.font = `700 ${Math.round(h * 0.042)}px sans-serif`;
+      ctx.fillText('Camera Paused', w / 2, h / 2 - 8);
+      ctx.fillStyle = 'rgba(148,163,184,0.9)';
+      ctx.font = `500 ${Math.round(h * 0.024)}px sans-serif`;
+      ctx.fillText('JEENEX LIVE Broadcast Audio Active', w / 2, h / 2 + 24);
+    }
+
+    if (state.overlayEnabled && state.overlayText.trim()) {
+      const overlayFontSize = Math.max(18, Math.round(h * 0.028));
+      ctx.font = `700 ${overlayFontSize}px sans-serif`;
+      const label = state.overlayText.trim().slice(0, 48);
+      const pillW = Math.min(w * 0.72, ctx.measureText(label).width + 44);
+      const pillH = overlayFontSize + 22;
+      const px = Math.round(w * 0.03);
+      const py = Math.round(h * 0.04);
+
+      ctx.fillStyle = 'rgba(7, 19, 48, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(px, py, pillW, pillH, 12);
+      ctx.fill();
+      ctx.strokeStyle = '#FF6A00';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px + 20, py + pillH / 2);
+    }
+
+    if (state.captionEnabled && state.captionText.trim()) {
+      const fontPx =
+        state.captionTextSize === 'lg'
+          ? Math.max(26, Math.round(h * 0.042))
+          : state.captionTextSize === 'sm'
+            ? Math.max(18, Math.round(h * 0.028))
+            : Math.max(22, Math.round(h * 0.034));
+      ctx.font = `700 ${fontPx}px "Noto Sans Devanagari", system-ui, sans-serif`;
+      const boxMarginX = Math.round(w * 0.04);
+      const boxW = w - boxMarginX * 2;
+      const badgeW = Math.min(185, Math.round(w * 0.2));
+      const textMaxW = boxW - badgeW - 44;
+      const lines = wrapCanvasLines(ctx, state.captionText, textMaxW, 2);
+      if (lines.length > 0) {
+        const lineHeight = Math.round(fontPx * 1.28);
+        const boxH = Math.max(62, lines.length * lineHeight + 28);
+        const boxY = h - boxH - Math.round(h * 0.035);
+
+        ctx.save();
+        if (state.captionStyle === 'orange') {
+          const capGrad = ctx.createLinearGradient(boxMarginX, boxY, boxMarginX + boxW, boxY);
+          capGrad.addColorStop(0, 'rgba(138, 52, 0, 0.94)');
+          capGrad.addColorStop(0.5, 'rgba(196, 82, 6, 0.94)');
+          capGrad.addColorStop(1, 'rgba(138, 52, 0, 0.94)');
+          ctx.fillStyle = capGrad;
+        } else if (state.captionStyle === 'glass') {
+          ctx.fillStyle = 'rgba(7, 19, 48, 0.88)';
+        } else {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.90)';
+        }
+
+        ctx.beginPath();
+        ctx.roundRect(boxMarginX, boxY, boxW, boxH, 16);
+        ctx.fill();
+        ctx.strokeStyle =
+          state.captionStyle === 'classic' ? 'rgba(255,255,255,0.45)' : '#FF6A00';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        // CC Badge
+        const ccPad = 14;
+        const ccW = 44;
+        const ccH = 30;
+        const ccY = boxY + (boxH - ccH) / 2;
+        ctx.fillStyle = state.captionStyle === 'classic' ? '#FFFFFF' : '#FF3B30';
+        ctx.beginPath();
+        ctx.roundRect(boxMarginX + ccPad, ccY, ccW, ccH, 8);
+        ctx.fill();
+
+        ctx.fillStyle = state.captionStyle === 'classic' ? '#000000' : '#FFFFFF';
+        ctx.font = `800 16px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('CC', boxMarginX + ccPad + ccW / 2, ccY + ccH / 2 + 1);
+
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `800 14px sans-serif`;
+        ctx.textAlign = 'left';
+        ctx.fillText('LIVE', boxMarginX + ccPad + ccW + 10, ccY + 8);
+        ctx.fillStyle = 'rgba(255,255,255,0.85)';
+        ctx.font = `600 11px sans-serif`;
+        ctx.fillText('Auto Caption', boxMarginX + ccPad + ccW + 10, ccY + 23);
+
+        // Caption lines
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${fontPx}px "Noto Sans Devanagari", system-ui, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const textCenterX = boxMarginX + badgeW + (boxW - badgeW) / 2;
+        const totalTextH = lines.length * lineHeight;
+        const startY = boxY + (boxH - totalTextH) / 2 + lineHeight / 2;
+        lines.forEach((line, idx) => {
+          ctx.fillText(line, textCenterX, startY + idx * lineHeight);
+        });
+        ctx.restore();
+      }
+    }
+  };
+
+  renderFrame();
+  const intervalId = window.setInterval(renderFrame, 33);
+
+  return {
+    getBroadcastStream: () => broadcastStream,
+    getPreviewStream: () => activeSourceStream,
+    setState: (patch) => {
+      state = {...state, ...patch};
+      applyStreamTrackStates(activeSourceStream, {
+        micEnabled: state.micEnabled,
+        cameraEnabled: state.cameraEnabled,
+      });
+      if (audioGain && audioCtx) {
+        try {
+          audioGain.gain.setTargetAtTime(
+            state.micEnabled ? 1 : 0,
+            audioCtx.currentTime,
+            0.02
+          );
+        } catch {
+          audioGain.gain.value = state.micEnabled ? 1 : 0;
+        }
+      }
+    },
+    flipCamera: async (nextFacing) => {
+      const currentVideo = activeSourceStream.getVideoTracks()[0];
+      const currentDeviceId = currentVideo?.getSettings().deviceId ?? null;
+      const res = await acquireVideoTrackForFacing({
+        resolution: params.resolution,
+        aspectRatio,
+        cameraFacing: nextFacing,
+        currentDeviceId,
+      });
+
+      if (currentVideo) {
+        activeSourceStream.removeTrack(currentVideo);
+        try {
+          currentVideo.stop();
+        } catch {
+          // Ignore
+        }
+      }
+      res.track.enabled = state.cameraEnabled;
+      activeSourceStream.addTrack(res.track);
+      state.facing = nextFacing;
+      syncVideoElementSource();
+
+      return {
+        previewStream: activeSourceStream,
+        switchedPhysicalLens: res.switchedToAlternateDevice,
+        notice: res.switchedToAlternateDevice
+          ? undefined
+          : 'Only one camera lens detected on this device; preview orientation updated.',
+      };
+    },
+    dispose: () => {
+      window.clearInterval(intervalId);
+      try {
+        videoElement.pause();
+        videoElement.srcObject = null;
+      } catch {
+        // Ignore
+      }
+      stopMediaStreamTracks(canvasStream);
+      stopMediaStreamTracks(broadcastStream);
+      if (audioSource) {
+        try {
+          audioSource.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      if (audioGain) {
+        try {
+          audioGain.disconnect();
+        } catch {
+          // Ignore
+        }
+      }
+      if (audioCtx) {
+        void audioCtx.close().catch(() => undefined);
+      }
+    },
+  };
 }
 
 export function createLiveMediaRecorder(params: {

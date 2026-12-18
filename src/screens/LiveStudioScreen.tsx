@@ -15,9 +15,15 @@ import {
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import type {LiveEligibilitySnapshot} from '../services/liveStreamingApiService';
+import {
+  detectDualRecordingCapability,
+  isCameraInPortraitOrientation,
+} from '../services/dualFormatRecorder';
 import {extractImageDimensionsFromFile} from '../services/mediaValidationService';
 import {getFacebookPermissionSummary} from '../services/platformConnectionSync';
 import {
+  DualFormatRecordingConfig,
+  DualFormatRecordingQuality,
   LiveAspectRatio,
   PlatformAccount,
   PlatformId,
@@ -63,7 +69,28 @@ export function LiveStudioScreen({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
+  const [videoDims, setVideoDims] = useState<{width: number; height: number}>({
+    width: 0,
+    height: 0,
+  });
+  const [viewportDims, setViewportDims] = useState<{
+    width: number;
+    height: number;
+    orientationType: string | null;
+  }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? window.innerHeight : 720,
+    orientationType:
+      typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+  }));
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const dualConfig: DualFormatRecordingConfig = config.dualFormatRecording ?? {
+    enabled: false,
+    format: '16:9',
+    quality: '1080p',
+    minFps: 30,
+  };
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -71,7 +98,38 @@ export function LiveStudioScreen({
     if (videoEl.srcObject !== mediaStream) {
       videoEl.srcObject = mediaStream;
     }
+    const syncDims = () => {
+      setVideoDims({
+        width: videoEl.videoWidth || 0,
+        height: videoEl.videoHeight || 0,
+      });
+    };
+    syncDims();
+    videoEl.addEventListener('loadedmetadata', syncDims);
+    videoEl.addEventListener('resize', syncDims);
+    return () => {
+      videoEl.removeEventListener('loadedmetadata', syncDims);
+      videoEl.removeEventListener('resize', syncDims);
+    };
   }, [mediaStream, config.cameraEnabled]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const updateViewport = () => {
+      setViewportDims({
+        width: window.innerWidth,
+        height: window.innerHeight,
+        orientationType:
+          typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+      });
+    };
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+    };
+  }, []);
 
   const isInstagramLiveBlocked = Boolean(
     eligibility && !eligibility.platforms.instagram.eligible
@@ -152,6 +210,31 @@ export function LiveStudioScreen({
 
   const micActive = Boolean(config.micEnabled && mediaStream);
   const isPortrait = config.aspectRatio === '9:16';
+  const showDualLandscapeViewport = dualConfig.enabled;
+  const dualCapability = detectDualRecordingCapability({
+    videoTrack: mediaStream?.getVideoTracks()[0] ?? null,
+    requestedQuality: dualConfig.quality,
+    requestedMinFps: dualConfig.minFps,
+  });
+  const isPortraitOrientationWarning =
+    dualConfig.enabled &&
+    isCameraInPortraitOrientation({
+      videoWidth: videoDims.width,
+      videoHeight: videoDims.height,
+      viewportWidth: viewportDims.width,
+      viewportHeight: viewportDims.height,
+      screenOrientationType: viewportDims.orientationType,
+    });
+
+  const updateDualConfig = (patch: Partial<DualFormatRecordingConfig>) => {
+    onUpdateConfig({
+      ...config,
+      dualFormatRecording: {
+        ...dualConfig,
+        ...patch,
+      },
+    });
+  };
 
   const handleLiveThumbnailChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -218,7 +301,7 @@ export function LiveStudioScreen({
             <div className="w-full bg-[#040B1D] flex items-center justify-center">
               <div
                 className={`relative bg-[#040B1D] overflow-hidden ${
-                  isPortrait
+                  isPortrait && !showDualLandscapeViewport
                     ? 'aspect-[9/16] w-full max-w-[260px] sm:max-w-[290px]'
                     : 'aspect-video w-full'
                 }`}
@@ -235,6 +318,35 @@ export function LiveStudioScreen({
                       }`}
                     />
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
+
+                    {/* Reference Photo 01 Dual Format Framing Overlay (ONLY when Dual Format Recording is ON) */}
+                    {dualConfig.enabled && (
+                      <div
+                        aria-label="Dual Format 16:9 and Live Area framing guide"
+                        className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between p-2.5"
+                      >
+                        <div className="h-full w-full rounded-xl border-2 border-amber-400/85 relative flex items-center justify-center">
+                          {isPortrait && (
+                            <div className="h-[92%] w-[34%] min-w-[115px] rounded-xl border-2 border-dashed border-white/90 bg-black/15 flex flex-col items-center justify-center px-2 text-center shadow-inner">
+                              <span className="rounded-full bg-[#E53935] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white mb-1.5">
+                                LIVE
+                              </span>
+                              <p className="font-display text-xs font-extrabold text-white leading-tight">
+                                9:16
+                              </p>
+                              <p className="text-[10px] font-semibold text-slate-200 leading-tight">
+                                Live Area (Portrait)
+                              </p>
+                            </div>
+                          )}
+                          <div className="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-lg border border-amber-400/90 bg-[#040B1D]/85 px-2.5 py-1 text-center shadow">
+                            <p className="text-[10px] font-extrabold text-amber-300 whitespace-nowrap">
+                              16:9 Recording Area (Full Video)
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </>
                 ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center bg-[#060F28] p-6 text-center text-white">
@@ -446,6 +558,158 @@ export function LiveStudioScreen({
                 })}
               </div>
             </div>
+          </div>
+
+          {/* Separate Optional Feature: Dual Format Recording (16:9) (Default OFF) */}
+          <div
+            className={`studio-glass rounded-2xl p-4 space-y-3.5 transition-colors ${
+              dualConfig.enabled
+                ? 'border-amber-400/80 shadow-[0_0_24px_rgba(255,152,0,0.18)]'
+                : 'border-white/10'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
+                  <Video className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-bold text-white">
+                      Dual Format Recording (16:9)
+                    </h3>
+                    <span className="text-[11px] font-semibold text-cyan-300">
+                      Optional
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    Live {config.aspectRatio} के साथ Full 16:9 Video भी रिकॉर्ड करें
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dualConfig.enabled}
+                aria-label="Dual Format Recording (16:9)"
+                onClick={() => updateDualConfig({enabled: !dualConfig.enabled})}
+                className={`relative inline-flex h-8 w-16 shrink-0 items-center rounded-full border transition-colors cursor-pointer px-1 ${
+                  dualConfig.enabled
+                    ? 'border-emerald-300/60 bg-emerald-500 justify-end'
+                    : 'border-white/20 bg-slate-800 justify-start'
+                }`}
+              >
+                <span
+                  className={`px-1 text-[10px] font-extrabold text-white ${
+                    dualConfig.enabled ? 'order-1 mr-auto' : 'order-2 ml-auto text-slate-400'
+                  }`}
+                >
+                  {dualConfig.enabled ? 'ON' : 'OFF'}
+                </span>
+                <span
+                  className={`h-6 w-6 rounded-full bg-white shadow transition-transform ${
+                    dualConfig.enabled ? 'order-2' : 'order-1'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {dualConfig.enabled && (
+              <div className="space-y-3 border-t border-white/10 pt-3">
+                {isPortraitOrientationWarning && (
+                  <div
+                    role="alert"
+                    className="flex items-center gap-3 rounded-xl border border-rose-400/60 bg-gradient-to-r from-[#8B1A1A] to-[#B71C1C] px-3.5 py-2.5 text-white shadow-md"
+                  >
+                    <Video className="h-5 w-5 shrink-0 text-amber-200" aria-hidden="true" />
+                    <p className="text-xs font-bold sm:text-sm">
+                      Please set your camera to Landscape.
+                    </p>
+                  </div>
+                )}
+
+                {!dualCapability.supported && (
+                  <div
+                    role="alert"
+                    className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
+                  >
+                    {dualCapability.reason ||
+                      'Simultaneous 16:9 recording is unsupported on this browser; live stream will continue unaffected.'}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
+                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-300">Recording Format</span>
+                    <span className="font-bold text-white">16:9 (Landscape)</span>
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-1.5 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="dual-rec-quality"
+                      className="font-semibold text-slate-300"
+                    >
+                      Recording Quality
+                    </label>
+                    <select
+                      id="dual-rec-quality"
+                      value={dualConfig.quality}
+                      onChange={(e) =>
+                        updateDualConfig({
+                          quality: e.target.value as DualFormatRecordingQuality,
+                        })
+                      }
+                      className="bg-transparent font-bold text-cyan-200 focus:outline-none cursor-pointer"
+                    >
+                      <option value="1080p" className="bg-[#071330]">
+                        1080p (FHD)
+                      </option>
+                      <option value="720p" className="bg-[#071330]">
+                        720p (HD)
+                      </option>
+                    </select>
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-300">Frame Rate (FPS)</span>
+                    <span className="font-bold text-white tabular-nums">
+                      {dualCapability.targetFps} FPS (Min)
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-300">Save Location</span>
+                    <span className="font-bold text-emerald-300">JEENEX LIVE (App)</span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-cyan-400/20 bg-[#040B1D]/65 px-3.5 py-2.5 text-[11px] text-slate-200 space-y-1">
+                  <p className="flex items-center gap-2">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span>
+                      Live will stream in{' '}
+                      {config.aspectRatio === '9:16'
+                        ? '9:16 (Portrait)'
+                        : '16:9 (Landscape)'}
+                      .
+                    </span>
+                  </p>
+                  <p className="flex items-center gap-2">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span>Full video will record in 16:9 (Landscape).</span>
+                  </p>
+                  <p className="flex items-center gap-2">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <span>Video will be saved automatically in the app.</span>
+                  </p>
+                  <p className="flex items-center gap-2">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
+                    <span>You can download it from Recordings.</span>
+                  </p>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

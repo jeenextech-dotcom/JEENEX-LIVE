@@ -1,5 +1,5 @@
 import {useEffect, useState} from 'react';
-import {CheckCircle2, Radio, Save, Send, ShieldAlert} from 'lucide-react';
+import {CheckCircle2, Film, Radio, Save, Send, ShieldAlert} from 'lucide-react';
 import {PlatformContentEditors} from '../components/PlatformContentEditors';
 import {PlatformSelector} from '../components/PlatformSelector';
 import {PublishStatusCard} from '../components/PublishStatusCard';
@@ -16,7 +16,12 @@ import {
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
-import type {AppScreen, PlatformAccount, PlatformId} from '../types/app';
+import type {
+  AppScreen,
+  LocalRecordingItem,
+  PlatformAccount,
+  PlatformId,
+} from '../types/app';
 import type {
   CompletedLiveDraftContext,
   FacebookContentPayload,
@@ -31,6 +36,7 @@ interface LiveCompletedScreenProps {
   userId: string;
   context: CompletedLiveDraftContext;
   platforms: Record<PlatformId, PlatformAccount>;
+  savedDualRecording?: LocalRecordingItem | null;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
   onJobSaved: (job: PublishingJobRecord) => void;
   onSaveForLaterAndExit: () => void;
@@ -42,6 +48,7 @@ export function LiveCompletedScreen({
   userId,
   context,
   platforms,
+  savedDualRecording = null,
   onOpenConnectFlow,
   onJobSaved,
   onSaveForLaterAndExit,
@@ -341,6 +348,26 @@ export function LiveCompletedScreen({
             Back to History
           </button>
         </div>
+
+        {savedDualRecording && (
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-3 text-xs">
+            <div className="flex items-center gap-2.5 text-emerald-100">
+              <Film className="h-4 w-4 text-emerald-300 shrink-0" aria-hidden="true" />
+              <span>
+                <strong className="text-white">Full 16:9 Recording Saved:</strong>{' '}
+                {savedDualRecording.resolutionLabel} · {savedDualRecording.fps} FPS ·{' '}
+                {formatFileSize(savedDualRecording.fileSizeBytes)} (saved locally in JEENEX LIVE, not auto-published)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('recordings')}
+              className="btn-studio-orange h-9 rounded-xl px-3.5 text-xs font-bold shrink-0 cursor-pointer"
+            >
+              Open Recordings (16:9)
+            </button>
+          </div>
+        )}
       </section>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">

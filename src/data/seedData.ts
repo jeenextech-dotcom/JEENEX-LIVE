@@ -64,6 +64,12 @@ export const DEFAULT_STUDIO_CONFIG: StudioConfig = {
     facebook: true,
     instagram: false,
   },
+  dualFormatRecording: {
+    enabled: false,
+    format: '16:9',
+    quality: '1080p',
+    minFps: 30,
+  },
 };
 
 export const DEFAULT_SCHEDULES: ScheduledLiveItem[] = [

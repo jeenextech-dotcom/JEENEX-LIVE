@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clapperboard,
+  Film,
   FolderKanban,
   History,
   Home,
@@ -47,6 +48,7 @@ interface AppShellProps {
 const SIDEBAR_NAV_ITEMS: {screen: AppScreen; label: string; icon: typeof Home}[] = [
   {screen: 'dashboard', label: 'Dashboard', icon: Home},
   {screen: 'studio', label: 'Go Live', icon: Radio},
+  {screen: 'recordings', label: 'Recordings', icon: Film},
   {screen: 'upload_video', label: 'Upload Video', icon: UploadCloud},
   {screen: 'upload_shorts', label: 'Shorts / Reels', icon: Clapperboard},
   {screen: 'content', label: 'Content & History', icon: FolderKanban},

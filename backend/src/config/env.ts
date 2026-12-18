@@ -375,6 +375,10 @@ const rawEnvSchema = z.object({
     .string()
     .optional()
     .transform((val) => val?.trim() || undefined),
+  GEMINI_API_KEY: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
 });
 
 export interface AppEnv {
@@ -406,6 +410,7 @@ export interface AppEnv {
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   FFMPEG_PATH?: string;
+  GEMINI_API_KEY?: string;
   API_VERSION: 'v1';
 }
 
@@ -463,6 +468,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
     FFMPEG_PATH: parsed.FFMPEG_PATH,
+    GEMINI_API_KEY: parsed.GEMINI_API_KEY,
     API_VERSION: 'v1',
   };
 }

@@ -25,6 +25,7 @@ import {retryFailedPlatformsOnJob} from '../services/multiPlatformPublishService
 import {
   cancelPublishingJobViaBackend,
   reschedulePublishingJobViaBackend,
+  retryPlatformThumbnailOnly,
 } from '../services/publishingApiService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
 import type {
@@ -87,6 +88,9 @@ export function PublishingHistoryScreen({
   const [filter, setFilter] = useState<ContentFilter>('all');
   const [selectedJob, setSelectedJob] = useState<PublishingJobRecord | null>(null);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingThumbnailPlatform, setRetryingThumbnailPlatform] = useState<
+    'youtube' | 'facebook' | null
+  >(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
@@ -315,6 +319,35 @@ export function PublishingHistoryScreen({
       onNotify(`Retried ${platform} publishing`);
     } finally {
       setRetryingPlatform(null);
+    }
+  };
+
+  const handleRetryThumbnailOnly = async (
+    job: PublishingJobRecord,
+    platform: 'youtube' | 'facebook'
+  ) => {
+    setRetryingThumbnailPlatform(platform);
+    try {
+      const outcome = await retryPlatformThumbnailOnly({
+        userId: job.userId,
+        job,
+        platform,
+      });
+      onJobUpdated(outcome.job);
+      setSelectedJob(outcome.job);
+      onNotify(
+        outcome.uploaded
+          ? `Thumbnail applied to ${platform === 'youtube' ? 'YouTube' : 'Facebook'} without re-uploading video`
+          : outcome.warningMessage || `Thumbnail retry failed on ${platform}`
+      );
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} thumbnail.`
+      );
+    } finally {
+      setRetryingThumbnailPlatform(null);
     }
   };
 
@@ -707,10 +740,12 @@ export function PublishingHistoryScreen({
             <PublishStatusCard
               job={selectedJob}
               retryingPlatform={retryingPlatform}
+              retryingThumbnailPlatform={retryingThumbnailPlatform}
               youtubeUploadProgress={youtubeProgress}
               facebookUploadProgress={facebookProgress}
               instagramUploadProgress={instagramProgress}
               onRetryPlatform={handleRetryPlatform}
+              onRetryThumbnailOnly={handleRetryThumbnailOnly}
             />
 
             {selectedJob.instagramContent.enabled &&

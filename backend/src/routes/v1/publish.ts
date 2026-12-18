@@ -115,7 +115,7 @@ const facebookContentSchema = z
     enabled: z.boolean(),
     pageId: z.string().trim().max(200).nullable().optional(),
     pageName: z.string().trim().max(200).nullable().optional(),
-    title: z.string().max(200).optional(),
+    title: z.string().max(255).optional(),
     caption: z.string().max(65000),
     hashtags: z.array(z.string().trim().max(80)).max(50),
     publishingType: z.enum(['video', 'reel']),
@@ -253,7 +253,7 @@ const youtubeFailPayloadSchema = z
 
 const youtubeThumbnailQuerySchema = z
   .object({
-    videoId: z.string().trim().regex(/^[A-Za-z0-9_-]{6,32}$/),
+    videoId: z.string().trim().regex(/^[A-Za-z0-9_-]{6,32}$/).optional(),
   })
   .strict();
 
@@ -274,7 +274,7 @@ const facebookReelUploadQuerySchema = z
 
 const facebookThumbnailQuerySchema = z
   .object({
-    videoId: z.string().trim().regex(/^\d{5,40}$/),
+    videoId: z.string().trim().regex(/^\d{5,40}$/).optional(),
     pageId: z.string().trim().max(120).optional(),
   })
   .strict();
@@ -681,6 +681,85 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
+  const handleYouTubeThumbnailUpload = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+      const query = (req.query ?? {}) as z.infer<typeof youtubeThumbnailQuerySchema>;
+
+      const job = await store.getJobById(jobId);
+      if (!job || job.userId !== req.authUser!.uid) {
+        throw new NotFoundError('Publishing job was not found.');
+      }
+
+      const resolvedVideoId =
+        query.videoId?.trim() || job.platformPostIds.youtube?.trim() || '';
+      if (!resolvedVideoId) {
+        throw new AppError(
+          'YouTube video ID is required to upload or retry the custom thumbnail.',
+          {
+            statusCode: 400,
+            code: 'INVALID_YOUTUBE_VIDEO_ID',
+            expose: true,
+          }
+        );
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const contentType = req.header('content-type') ?? '';
+      if (rawBody.length === 0) {
+        throw new AppError(
+          'Upload a JPEG, PNG, or WebP thumbnail image (<= 2 MB).',
+          {
+            statusCode: 400,
+            code: 'YOUTUBE_THUMBNAIL_EMPTY',
+            expose: true,
+          }
+        );
+      }
+
+      const outcome = await uploadYouTubeThumbnailToVideo(
+        {
+          userId: req.authUser!.uid,
+          videoId: resolvedVideoId,
+          imageBuffer: rawBody,
+          mimeType: contentType,
+        },
+        {
+          connectionStore: deps.youtubeConnectionStore,
+          fetchFn: deps.fetchFn,
+        }
+      );
+
+      const nowIso = new Date().toISOString();
+      const updatedJob = {
+        ...job,
+        platformThumbnailStates: {
+          ...(job.platformThumbnailStates ?? {}),
+          youtube: {
+            status: outcome.uploaded ? ('applied' as const) : ('failed' as const),
+            thumbnailUrl: outcome.thumbnailUrl ?? null,
+            errorCode: outcome.warningCode ?? null,
+            errorMessage: outcome.warningMessage ?? null,
+            updatedAt: nowIso,
+          },
+        },
+        updatedAt: nowIso,
+      };
+      await store.saveJob(updatedJob);
+      await store.upsertContentLibrary(
+        (await import('../../services/publishing/publishingJobService.js')).buildContentLibraryRecord(updatedJob)
+      );
+
+      sendSuccess(req, res, {...outcome, job: updatedJob});
+    } catch (error) {
+      next(error);
+    }
+  };
+
   router.post(
     '/jobs/:jobId/youtube/thumbnail',
     authMiddleware,
@@ -689,47 +768,18 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
       type: ['image/jpeg', 'image/png', 'image/webp'],
       limit: '2mb',
     }),
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
-        const {videoId} = req.query as z.infer<typeof youtubeThumbnailQuerySchema>;
+    handleYouTubeThumbnailUpload
+  );
 
-        const job = await store.getJobById(jobId);
-        if (!job || job.userId !== req.authUser!.uid) {
-          throw new NotFoundError('Publishing job was not found.');
-        }
-
-        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const contentType = req.header('content-type') ?? '';
-        if (rawBody.length === 0) {
-          throw new AppError(
-            'Upload a JPEG, PNG, or WebP thumbnail image (<= 2 MB).',
-            {
-              statusCode: 400,
-              code: 'YOUTUBE_THUMBNAIL_EMPTY',
-              expose: true,
-            }
-          );
-        }
-
-        const outcome = await uploadYouTubeThumbnailToVideo(
-          {
-            userId: req.authUser!.uid,
-            videoId,
-            imageBuffer: rawBody,
-            mimeType: contentType,
-          },
-          {
-            connectionStore: deps.youtubeConnectionStore,
-            fetchFn: deps.fetchFn,
-          }
-        );
-
-        sendSuccess(req, res, outcome);
-      } catch (error) {
-        next(error);
-      }
-    }
+  router.post(
+    '/jobs/:jobId/youtube/thumbnail/retry',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: youtubeThumbnailQuerySchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp'],
+      limit: '2mb',
+    }),
+    handleYouTubeThumbnailUpload
   );
 
   router.post(
@@ -946,6 +996,119 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
+  const handleFacebookThumbnailUpload = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ) => {
+    try {
+      const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+      const {videoId, pageId} = (req.query ?? {}) as z.infer<
+        typeof facebookThumbnailQuerySchema
+      >;
+
+      const job = await store.getJobById(jobId);
+      if (!job || job.userId !== req.authUser!.uid) {
+        throw new NotFoundError('Publishing job was not found.');
+      }
+
+      if (job.sourceType === 'short' || job.facebookContent.publishingType === 'reel') {
+        const nowIso = new Date().toISOString();
+        const unsupportedOutcome = {
+          uploaded: false,
+          verified: false,
+          warningCode: 'FACEBOOK_REEL_CUSTOM_THUMBNAIL_UNSUPPORTED',
+          warningMessage:
+            'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.',
+        };
+        const updatedJob = {
+          ...job,
+          platformThumbnailStates: {
+            ...(job.platformThumbnailStates ?? {}),
+            facebook: {
+              status: 'unsupported' as const,
+              thumbnailUrl: null,
+              errorCode: unsupportedOutcome.warningCode,
+              errorMessage: unsupportedOutcome.warningMessage,
+              updatedAt: nowIso,
+            },
+          },
+          updatedAt: nowIso,
+        };
+        await store.saveJob(updatedJob);
+        await store.upsertContentLibrary(
+          (await import('../../services/publishing/publishingJobService.js')).buildContentLibraryRecord(updatedJob)
+        );
+        sendSuccess(req, res, {...unsupportedOutcome, job: updatedJob});
+        return;
+      }
+
+      const resolvedVideoId =
+        videoId?.trim() || job.platformPostIds.facebook?.trim() || '';
+      if (!resolvedVideoId) {
+        throw new AppError(
+          'Facebook video ID is required to upload or retry the custom thumbnail.',
+          {
+            statusCode: 400,
+            code: 'FACEBOOK_INVALID_VIDEO_ID',
+            expose: true,
+          }
+        );
+      }
+
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      const contentType = req.header('content-type') ?? '';
+      if (rawBody.length === 0) {
+        throw new AppError(
+          'Upload a JPEG, PNG, or WebP thumbnail image (<= 4 MB).',
+          {
+            statusCode: 400,
+            code: 'FACEBOOK_THUMBNAIL_EMPTY',
+            expose: true,
+          }
+        );
+      }
+
+      const outcome = await uploadFacebookThumbnailToVideo(
+        {
+          userId: req.authUser!.uid,
+          pageId: pageId ?? job.facebookContent.pageId,
+          videoId: resolvedVideoId,
+          imageBuffer: rawBody,
+          mimeType: contentType,
+        },
+        {
+          connectionStore: deps.facebookConnectionStore,
+          fetchFn: deps.fetchFn,
+        }
+      );
+
+      const nowIso = new Date().toISOString();
+      const updatedJob = {
+        ...job,
+        platformThumbnailStates: {
+          ...(job.platformThumbnailStates ?? {}),
+          facebook: {
+            status: outcome.uploaded ? ('applied' as const) : ('failed' as const),
+            thumbnailUrl: outcome.thumbnailUrl ?? null,
+            errorCode: outcome.warningCode ?? null,
+            errorMessage: outcome.warningMessage ?? null,
+            updatedAt: nowIso,
+          },
+        },
+        updatedAt: nowIso,
+      };
+      await store.saveJob(updatedJob);
+      await store.upsertContentLibrary(
+        (await import('../../services/publishing/publishingJobService.js')).buildContentLibraryRecord(updatedJob)
+      );
+
+      sendSuccess(req, res, {...outcome, job: updatedJob});
+    } catch (error) {
+      next(error);
+    }
+  };
+
   router.post(
     '/jobs/:jobId/facebook/thumbnail',
     authMiddleware,
@@ -954,60 +1117,18 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
       type: ['image/jpeg', 'image/png', 'image/webp'],
       limit: '4mb',
     }),
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
-        const {videoId, pageId} = req.query as z.infer<
-          typeof facebookThumbnailQuerySchema
-        >;
+    handleFacebookThumbnailUpload
+  );
 
-        const job = await store.getJobById(jobId);
-        if (!job || job.userId !== req.authUser!.uid) {
-          throw new NotFoundError('Publishing job was not found.');
-        }
-
-        if (job.sourceType === 'short' || job.facebookContent.publishingType === 'reel') {
-          sendSuccess(req, res, {
-            uploaded: false,
-            warningCode: 'FACEBOOK_REEL_CUSTOM_THUMBNAIL_UNSUPPORTED',
-            warningMessage:
-              'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.',
-          });
-          return;
-        }
-
-        const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-        const contentType = req.header('content-type') ?? '';
-        if (rawBody.length === 0) {
-          throw new AppError(
-            'Upload a JPEG, PNG, or WebP thumbnail image (<= 4 MB).',
-            {
-              statusCode: 400,
-              code: 'FACEBOOK_THUMBNAIL_EMPTY',
-              expose: true,
-            }
-          );
-        }
-
-        const outcome = await uploadFacebookThumbnailToVideo(
-          {
-            userId: req.authUser!.uid,
-            pageId: pageId ?? job.facebookContent.pageId,
-            videoId,
-            imageBuffer: rawBody,
-            mimeType: contentType,
-          },
-          {
-            connectionStore: deps.facebookConnectionStore,
-            fetchFn: deps.fetchFn,
-          }
-        );
-
-        sendSuccess(req, res, outcome);
-      } catch (error) {
-        next(error);
-      }
-    }
+  router.post(
+    '/jobs/:jobId/facebook/thumbnail/retry',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema, query: facebookThumbnailQuerySchema}),
+    express.raw({
+      type: ['image/jpeg', 'image/png', 'image/webp'],
+      limit: '4mb',
+    }),
+    handleFacebookThumbnailUpload
   );
 
   router.post(

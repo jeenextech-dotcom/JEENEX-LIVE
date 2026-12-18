@@ -168,6 +168,9 @@ export function buildContentLibraryFromJob(job: PublishingJobRecord): ContentLib
     overallStatus: job.overallStatus,
     platformStatuses: {...job.platformStatuses},
     publishedUrls: {...job.publishedUrls},
+    ...(job.platformThumbnailStates
+      ? {platformThumbnailStates: {...job.platformThumbnailStates}}
+      : {}),
     ...(job.scheduleMode ? {scheduleMode: job.scheduleMode} : {}),
     ...(job.scheduledAt !== undefined ? {scheduledAt: job.scheduledAt} : {}),
     ...(job.scheduleTimezone !== undefined
@@ -733,9 +736,17 @@ async function resolveLocalUploadFiles(params: {
 
 export async function uploadYouTubeThumbnailViaBackend(params: {
   jobId: string;
-  videoId: string;
+  videoId?: string | null;
   thumbnailFile: File;
-}): Promise<{uploaded: boolean; warningCode?: string; warningMessage?: string}> {
+  isRetry?: boolean;
+}): Promise<{
+  uploaded: boolean;
+  verified?: boolean;
+  thumbnailUrl?: string | null;
+  warningCode?: string;
+  warningMessage?: string;
+  job?: PublishingJobRecord;
+}> {
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
   if (!baseUrl || !idToken) {
@@ -746,8 +757,13 @@ export async function uploadYouTubeThumbnailViaBackend(params: {
     };
   }
 
+  const endpoint = params.isRetry ? 'thumbnail/retry' : 'thumbnail';
+  const queryParams = params.videoId
+    ? `?videoId=${encodeURIComponent(params.videoId)}`
+    : '';
+
   const response = await fetch(
-    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/youtube/thumbnail?videoId=${encodeURIComponent(params.videoId)}`,
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/youtube/${endpoint}${queryParams}`,
     {
       method: 'POST',
       headers: {
@@ -771,13 +787,23 @@ export async function uploadYouTubeThumbnailViaBackend(params: {
 
   const json = (await response.json()) as {
     success: boolean;
-    data?: {uploaded?: boolean; warningCode?: string; warningMessage?: string};
+    data?: {
+      uploaded?: boolean;
+      verified?: boolean;
+      thumbnailUrl?: string | null;
+      warningCode?: string;
+      warningMessage?: string;
+      job?: PublishingJobRecord;
+    };
   };
 
   return {
     uploaded: Boolean(json.data?.uploaded),
+    verified: json.data?.verified,
+    thumbnailUrl: json.data?.thumbnailUrl ?? null,
     warningCode: json.data?.warningCode,
     warningMessage: json.data?.warningMessage,
+    job: json.data?.job,
   };
 }
 
@@ -876,6 +902,10 @@ async function runBrowserYouTubeResumableSequence(params: {
       onProgress: params.onYouTubeProgress,
     });
 
+    let thumbStateFromUpload:
+      | NonNullable<PublishingJobRecord['platformThumbnailStates']>['youtube']
+      | undefined;
+
     if (params.thumbnailFile) {
       params.onYouTubeProgress?.({
         phase: 'thumbnail',
@@ -899,6 +929,13 @@ async function runBrowserYouTubeResumableSequence(params: {
           videoId,
           thumbnailFile: preparedYtThumb,
         });
+        thumbStateFromUpload = thumbOutcome.job?.platformThumbnailStates?.youtube ?? {
+          status: thumbOutcome.uploaded ? 'applied' : 'failed',
+          thumbnailUrl: thumbOutcome.thumbnailUrl ?? null,
+          errorCode: thumbOutcome.warningCode ?? null,
+          errorMessage: thumbOutcome.warningMessage ?? null,
+          updatedAt: new Date().toISOString(),
+        };
         if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
           params.onYouTubeThumbnailWarning?.(thumbOutcome.warningMessage);
         }
@@ -907,6 +944,13 @@ async function runBrowserYouTubeResumableSequence(params: {
           thumbErr instanceof Error
             ? thumbErr.message
             : 'Custom thumbnail upload failed, but your video upload finished.';
+        thumbStateFromUpload = {
+          status: 'failed',
+          thumbnailUrl: null,
+          errorCode: 'YOUTUBE_THUMBNAIL_CLIENT_FAILED',
+          errorMessage: warnMsg,
+          updatedAt: new Date().toISOString(),
+        };
         params.onYouTubeThumbnailWarning?.(warnMsg);
       }
     }
@@ -919,10 +963,20 @@ async function runBrowserYouTubeResumableSequence(params: {
       message: 'Confirming video with YouTube & saving history...',
     });
 
-    const completedJob = await completeYouTubeUploadViaBackend({
+    const completedJobRaw = await completeYouTubeUploadViaBackend({
       jobId: params.job.jobId,
       videoId,
     });
+    const completedJob: PublishingJobRecord = thumbStateFromUpload
+      ? {
+          ...completedJobRaw,
+          platformThumbnailStates: {
+            ...(completedJobRaw.platformThumbnailStates ?? {}),
+            youtube:
+              completedJobRaw.platformThumbnailStates?.youtube ?? thumbStateFromUpload,
+          },
+        }
+      : completedJobRaw;
 
     params.onYouTubeProgress?.({
       phase: 'completed',
@@ -986,9 +1040,17 @@ async function runBrowserYouTubeResumableSequence(params: {
 export async function uploadFacebookThumbnailViaBackend(params: {
   jobId: string;
   pageId?: string | null;
-  videoId: string;
+  videoId?: string | null;
   thumbnailFile: File;
-}): Promise<{uploaded: boolean; warningCode?: string; warningMessage?: string}> {
+  isRetry?: boolean;
+}): Promise<{
+  uploaded: boolean;
+  verified?: boolean;
+  thumbnailUrl?: string | null;
+  warningCode?: string;
+  warningMessage?: string;
+  job?: PublishingJobRecord;
+}> {
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
   if (!baseUrl || !idToken) {
@@ -999,9 +1061,14 @@ export async function uploadFacebookThumbnailViaBackend(params: {
     };
   }
 
-  const pageQuery = params.pageId ? `&pageId=${encodeURIComponent(params.pageId)}` : '';
+  const endpoint = params.isRetry ? 'thumbnail/retry' : 'thumbnail';
+  const search = new URLSearchParams();
+  if (params.videoId) search.set('videoId', params.videoId);
+  if (params.pageId) search.set('pageId', params.pageId);
+  const queryString = search.toString() ? `?${search.toString()}` : '';
+
   const response = await fetch(
-    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/facebook/thumbnail?videoId=${encodeURIComponent(params.videoId)}${pageQuery}`,
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(params.jobId)}/facebook/${endpoint}${queryString}`,
     {
       method: 'POST',
       headers: {
@@ -1025,13 +1092,23 @@ export async function uploadFacebookThumbnailViaBackend(params: {
 
   const json = (await response.json()) as {
     success: boolean;
-    data?: {uploaded?: boolean; warningCode?: string; warningMessage?: string};
+    data?: {
+      uploaded?: boolean;
+      verified?: boolean;
+      thumbnailUrl?: string | null;
+      warningCode?: string;
+      warningMessage?: string;
+      job?: PublishingJobRecord;
+    };
   };
 
   return {
     uploaded: Boolean(json.data?.uploaded),
+    verified: json.data?.verified,
+    thumbnailUrl: json.data?.thumbnailUrl ?? null,
     warningCode: json.data?.warningCode,
     warningMessage: json.data?.warningMessage,
+    job: json.data?.job,
   };
 }
 
@@ -1167,7 +1244,7 @@ async function runBrowserFacebookUploadSequence(params: {
       message: 'Finalizing with Facebook Page & saving history...',
     });
 
-    const completedJob = await completeFacebookUploadViaBackend({
+    let completedJob = await completeFacebookUploadViaBackend({
       jobId: params.job.jobId,
       videoId: params.session.videoId,
       uploadSessionId: params.session.uploadSessionId,
@@ -1175,9 +1252,22 @@ async function runBrowserFacebookUploadSequence(params: {
 
     if (params.thumbnailFile) {
       if (params.session.publishingType === 'reel') {
-        params.onFacebookThumbnailWarning?.(
-          'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.'
-        );
+        const unsupportedMsg =
+          'Facebook Reels API does not support custom thumbnail uploads; Meta selects a cover frame from the Reel video instead.';
+        completedJob = {
+          ...completedJob,
+          platformThumbnailStates: {
+            ...(completedJob.platformThumbnailStates ?? {}),
+            facebook: {
+              status: 'unsupported',
+              thumbnailUrl: null,
+              errorCode: 'FACEBOOK_REEL_CUSTOM_THUMBNAIL_UNSUPPORTED',
+              errorMessage: unsupportedMsg,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        };
+        params.onFacebookThumbnailWarning?.(unsupportedMsg);
       } else {
         params.onFacebookProgress?.({
           phase: 'thumbnail',
@@ -1202,6 +1292,29 @@ async function runBrowserFacebookUploadSequence(params: {
             videoId: params.session.videoId,
             thumbnailFile: preparedFbThumb,
           });
+          if (thumbOutcome.job) {
+            completedJob = {
+              ...completedJob,
+              platformThumbnailStates: {
+                ...(completedJob.platformThumbnailStates ?? {}),
+                ...(thumbOutcome.job.platformThumbnailStates ?? {}),
+              },
+            };
+          } else {
+            completedJob = {
+              ...completedJob,
+              platformThumbnailStates: {
+                ...(completedJob.platformThumbnailStates ?? {}),
+                facebook: {
+                  status: thumbOutcome.uploaded ? 'applied' : 'failed',
+                  thumbnailUrl: thumbOutcome.thumbnailUrl ?? null,
+                  errorCode: thumbOutcome.warningCode ?? null,
+                  errorMessage: thumbOutcome.warningMessage ?? null,
+                  updatedAt: new Date().toISOString(),
+                },
+              },
+            };
+          }
           if (!thumbOutcome.uploaded && thumbOutcome.warningMessage) {
             params.onFacebookThumbnailWarning?.(thumbOutcome.warningMessage);
           }
@@ -1210,6 +1323,19 @@ async function runBrowserFacebookUploadSequence(params: {
             thumbErr instanceof Error
               ? thumbErr.message
               : 'Facebook thumbnail upload failed, but your video upload finished.';
+          completedJob = {
+            ...completedJob,
+            platformThumbnailStates: {
+              ...(completedJob.platformThumbnailStates ?? {}),
+              facebook: {
+                status: 'failed',
+                thumbnailUrl: null,
+                errorCode: 'FACEBOOK_THUMBNAIL_CLIENT_FAILED',
+                errorMessage: warnMsg,
+                updatedAt: new Date().toISOString(),
+              },
+            },
+          };
           params.onFacebookThumbnailWarning?.(warnMsg);
         }
       }
@@ -1516,6 +1642,16 @@ function mergeConcurrentUploadJobs(
         ...merged.retryInformation,
         [platform]: job.retryInformation[platform],
       },
+      ...(merged.platformThumbnailStates || job.platformThumbnailStates
+        ? {
+            platformThumbnailStates: {
+              ...(merged.platformThumbnailStates ?? {}),
+              ...(job.platformThumbnailStates?.[platform]
+                ? {[platform]: job.platformThumbnailStates[platform]}
+                : {}),
+            },
+          }
+        : {}),
       ...(job.scheduleMode ? {scheduleMode: job.scheduleMode} : {}),
       ...(job.scheduledAt ? {scheduledAt: merged.scheduledAt ?? job.scheduledAt} : {}),
       ...(job.scheduleTimezone
@@ -1540,6 +1676,103 @@ function mergeConcurrentUploadJobs(
   merged.completedAt =
     merged.overallStatus === 'published' ? merged.updatedAt : null;
   return merged;
+}
+
+export async function retryPlatformThumbnailOnly(params: {
+  userId: string;
+  job: PublishingJobRecord;
+  platform: 'youtube' | 'facebook';
+  localThumbnailFile?: File;
+}): Promise<{
+  uploaded: boolean;
+  verified?: boolean;
+  warningMessage?: string;
+  job: PublishingJobRecord;
+}> {
+  const {thumbnailFile} = await resolveLocalUploadFiles({
+    userId: params.userId,
+    thumbnailFile: params.localThumbnailFile,
+    thumbnailMediaId: params.job.thumbnailReference?.deviceMediaId,
+  });
+
+  if (!thumbnailFile) {
+    throw new Error(
+      'Custom thumbnail image was not found in browser storage. Re-select a thumbnail image to retry without re-uploading the video.'
+    );
+  }
+
+  const mime = thumbnailFile.type.toLowerCase();
+  const targetMime =
+    mime === 'image/png' ? 'image/png' : mime === 'image/webp' ? 'image/webp' : 'image/jpeg';
+
+  if (params.platform === 'youtube') {
+    const preparedYtThumb = await normalizeThumbnailForPlatform(thumbnailFile, {
+      targetMime,
+      maxBytes: 2 * 1024 * 1024,
+      maxWidth: 1920,
+      maxHeight: 1080,
+    });
+    const outcome = await uploadYouTubeThumbnailViaBackend({
+      jobId: params.job.jobId,
+      videoId: params.job.platformPostIds.youtube,
+      thumbnailFile: preparedYtThumb,
+      isRetry: true,
+    });
+    const fallbackJob: PublishingJobRecord = {
+      ...params.job,
+      platformThumbnailStates: {
+        ...(params.job.platformThumbnailStates ?? {}),
+        youtube: {
+          status: outcome.uploaded ? 'applied' : 'failed',
+          thumbnailUrl: outcome.thumbnailUrl ?? null,
+          errorCode: outcome.warningCode ?? null,
+          errorMessage: outcome.warningMessage ?? null,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    return {
+      uploaded: outcome.uploaded,
+      verified: outcome.verified,
+      warningMessage: outcome.warningMessage,
+      job: outcome.job ?? fallbackJob,
+    };
+  }
+
+  const preparedFbThumb = await normalizeThumbnailForPlatform(thumbnailFile, {
+    targetMime,
+    maxBytes: 4 * 1024 * 1024,
+    maxWidth: 1920,
+    maxHeight: 1920,
+  });
+  const outcome = await uploadFacebookThumbnailViaBackend({
+    jobId: params.job.jobId,
+    pageId: params.job.facebookContent.pageId,
+    videoId: params.job.platformPostIds.facebook,
+    thumbnailFile: preparedFbThumb,
+    isRetry: true,
+  });
+  const fallbackJob: PublishingJobRecord = {
+    ...params.job,
+    platformThumbnailStates: {
+      ...(params.job.platformThumbnailStates ?? {}),
+      facebook: {
+        status: outcome.uploaded ? 'applied' : 'failed',
+        thumbnailUrl: outcome.thumbnailUrl ?? null,
+        errorCode: outcome.warningCode ?? null,
+        errorMessage: outcome.warningMessage ?? null,
+        updatedAt: new Date().toISOString(),
+      },
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  return {
+    uploaded: outcome.uploaded,
+    verified: outcome.verified,
+    warningMessage: outcome.warningMessage,
+    job: outcome.job ?? fallbackJob,
+  };
 }
 
 export async function submitPublishingJobToBackendOrHonestLocal(

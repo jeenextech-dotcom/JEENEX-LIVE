@@ -436,6 +436,8 @@ export async function initiateYouTubeResumableUploadSession(
 
 export interface UploadYouTubeThumbnailResult {
   uploaded: boolean;
+  verified?: boolean;
+  thumbnailUrl?: string | null;
   warningCode?: string;
   warningMessage?: string;
 }
@@ -452,12 +454,14 @@ export async function uploadYouTubeThumbnailToVideo(
     fetchFn?: typeof fetch;
     nowMs?: number;
     timeoutMs?: number;
+    retryDelayMs?: number;
   } = {}
 ): Promise<UploadYouTubeThumbnailResult> {
   const cleanVideoId = input.videoId.trim();
   if (!isValidYouTubeVideoId(cleanVideoId)) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'INVALID_YOUTUBE_VIDEO_ID',
       warningMessage: 'Invalid YouTube video ID for custom thumbnail upload.',
     };
@@ -467,6 +471,7 @@ export async function uploadYouTubeThumbnailToVideo(
   if (!ALLOWED_THUMBNAIL_MIME_TYPES.has(normalizedMime)) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'INVALID_THUMBNAIL_MIME',
       warningMessage: 'YouTube thumbnails must be JPEG, PNG, or WebP.',
     };
@@ -475,6 +480,7 @@ export async function uploadYouTubeThumbnailToVideo(
   if (input.imageBuffer.length === 0 || input.imageBuffer.length > MAX_THUMBNAIL_BYTES) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'THUMBNAIL_TOO_LARGE',
       warningMessage: 'YouTube custom thumbnails must be under 2 MB.',
     };
@@ -483,6 +489,7 @@ export async function uploadYouTubeThumbnailToVideo(
   const nowMs = options.nowMs ?? Date.now();
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? 25_000;
+  const retryDelayMs = options.retryDelayMs ?? 900;
 
   let tokenResult = await getValidYouTubeAccessToken(input.userId, {
     connectionStore: options.connectionStore,
@@ -493,6 +500,7 @@ export async function uploadYouTubeThumbnailToVideo(
   if (!tokenResult.ok) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: tokenResult.errorCode,
       warningMessage: tokenResult.errorMessage,
     };
@@ -527,6 +535,14 @@ export async function uploadYouTubeThumbnailToVideo(
       }
     }
 
+    // YouTube Data API v3 occasionally returns 404/409/503 right after resumable finish while video indexing propagates
+    if (res.status === 404 || res.status === 409 || res.status === 500 || res.status === 503) {
+      if (retryDelayMs > 0) {
+        await new Promise((r) => setTimeout(r, retryDelayMs));
+      }
+      res = await sendThumb(tokenResult.accessToken);
+    }
+
     if (!res.ok) {
       const errJson = (await res.json().catch(() => null)) as {
         error?: {message?: string; errors?: Array<{reason?: string}>};
@@ -535,6 +551,7 @@ export async function uploadYouTubeThumbnailToVideo(
       if (res.status === 403 && reason === 'forbidden') {
         return {
           uploaded: false,
+          verified: false,
           warningCode: 'YOUTUBE_THUMBNAIL_VERIFICATION_REQUIRED',
           warningMessage:
             'Video uploaded, but YouTube requires channel phone verification to set custom thumbnails.',
@@ -542,6 +559,7 @@ export async function uploadYouTubeThumbnailToVideo(
       }
       return {
         uploaded: false,
+        verified: false,
         warningCode: 'YOUTUBE_THUMBNAIL_UPLOAD_FAILED',
         warningMessage: sanitizeGoogleApiErrorMessage(
           errJson?.error?.message,
@@ -550,10 +568,62 @@ export async function uploadYouTubeThumbnailToVideo(
       };
     }
 
-    return {uploaded: true};
+    const okJson = (await res.json().catch(() => null)) as {
+      items?: Array<{
+        maxres?: {url?: string};
+        standard?: {url?: string};
+        high?: {url?: string};
+        medium?: {url?: string};
+        default?: {url?: string};
+      }>;
+    } | null;
+
+    const thumbDetails = okJson?.items?.[0];
+    let thumbnailUrl =
+      thumbDetails?.maxres?.url ||
+      thumbDetails?.high?.url ||
+      thumbDetails?.medium?.url ||
+      thumbDetails?.standard?.url ||
+      thumbDetails?.default?.url ||
+      null;
+
+    let verified = Boolean(thumbnailUrl || okJson?.items?.length);
+    if (!thumbnailUrl) {
+      // Best-effort confirm thumbnail URL via videos.list snippet when response body was empty
+      try {
+        const checkUrl = `${YOUTUBE_VIDEOS_LIST_ENDPOINT}?part=snippet&id=${encodeURIComponent(cleanVideoId)}`;
+        const checkRes = await fetchFn(checkUrl, {
+          method: 'GET',
+          headers: {Authorization: `Bearer ${tokenResult.accessToken}`},
+          signal: AbortSignal.timeout(8_000),
+        });
+        if (checkRes.ok) {
+          const checkJson = (await checkRes.json().catch(() => null)) as {
+            items?: Array<{
+              snippet?: {
+                thumbnails?: {
+                  maxres?: {url?: string};
+                  high?: {url?: string};
+                  medium?: {url?: string};
+                  default?: {url?: string};
+                };
+              };
+            }>;
+          } | null;
+          const t = checkJson?.items?.[0]?.snippet?.thumbnails;
+          thumbnailUrl = t?.maxres?.url || t?.high?.url || t?.medium?.url || t?.default?.url || null;
+          if (thumbnailUrl) verified = true;
+        }
+      } catch {
+        // Non-fatal verification fallback; thumbnails.set returned 2xx
+      }
+    }
+
+    return {uploaded: true, verified, thumbnailUrl};
   } catch (error) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'YOUTUBE_THUMBNAIL_NETWORK_ERROR',
       warningMessage:
         error instanceof Error ? error.message : 'Network error uploading custom thumbnail.',

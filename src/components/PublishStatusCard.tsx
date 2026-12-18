@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
+  Image as ImageIcon,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
@@ -21,10 +22,15 @@ import {PlatformIcon} from './BrandLogo';
 interface PublishStatusCardProps {
   job: PublishingJobRecord;
   retryingPlatform?: PlatformId | null;
+  retryingThumbnailPlatform?: 'youtube' | 'facebook' | null;
   youtubeUploadProgress?: YouTubeUploadProgress | null;
   facebookUploadProgress?: FacebookUploadProgress | null;
   instagramUploadProgress?: InstagramUploadProgress | null;
   onRetryPlatform: (job: PublishingJobRecord, platform: PlatformId) => void;
+  onRetryThumbnailOnly?: (
+    job: PublishingJobRecord,
+    platform: 'youtube' | 'facebook'
+  ) => void;
 }
 
 const PLATFORMS: PlatformId[] = ['youtube', 'facebook', 'instagram'];
@@ -95,10 +101,12 @@ function getStatusBadge(status: PlatformPublishStatus): {
 export function PublishStatusCard({
   job,
   retryingPlatform = null,
+  retryingThumbnailPlatform = null,
   youtubeUploadProgress = null,
   facebookUploadProgress = null,
   instagramUploadProgress = null,
   onRetryPlatform,
+  onRetryThumbnailOnly,
 }: PublishStatusCardProps) {
   return (
     <div className="studio-glass rounded-2xl p-5 space-y-4">
@@ -120,6 +128,7 @@ export function PublishStatusCard({
       <div className="space-y-3">
         {PLATFORMS.map((platform) => {
           const status = job.platformStatuses[platform];
+          const thumbState = job.platformThumbnailStates?.[platform];
           const showInstagramProgress =
             platform === 'instagram' &&
             instagramUploadProgress &&
@@ -160,6 +169,14 @@ export function PublishStatusCard({
           const retryInfo = job.retryInformation[platform];
           const canRetry =
             status === 'failed' || status === 'integration_pending';
+          const canRetryThumbnailOnly = Boolean(
+            onRetryThumbnailOnly &&
+              (platform === 'youtube' || platform === 'facebook') &&
+              (status === 'published' || status === 'scheduled') &&
+              job.platformPostIds[platform] &&
+              thumbState?.status === 'failed'
+          );
+
           const showYouTubeProgress =
             platform === 'youtube' &&
             youtubeUploadProgress &&
@@ -263,10 +280,38 @@ export function PublishStatusCard({
                             : 'Waiting for platform confirmation'}
                       </p>
                     )}
+
+                    {/* Platform Thumbnail Processing Status */}
+                    {thumbState && thumbState.status !== 'not_applicable' && (
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                        {thumbState.status === 'applied' ? (
+                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
+                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                            Thumbnail Applied
+                          </span>
+                        ) : thumbState.status === 'unsupported' ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-200/90">
+                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                            {thumbState.errorMessage ||
+                              'Custom thumbnail unsupported on this format'}
+                          </span>
+                        ) : thumbState.status === 'failed' ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-300">
+                            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                            {thumbState.errorMessage || 'Custom thumbnail upload failed'}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-slate-400">
+                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                            Thumbnail Pending
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <span
                     className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold ${badge.classes}`}
                   >
@@ -278,6 +323,22 @@ export function PublishStatusCard({
                       status === 'reminder_pending') && <Clock className="h-3.5 w-3.5" />}
                     {badge.label}
                   </span>
+
+                  {canRetryThumbnailOnly && (platform === 'youtube' || platform === 'facebook') && (
+                    <button
+                      type="button"
+                      disabled={retryingThumbnailPlatform === platform}
+                      onClick={() => onRetryThumbnailOnly?.(job, platform)}
+                      className="upload-studio-cyan-btn inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                    >
+                      <ImageIcon
+                        className={`h-3 w-3 ${
+                          retryingThumbnailPlatform === platform ? 'animate-pulse' : ''
+                        }`}
+                      />
+                      Retry Thumbnail Only
+                    </button>
+                  )}
 
                   {canRetry && (
                     <button

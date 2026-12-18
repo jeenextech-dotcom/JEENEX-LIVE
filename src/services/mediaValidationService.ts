@@ -9,6 +9,16 @@ import type {
   YouTubeContentPayload,
 } from '../types/publishing';
 import {validateScheduledPublishTime} from '../utils/scheduleTimezone';
+import {
+  FACEBOOK_DESCRIPTION_API_MAX_CHARS,
+  FACEBOOK_DESCRIPTION_UI_MAX_CHARS,
+  FACEBOOK_TITLE_MAX_CHARS,
+  INSTAGRAM_CAPTION_MAX_CHARS,
+  YOUTUBE_DESCRIPTION_MAX_CHARS,
+  YOUTUBE_TAGS_MAX_COUNT,
+  YOUTUBE_TAGS_TOTAL_MAX_CHARS,
+  YOUTUBE_TITLE_MAX_CHARS,
+} from '../utils/uploadFormCopyAll';
 import {getFacebookPermissionSummary} from './platformConnectionSync';
 
 const BLOCKED_HOSTS = new Set([
@@ -338,8 +348,17 @@ export function validatePublishingClient(params: {
       }
     }
     if (!youtubeContent.title.trim()) errs.push('YouTube title is required.');
-    if (youtubeContent.title.length > 100) {
+    if (youtubeContent.title.length > YOUTUBE_TITLE_MAX_CHARS) {
       errs.push('YouTube title must be 100 characters or fewer.');
+    }
+    if (youtubeContent.description.length > YOUTUBE_DESCRIPTION_MAX_CHARS) {
+      errs.push('YouTube description cannot exceed 5,000 characters.');
+    }
+    if (youtubeContent.tags.length > YOUTUBE_TAGS_MAX_COUNT) {
+      errs.push('YouTube allows a maximum of 30 tags.');
+    }
+    if (youtubeContent.tags.join(',').length > YOUTUBE_TAGS_TOTAL_MAX_CHARS) {
+      errs.push('YouTube tags combined cannot exceed 500 characters.');
     }
     if (youtubeContent.publishAt) {
       const schedCheck = validateScheduledPublishTime(youtubeContent.publishAt, {
@@ -363,6 +382,14 @@ export function validatePublishingClient(params: {
     const errs = checks.facebook.errors;
     const warns = checks.facebook.warnings;
     if (!video) errs.push('Select a video file before publishing to Facebook Page.');
+    if ((facebookContent.title?.length ?? 0) > FACEBOOK_TITLE_MAX_CHARS) {
+      errs.push('Facebook title cannot exceed 255 characters.');
+    }
+    if (facebookContent.caption.length > FACEBOOK_DESCRIPTION_API_MAX_CHARS) {
+      errs.push('Facebook description cannot exceed the 63,206 character Graph API limit.');
+    } else if (facebookContent.caption.length > FACEBOOK_DESCRIPTION_UI_MAX_CHARS) {
+      warns.push('Facebook description exceeds the recommended 8,000 character display length.');
+    }
     const isReel = sourceType === 'short' || facebookContent.publishingType === 'reel';
     if (video && isReel) {
       if (video.durationSeconds < 3 || video.durationSeconds > 90) {
@@ -428,8 +455,8 @@ export function validatePublishingClient(params: {
     const fullCaption = [instagramContent.caption.trim(), instagramContent.hashtags.join(' ')]
       .filter(Boolean)
       .join(' ');
-    if (fullCaption.length > 2200) {
-      errs.push('Instagram title cannot exceed 2,200 characters.');
+    if (fullCaption.length > INSTAGRAM_CAPTION_MAX_CHARS) {
+      errs.push('Instagram caption cannot exceed 2,200 characters.');
     }
     if (instagramContent.publishAt) {
       const schedCheck = validateScheduledPublishTime(instagramContent.publishAt, {

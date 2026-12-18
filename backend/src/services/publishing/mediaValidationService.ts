@@ -116,6 +116,17 @@ export function validateYouTubePublishing(
     errors.push('YouTube description must be 5,000 characters or fewer.');
   }
 
+  if (content.tags.length > 30) {
+    errors.push('YouTube allows up to 30 tags.');
+  }
+  const tagsTotalChars = content.tags
+    .map((t) => t.replace(/^#+/, '').trim())
+    .filter(Boolean)
+    .join(',').length;
+  if (tagsTotalChars > 500) {
+    errors.push('YouTube tags combined must be 500 characters or fewer.');
+  }
+
   if (content.publishAt) {
     const publishAtMs = Date.parse(content.publishAt);
     if (Number.isNaN(publishAtMs)) {
@@ -178,6 +189,10 @@ export function validateFacebookPublishing(
     if (video.durationSeconds > 14400) {
       errors.push('Facebook Page video duration limit is 4 hours (14,400 seconds).');
     }
+  }
+
+  if ((content.title?.trim().length ?? 0) > 255) {
+    errors.push('Facebook video title must be 255 characters or fewer.');
   }
 
   if (content.caption.length > 63206) {

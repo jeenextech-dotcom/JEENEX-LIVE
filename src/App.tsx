@@ -21,6 +21,7 @@ import {LiveScheduleScreen} from './screens/LiveScheduleScreen';
 import {LiveStudioScreen} from './screens/LiveStudioScreen';
 import {PlatformConnectionsScreen} from './screens/PlatformConnectionsScreen';
 import {PublishingHistoryScreen} from './screens/PublishingHistoryScreen';
+import {RecordingsScreen} from './screens/RecordingsScreen';
 import {SettingsScreen} from './screens/SettingsScreen';
 import {ShortsUploadScreen} from './screens/ShortsUploadScreen';
 import {SplashScreen} from './screens/SplashScreen';
@@ -48,19 +49,34 @@ import {
   subscribeToFirebaseAuthState,
 } from './services/googleAuthService';
 import {
+  acquireDualFormatCameraMicStream,
+  createDualFormatRecorderController,
+  type DualFormatRecorderController,
+} from './services/dualFormatRecorder';
+import {
   acquireCameraMicStream,
   applyStreamTrackStates,
+  createLiveCompositeController,
   createLiveMediaRecorder,
   stopMediaStreamTracks,
+  type LiveCompositeController,
 } from './services/liveMediaCapture';
 import {
+  sanitizeDownloadFileName,
+  saveFinalizedRecording,
+} from './services/recordingsLibraryStorage';
+import {LiveSpeechCaptioner} from './services/liveSpeechCaptioner';
+import {
   buildLiveWebSocketUrl,
+  fetchLiveComments,
   fetchLiveEligibility,
   fetchRealLiveHistoryFromBackend,
   mapLiveSessionHistoryToUiItem,
   pollLiveSessionOnBackend,
+  postLiveComment,
   startLiveSessionOnBackend,
   stopLiveSessionOnBackend,
+  transcribeLiveCaptionAudioViaBackend,
   uploadLiveSessionThumbnailViaBackend,
   type LiveEligibilitySnapshot,
   type LiveSessionPublicSummary,
@@ -104,6 +120,12 @@ import {
   type AuthProvider,
   GoogleIdentityProfile,
   HistorySessionItem,
+  type LiveCaptionLanguage,
+  type LiveCaptionStylePreset,
+  type LiveCaptionTextSize,
+  type LiveChatComment,
+  type LiveChatPlatformAvailability,
+  type LocalRecordingItem,
   PlatformAccount,
   PlatformId,
   ScheduledLiveItem,
@@ -172,6 +194,7 @@ const SCREEN_TITLES: Record<AppScreen, string> = {
   upload_video: 'Upload Video',
   upload_shorts: 'Upload Shorts / Reels',
   content: 'My Content & History',
+  recordings: 'Recordings',
   schedule: 'Live Schedule',
   history: 'Live Broadcast Logs',
   analytics: 'Analytics & Activity',
@@ -231,10 +254,13 @@ export default function App() {
   // Real Live Streaming Runtime State
   const [liveMediaStream, setLiveMediaStream] = useState<MediaStream | null>(null);
   const liveMediaStreamRef = useRef<MediaStream | null>(null);
+  const liveCompositeRef = useRef<LiveCompositeController | null>(null);
+  const liveCaptionerRef = useRef<LiveSpeechCaptioner | null>(null);
   const liveRecorderRef = useRef<MediaRecorder | null>(null);
   const liveWsRef = useRef<WebSocket | null>(null);
   const [liveCameraError, setLiveCameraError] = useState<string | null>(null);
   const [isAcquiringCamera, setIsAcquiringCamera] = useState(false);
+  const [isFlippingCamera, setIsFlippingCamera] = useState(false);
   const [liveEligibility, setLiveEligibility] = useState<LiveEligibilitySnapshot | null>(
     null
   );
@@ -244,11 +270,34 @@ export default function App() {
   const [liveWsState, setLiveWsState] = useState<WebSocketIngestState>('closed');
   const [liveWsChunksSent, setLiveWsChunksSent] = useState(0);
   const [liveWsErrorMessage, setLiveWsErrorMessage] = useState<string | null>(null);
-  const [isLiveMutedLocally, setIsLiveMutedLocally] = useState(false);
+  const [overlayEnabled, setOverlayEnabled] = useState(false);
+  const [overlayText, setOverlayText] = useState('');
+  const [captionEnabled, setCaptionEnabled] = useState(false);
+  const [captionLanguage, setCaptionLanguage] = useState<LiveCaptionLanguage>('hi');
+  const [captionTextSize, setCaptionTextSize] = useState<LiveCaptionTextSize>('md');
+  const [captionStyle, setCaptionStyle] = useState<LiveCaptionStylePreset>('orange');
+  const [liveCaptionText, setLiveCaptionText] = useState('');
+  const [captionStatus, setCaptionStatus] = useState<
+    'idle' | 'listening' | 'transcribing' | 'error'
+  >('idle');
+  const [captionError, setCaptionError] = useState<string | null>(null);
+  const [liveComments, setLiveComments] = useState<LiveChatComment[]>([]);
+  const [liveChatAvailability, setLiveChatAvailability] = useState<Record<
+    PlatformId,
+    LiveChatPlatformAvailability
+  > | null>(null);
+  const [isRefreshingComments, setIsRefreshingComments] = useState(false);
+  const ytChatPageTokenRef = useRef<string | null>(null);
   const activeLiveThumbnailMediaIdRef = useRef<{
     sessionId: string;
     mediaId: string;
   } | null>(null);
+  const dualRecorderRef = useRef<DualFormatRecorderController | null>(null);
+  const [dualRecordingActive, setDualRecordingActive] = useState(false);
+  const [dualRecordingLabel, setDualRecordingLabel] = useState<string | null>(null);
+  const [dualRecordingError, setDualRecordingError] = useState<string | null>(null);
+  const [latestDualSavedRecording, setLatestDualSavedRecording] =
+    useState<LocalRecordingItem | null>(null);
 
   const currentScreen = screenStack[screenStack.length - 1] ?? 'splash';
 
@@ -1371,6 +1420,10 @@ export default function App() {
   };
 
   const teardownLiveMediaTransport = useCallback(() => {
+    if (liveCaptionerRef.current) {
+      liveCaptionerRef.current.stop();
+      liveCaptionerRef.current = null;
+    }
     if (liveRecorderRef.current) {
       try {
         if (liveRecorderRef.current.state !== 'inactive') {
@@ -1380,6 +1433,10 @@ export default function App() {
         // Ignore recorder stop error
       }
       liveRecorderRef.current = null;
+    }
+    if (liveCompositeRef.current) {
+      liveCompositeRef.current.dispose();
+      liveCompositeRef.current = null;
     }
     if (liveWsRef.current) {
       try {
@@ -1394,14 +1451,37 @@ export default function App() {
       }
       liveWsRef.current = null;
     }
+    if (dualRecorderRef.current) {
+      dualRecorderRef.current.dispose();
+      dualRecorderRef.current = null;
+    }
+    setDualRecordingActive(false);
+    setDualRecordingLabel(null);
     if (liveMediaStreamRef.current) {
       stopMediaStreamTracks(liveMediaStreamRef.current);
       liveMediaStreamRef.current = null;
       setLiveMediaStream(null);
     }
     setLiveWsState('closed');
-    setIsLiveMutedLocally(false);
+    setLiveCaptionText('');
+    setCaptionStatus('idle');
+    setCaptionError(null);
+    setLiveComments([]);
+    setLiveChatAvailability(null);
+    ytChatPageTokenRef.current = null;
   }, []);
+
+  const studioTrackStatesRef = useRef({
+    micEnabled: studioConfig.micEnabled,
+    cameraEnabled: studioConfig.cameraEnabled,
+  });
+  studioTrackStatesRef.current = {
+    micEnabled: studioConfig.micEnabled,
+    cameraEnabled: studioConfig.cameraEnabled,
+  };
+
+  const dualFormatEnabled = Boolean(studioConfig.dualFormatRecording?.enabled);
+  const dualFormatQuality = studioConfig.dualFormatRecording?.quality ?? '1080p';
 
   const acquireStudioCamera = useCallback(async () => {
     setIsAcquiringCamera(true);
@@ -1412,13 +1492,21 @@ export default function App() {
       setLiveMediaStream(null);
     }
     try {
-      const stream = await acquireCameraMicStream({
-        resolution: studioConfig.resolution,
-        aspectRatio: studioConfig.aspectRatio,
-        cameraFacing: studioConfig.cameraFacing,
-        micEnabled: studioConfig.micEnabled,
-        cameraEnabled: studioConfig.cameraEnabled,
-      });
+      const stream = dualFormatEnabled
+        ? await acquireDualFormatCameraMicStream({
+            dualQuality: dualFormatQuality,
+            liveResolution: studioConfig.resolution,
+            cameraFacing: studioConfig.cameraFacing,
+            micEnabled: studioTrackStatesRef.current.micEnabled,
+            cameraEnabled: studioTrackStatesRef.current.cameraEnabled,
+          })
+        : await acquireCameraMicStream({
+            resolution: studioConfig.resolution,
+            aspectRatio: studioConfig.aspectRatio,
+            cameraFacing: studioConfig.cameraFacing,
+            micEnabled: studioTrackStatesRef.current.micEnabled,
+            cameraEnabled: studioTrackStatesRef.current.cameraEnabled,
+          });
       liveMediaStreamRef.current = stream;
       setLiveMediaStream(stream);
     } catch (error) {
@@ -1431,11 +1519,11 @@ export default function App() {
       setIsAcquiringCamera(false);
     }
   }, [
+    dualFormatEnabled,
+    dualFormatQuality,
     studioConfig.resolution,
     studioConfig.aspectRatio,
     studioConfig.cameraFacing,
-    studioConfig.micEnabled,
-    studioConfig.cameraEnabled,
   ]);
 
   const refreshLiveEligibility = useCallback(async (forceRelay = false) => {
@@ -1476,21 +1564,67 @@ export default function App() {
   useEffect(() => {
     if (currentScreen !== 'studio' && currentScreen !== 'broadcast') return;
     applyStreamTrackStates(liveMediaStreamRef.current, {
-      micEnabled: studioConfig.micEnabled && !isLiveMutedLocally,
-      cameraEnabled: studioConfig.cameraEnabled && !isLiveMutedLocally,
+      micEnabled: studioConfig.micEnabled,
+      cameraEnabled: studioConfig.cameraEnabled,
     });
+    liveCompositeRef.current?.setState({
+      cameraEnabled: studioConfig.cameraEnabled,
+      micEnabled: studioConfig.micEnabled,
+      facing: studioConfig.cameraFacing,
+      overlayEnabled,
+      overlayText,
+      captionEnabled,
+      captionText: liveCaptionText,
+      captionLanguage,
+      captionTextSize,
+      captionStyle,
+    });
+    dualRecorderRef.current?.setCameraEnabled(studioConfig.cameraEnabled);
+    dualRecorderRef.current?.setFacing(studioConfig.cameraFacing);
   }, [
     currentScreen,
     studioConfig.micEnabled,
     studioConfig.cameraEnabled,
-    isLiveMutedLocally,
+    studioConfig.cameraFacing,
+    overlayEnabled,
+    overlayText,
+    captionEnabled,
+    liveCaptionText,
+    captionLanguage,
+    captionTextSize,
+    captionStyle,
   ]);
+
+  const pollCommentsForSession = useCallback(async (sessionId: string) => {
+    try {
+      const res = await fetchLiveComments(sessionId, {
+        youtubePageToken: ytChatPageTokenRef.current,
+      });
+      if (res.nextYouTubePageToken) {
+        ytChatPageTokenRef.current = res.nextYouTubePageToken;
+      }
+      setLiveChatAvailability(res.availability);
+      if (res.comments.length > 0) {
+        setLiveComments((prev) => {
+          const map = new Map<string, LiveChatComment>();
+          for (const item of prev) map.set(item.id, item);
+          for (const item of res.comments) map.set(item.id, item);
+          return Array.from(map.values())
+            .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+            .slice(-200);
+        });
+      }
+    } catch {
+      // Keep polling cleanly without interrupting broadcast
+    }
+  }, []);
 
   useEffect(() => {
     if (currentScreen !== 'broadcast' || !activeLiveSession?.sessionId) {
       return;
     }
     const sessionId = activeLiveSession.sessionId;
+    void pollCommentsForSession(sessionId);
     const timer = window.setInterval(() => {
       void pollLiveSessionOnBackend(sessionId)
         .then((updated) => {
@@ -1499,9 +1633,47 @@ export default function App() {
         .catch(() => {
           // Next poll retries cleanly
         });
+      void pollCommentsForSession(sessionId);
     }, 4000);
     return () => window.clearInterval(timer);
-  }, [currentScreen, activeLiveSession?.sessionId]);
+  }, [currentScreen, activeLiveSession?.sessionId, pollCommentsForSession]);
+
+  // Strict AI Speech Recognition Worker (only runs when Auto Caption & Mic are active during live broadcast)
+  useEffect(() => {
+    if (
+      currentScreen !== 'broadcast' ||
+      !captionEnabled ||
+      !studioConfig.micEnabled ||
+      !liveMediaStreamRef.current
+    ) {
+      if (liveCaptionerRef.current) {
+        liveCaptionerRef.current.stop();
+        liveCaptionerRef.current = null;
+      }
+      setCaptionStatus('idle');
+      return;
+    }
+
+    if (!liveCaptionerRef.current) {
+      setCaptionError(null);
+      liveCaptionerRef.current = new LiveSpeechCaptioner({
+        stream: liveMediaStreamRef.current,
+        language: captionLanguage,
+        onTranscribeChunk: (payload) => transcribeLiveCaptionAudioViaBackend(payload),
+        onCaptionText: (text) => {
+          setLiveCaptionText(text);
+        },
+        onStatusChange: (status) => {
+          setCaptionStatus(status);
+        },
+        onError: (msg) => {
+          setCaptionError(msg);
+        },
+      });
+    } else {
+      liveCaptionerRef.current.setLanguage(captionLanguage);
+    }
+  }, [currentScreen, captionEnabled, studioConfig.micEnabled, captionLanguage]);
 
   useEffect(() => {
     return () => {
@@ -1556,7 +1728,39 @@ export default function App() {
       setLiveWsState('connecting');
       setLiveWsChunksSent(0);
       setLiveWsErrorMessage(null);
-      setIsLiveMutedLocally(false);
+      setLiveComments([]);
+      setLiveChatAvailability(null);
+      ytChatPageTokenRef.current = null;
+      setLiveCaptionText('');
+      setCaptionError(null);
+      if (!overlayText.trim()) {
+        setOverlayText(studioConfig.title.trim());
+      }
+
+      if (liveCompositeRef.current) {
+        liveCompositeRef.current.dispose();
+        liveCompositeRef.current = null;
+      }
+
+      const compositeController = createLiveCompositeController({
+        sourceStream: stream,
+        resolution: studioConfig.resolution,
+        aspectRatio: studioConfig.aspectRatio,
+        initialState: {
+          cameraEnabled: studioConfig.cameraEnabled,
+          micEnabled: studioConfig.micEnabled,
+          facing: studioConfig.cameraFacing,
+          overlayEnabled,
+          overlayText: overlayText.trim() || studioConfig.title.trim(),
+          captionEnabled,
+          captionText: '',
+          captionLanguage,
+          captionTextSize,
+          captionStyle,
+        },
+      });
+      liveCompositeRef.current = compositeController;
+      const outgoingBroadcastStream = compositeController.getBroadcastStream();
 
       await new Promise<void>((resolve, reject) => {
         const ws = new WebSocket(wsUrl);
@@ -1585,7 +1789,7 @@ export default function App() {
           setLiveWsState('streaming');
           try {
             const recorder = createLiveMediaRecorder({
-              stream,
+              stream: outgoingBroadcastStream,
               resolution: studioConfig.resolution,
               aspectRatio: studioConfig.aspectRatio,
               timesliceMs: 1000,
@@ -1701,6 +1905,46 @@ export default function App() {
           });
       }
 
+      setDualRecordingError(null);
+      setLatestDualSavedRecording(null);
+      if (studioConfig.dualFormatRecording?.enabled) {
+        try {
+          const dualCtrl = createDualFormatRecorderController({
+            sourceStream: stream,
+            requestedQuality: studioConfig.dualFormatRecording.quality,
+            minFps: studioConfig.dualFormatRecording.minFps,
+            initialFacing: studioConfig.cameraFacing,
+            initialCameraEnabled: studioConfig.cameraEnabled,
+            onError: (msg) => {
+              setDualRecordingActive(false);
+              setDualRecordingLabel(null);
+              setDualRecordingError(msg);
+              showToast(msg);
+            },
+          });
+          dualRecorderRef.current = dualCtrl;
+          if (dualCtrl.isActive()) {
+            const cap = dualCtrl.getCapability();
+            setDualRecordingActive(true);
+            setDualRecordingLabel(
+              `REC 16:9 · ${cap.resolutionLabel} · ${cap.targetFps} FPS`
+            );
+          } else {
+            setDualRecordingActive(false);
+            setDualRecordingLabel(null);
+          }
+        } catch (dualErr) {
+          const msg =
+            dualErr instanceof Error
+              ? dualErr.message
+              : 'Simultaneous 16:9 recording failed; live broadcast continues.';
+          setDualRecordingActive(false);
+          setDualRecordingLabel(null);
+          setDualRecordingError(msg);
+          showToast(msg);
+        }
+      }
+
       setActiveLiveSession(started.session);
       navigateTo('broadcast');
       return null;
@@ -1715,16 +1959,191 @@ export default function App() {
     persisted.platforms,
     persisted.user.uid,
     liveEligibility,
+    overlayEnabled,
+    overlayText,
+    captionEnabled,
+    captionLanguage,
+    captionTextSize,
+    captionStyle,
     navigateTo,
     showToast,
   ]);
 
-  const handleToggleLocalLiveMute = useCallback(() => {
-    setIsLiveMutedLocally((prev) => !prev);
+  const handleFlipCameraInLive = useCallback(async () => {
+    if (isFlippingCamera || !liveCompositeRef.current) return;
+    const nextFacing: 'front' | 'back' =
+      studioConfig.cameraFacing === 'front' ? 'back' : 'front';
+    setIsFlippingCamera(true);
+    try {
+      const result = await liveCompositeRef.current.flipCamera(nextFacing);
+      liveMediaStreamRef.current = result.previewStream;
+      setLiveMediaStream(result.previewStream);
+      setStudioConfig((prev) => ({...prev, cameraFacing: nextFacing}));
+      dualRecorderRef.current?.setFacing(nextFacing);
+      dualRecorderRef.current?.refreshVideoSource();
+      if (result.notice) {
+        showToast(result.notice);
+      } else {
+        showToast(
+          nextFacing === 'back' ? 'Switched to Back Camera' : 'Switched to Front Camera'
+        );
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Unable to switch camera lens cleanly.'
+      );
+    } finally {
+      setIsFlippingCamera(false);
+    }
+  }, [isFlippingCamera, studioConfig.cameraFacing, showToast]);
+
+  const handleToggleCameraInLive = useCallback(() => {
+    setStudioConfig((prev) => ({
+      ...prev,
+      cameraEnabled: !prev.cameraEnabled,
+    }));
   }, []);
+
+  const handleToggleMicInLive = useCallback(() => {
+    setStudioConfig((prev) => ({
+      ...prev,
+      micEnabled: !prev.micEnabled,
+    }));
+  }, []);
+
+  const handleToggleOverlayInLive = useCallback(() => {
+    setOverlayEnabled((prev) => {
+      const next = !prev;
+      if (next && !overlayText.trim()) {
+        setOverlayText(studioConfig.title.trim() || 'JEENEX LIVE');
+      }
+      return next;
+    });
+  }, [overlayText, studioConfig.title]);
+
+  const handleToggleCaptionInLive = useCallback(() => {
+    setCaptionEnabled((prev) => {
+      const next = !prev;
+      if (!next) {
+        setLiveCaptionText('');
+        setCaptionError(null);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRefreshCommentsInLive = useCallback(async () => {
+    if (!activeLiveSession?.sessionId || isRefreshingComments) return;
+    setIsRefreshingComments(true);
+    try {
+      await pollCommentsForSession(activeLiveSession.sessionId);
+    } finally {
+      setIsRefreshingComments(false);
+    }
+  }, [activeLiveSession?.sessionId, isRefreshingComments, pollCommentsForSession]);
+
+  const handleSendCommentInLive = useCallback(
+    async (params: {message: string; platforms: PlatformId[]}): Promise<{error?: string}> => {
+      if (!activeLiveSession?.sessionId) {
+        return {error: 'Live session is not active.'};
+      }
+      try {
+        const res = await postLiveComment(activeLiveSession.sessionId, params);
+        if (res.commentsAdded.length > 0) {
+          setLiveComments((prev) => {
+            const map = new Map<string, LiveChatComment>();
+            for (const item of prev) map.set(item.id, item);
+            for (const item of res.commentsAdded) map.set(item.id, item);
+            return Array.from(map.values())
+              .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+              .slice(-200);
+          });
+        }
+        const failures = Object.entries(res.sent)
+          .filter(([, outcome]) => outcome && !outcome.ok && outcome.errorMessage)
+          .map(([pid, outcome]) => `${pid}: ${outcome?.errorMessage}`);
+        if (failures.length > 0 && res.commentsAdded.length === 0) {
+          return {error: failures.join(' | ')};
+        }
+        if (failures.length > 0) {
+          showToast(failures[0]);
+        }
+        return {};
+      } catch (err) {
+        return {
+          error: err instanceof Error ? err.message : 'Unable to send live comment.',
+        };
+      }
+    },
+    [activeLiveSession?.sessionId, showToast]
+  );
 
   const handleStopBroadcast = async (durationSeconds: number) => {
     const currentSessionId = activeLiveSession?.sessionId;
+    const activeDualRecorder = dualRecorderRef.current;
+    dualRecorderRef.current = null;
+    setDualRecordingActive(false);
+    setDualRecordingLabel(null);
+
+    let dualSavePromise: Promise<void> | null = null;
+    if (activeDualRecorder) {
+      const liveTitle = studioConfig.title.trim() || 'Live Studio Session';
+      const liveSessionIdHint = currentSessionId ?? `live_${Date.now()}`;
+      const liveRatio = studioConfig.aspectRatio;
+      const ownerUid = persisted.user.uid;
+      dualSavePromise = activeDualRecorder
+        .stopAndFinalize()
+        .then(async (finalRes) => {
+          if (!finalRes.ok) {
+            setDualRecordingError(finalRes.errorMessage);
+            showToast(finalRes.errorMessage);
+            return;
+          }
+          const recId = `rec_16x9_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const saved = await saveFinalizedRecording({
+            meta: {
+              id: recId,
+              userId: ownerUid,
+              sessionId: liveSessionIdHint,
+              title: liveTitle,
+              createdAt: new Date().toISOString(),
+              durationSeconds: Math.max(durationSeconds, finalRes.durationSeconds),
+              fileSizeBytes: finalRes.blob.size,
+              format: '16:9',
+              resolutionLabel: finalRes.resolutionLabel,
+              width: finalRes.width,
+              height: finalRes.height,
+              fps: finalRes.fps,
+              mimeType: finalRes.mimeType,
+              fileName: sanitizeDownloadFileName(liveTitle, finalRes.mimeType),
+              status: 'saved',
+              liveStreamAspectRatio: liveRatio,
+              thumbnailDataUrl: finalRes.thumbnailDataUrl,
+              errorMessage: null,
+            },
+            blob: finalRes.blob,
+          });
+          if (saved.ok) {
+            setLatestDualSavedRecording(saved.item);
+            showToast('Full 16:9 video saved automatically in Recordings');
+          } else {
+            setDualRecordingError(saved.errorMessage);
+            showToast(saved.errorMessage);
+          }
+        })
+        .catch((err) => {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Unable to save 16:9 recording.';
+          setDualRecordingError(msg);
+        });
+    }
+
+    if (dualSavePromise) {
+      await dualSavePromise;
+    }
+
     teardownLiveMediaTransport();
 
     let stoppedSummary: LiveSessionPublicSummary | null = null;
@@ -2088,8 +2507,33 @@ export default function App() {
             wsState={liveWsState}
             wsChunksSent={liveWsChunksSent}
             wsErrorMessage={liveWsErrorMessage}
-            isMutedLocally={isLiveMutedLocally}
-            onToggleLocalMute={handleToggleLocalLiveMute}
+            isFlippingCamera={isFlippingCamera}
+            overlayEnabled={overlayEnabled}
+            overlayText={overlayText}
+            captionEnabled={captionEnabled}
+            captionLanguage={captionLanguage}
+            captionTextSize={captionTextSize}
+            captionStyle={captionStyle}
+            captionText={liveCaptionText}
+            captionStatus={captionStatus}
+            captionError={captionError}
+            liveComments={liveComments}
+            chatAvailability={liveChatAvailability}
+            isRefreshingComments={isRefreshingComments}
+            dualRecordingActive={dualRecordingActive}
+            dualRecordingLabel={dualRecordingLabel}
+            dualRecordingError={dualRecordingError}
+            onFlipCamera={() => void handleFlipCameraInLive()}
+            onToggleCamera={handleToggleCameraInLive}
+            onToggleMic={handleToggleMicInLive}
+            onToggleOverlay={handleToggleOverlayInLive}
+            onChangeOverlayText={setOverlayText}
+            onToggleCaption={handleToggleCaptionInLive}
+            onChangeCaptionLanguage={setCaptionLanguage}
+            onChangeCaptionTextSize={setCaptionTextSize}
+            onChangeCaptionStyle={setCaptionStyle}
+            onRefreshComments={() => void handleRefreshCommentsInLive()}
+            onSendComment={handleSendCommentInLive}
             onStopConfirmed={handleStopBroadcast}
           />
         )}
@@ -2099,6 +2543,7 @@ export default function App() {
             userId={persisted.user.uid}
             context={persisted.latestCompletedLive}
             platforms={persisted.platforms}
+            savedDualRecording={latestDualSavedRecording}
             onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onSaveForLaterAndExit={() => setScreenStack(['dashboard', 'content'])}
@@ -2152,6 +2597,16 @@ export default function App() {
             platforms={persisted.platforms}
             onJobUpdated={handlePublishingJobSaved}
             onResumeDraft={handleResumeDraft}
+            onNavigate={navigateTo}
+            onNotify={showToast}
+          />
+        )}
+
+        {currentScreen === 'recordings' && (
+          <RecordingsScreen
+            userId={persisted.user.uid}
+            dualFormatEnabled={Boolean(studioConfig.dualFormatRecording?.enabled)}
+            liveHistory={persisted.history}
             onNavigate={navigateTo}
             onNotify={showToast}
           />

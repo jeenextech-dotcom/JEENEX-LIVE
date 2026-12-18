@@ -18,8 +18,10 @@ import {
   checkFacebookLiveEligibility,
   createFacebookLiveBroadcast,
   endFacebookLiveBroadcast,
+  fetchFacebookLiveComments,
   pollFacebookLiveStatus,
   resolveFacebookLiveTargetVideoId,
+  sendFacebookLiveComment,
   type FacebookLiveEligibilityResult,
 } from './facebookLiveService.js';
 import {
@@ -35,6 +37,7 @@ import {
   checkInstagramLiveEligibility,
   createInstagramLiveBroadcast,
   endInstagramLiveBroadcast,
+  fetchInstagramLiveComments,
   INSTAGRAM_LIVE_UNAVAILABLE_MESSAGE,
   pollInstagramLiveStatus,
   type InstagramLiveEligibilityResult,
@@ -43,7 +46,10 @@ import {
   checkYouTubeLiveEligibility,
   createYouTubeLiveBroadcast,
   endYouTubeLiveBroadcast,
+  fetchYouTubeLiveChatMessages,
   pollYouTubeLiveStatus,
+  resolveYouTubeLiveChatId,
+  sendYouTubeLiveChatMessage,
   type YouTubeLiveEligibilityResult,
 } from './youtubeLiveService.js';
 
@@ -108,6 +114,30 @@ export interface LiveSessionThumbnailUploadResult {
     warningCode: string;
     warningMessage: string;
   };
+}
+
+export interface LiveChatCommentItem {
+  id: string;
+  platform: PlatformId;
+  authorName: string;
+  authorAvatarUrl?: string | null;
+  message: string;
+  createdAt: string;
+  isHost?: boolean;
+}
+
+export interface LiveChatPlatformAvailability {
+  available: boolean;
+  canReply: boolean;
+  reason: string | null;
+}
+
+export interface LiveSessionCommentsResponse {
+  sessionId: string;
+  comments: LiveChatCommentItem[];
+  nextYouTubePageToken: string | null;
+  availability: Record<PlatformId, LiveChatPlatformAvailability>;
+  checkedAt: string;
 }
 
 export interface LiveEligibilitySnapshot {
@@ -425,6 +455,7 @@ interface InternalLiveRuntimeSession {
   facebookPageId: string | null;
   facebookLiveVideoAssetId: string | null;
   youtubeStreamId: string | null;
+  youtubeLiveChatId: string | null;
   activeTicketNonce: string | null;
   wsTicketExpiresAtMs: number;
   privateRtmpTargets: LiveRelayTarget[];
@@ -751,6 +782,7 @@ export class LiveSessionCoordinator {
 
     const rtmpTargets: LiveRelayTarget[] = [];
     let youtubeStreamId: string | null = null;
+    let youtubeLiveChatId: string | null = null;
     let facebookPageId: string | null = input.facebookPageId ?? null;
     let facebookLiveVideoAssetId: string | null = null;
 
@@ -766,6 +798,7 @@ export class LiveSessionCoordinator {
           });
           if (yt.ok) {
             youtubeStreamId = yt.streamId;
+            youtubeLiveChatId = yt.liveChatId ?? null;
             destinations.youtube = {
               platform: 'youtube',
               selected: true,
@@ -939,6 +972,7 @@ export class LiveSessionCoordinator {
       facebookPageId,
       facebookLiveVideoAssetId,
       youtubeStreamId,
+      youtubeLiveChatId,
       activeTicketNonce: ticketNonce,
       wsTicketExpiresAtMs,
       privateRtmpTargets: rtmpTargets,
@@ -1359,6 +1393,260 @@ export class LiveSessionCoordinator {
     limitCount = 30
   ): Promise<LiveSessionHistoryRecord[]> {
     return this.store.listSessionsByUser(userId, limitCount);
+  }
+
+  public async getLiveComments(
+    userId: string,
+    sessionId: string,
+    options: {ytPageToken?: string | null} = {}
+  ): Promise<LiveSessionCommentsResponse> {
+    const runtime = this.runtimeSessions.get(sessionId);
+    const stored = runtime ? null : await this.store.getSessionById(sessionId);
+    const owner = runtime?.summary.userId ?? stored?.userId;
+    const destinations = runtime?.summary.destinations ?? stored?.destinations;
+
+    if (!destinations || owner !== userId) {
+      throw new NotFoundError('Live session was not found.');
+    }
+
+    const availability: Record<PlatformId, LiveChatPlatformAvailability> = {
+      youtube: {available: false, canReply: false, reason: 'YouTube is not active in this live session.'},
+      facebook: {available: false, canReply: false, reason: 'Facebook Page is not active in this live session.'},
+      instagram: {available: false, canReply: false, reason: 'Instagram is not active in this live session.'},
+    };
+    const comments: LiveChatCommentItem[] = [];
+    let nextYouTubePageToken: string | null = null;
+    const tasks: Promise<void>[] = [];
+
+    if (destinations.youtube.selected && destinations.youtube.externalBroadcastId) {
+      const broadcastId = destinations.youtube.externalBroadcastId;
+      tasks.push(
+        (async () => {
+          let chatId = runtime?.youtubeLiveChatId ?? null;
+          if (!chatId) {
+            chatId = await resolveYouTubeLiveChatId(userId, broadcastId, {
+              fetchFn: this.fetchFn,
+            });
+            if (runtime && chatId) {
+              runtime.youtubeLiveChatId = chatId;
+            }
+          }
+          if (!chatId) {
+            availability.youtube = {
+              available: false,
+              canReply: false,
+              reason: 'YouTube live chat ID is not ready yet or chat is disabled on this broadcast.',
+            };
+            return;
+          }
+          const ytRes = await fetchYouTubeLiveChatMessages(
+            {
+              userId,
+              liveChatId: chatId,
+              pageToken: options.ytPageToken,
+            },
+            {fetchFn: this.fetchFn}
+          );
+          availability.youtube = {
+            available: ytRes.available,
+            canReply: ytRes.available,
+            reason: ytRes.reason,
+          };
+          nextYouTubePageToken = ytRes.nextPageToken;
+          for (const msg of ytRes.messages) {
+            comments.push({
+              id: `yt_${msg.id}`,
+              platform: 'youtube',
+              authorName: msg.authorName,
+              authorAvatarUrl: msg.authorAvatarUrl,
+              message: msg.message,
+              createdAt: msg.publishedAt,
+              isHost: msg.isChatOwner,
+            });
+          }
+        })()
+      );
+    }
+
+    if (destinations.facebook.selected && destinations.facebook.externalBroadcastId) {
+      const liveVideoId = destinations.facebook.externalBroadcastId;
+      const pageId = runtime?.facebookPageId ?? null;
+      tasks.push(
+        (async () => {
+          const fbRes = await fetchFacebookLiveComments(
+            {userId, pageId, liveVideoId},
+            {fetchFn: this.fetchFn}
+          );
+          availability.facebook = {
+            available: fbRes.available,
+            canReply: fbRes.canReply,
+            reason: fbRes.reason,
+          };
+          for (const c of fbRes.comments) {
+            comments.push({
+              id: `fb_${c.id}`,
+              platform: 'facebook',
+              authorName: c.authorName,
+              message: c.message,
+              createdAt: c.createdTime,
+              isHost: c.isPageOwner,
+            });
+          }
+        })()
+      );
+    }
+
+    if (
+      destinations.instagram.selected &&
+      destinations.instagram.externalBroadcastId &&
+      destinations.instagram.status !== 'not_available'
+    ) {
+      const liveMediaId = destinations.instagram.externalBroadcastId;
+      tasks.push(
+        (async () => {
+          const igRes = await fetchInstagramLiveComments(
+            {userId, liveMediaId},
+            {fetchFn: this.fetchFn}
+          );
+          availability.instagram = {
+            available: igRes.available,
+            canReply: igRes.canReply,
+            reason: igRes.reason,
+          };
+          for (const c of igRes.comments) {
+            comments.push({
+              id: `ig_${c.id}`,
+              platform: 'instagram',
+              authorName: c.authorName,
+              message: c.message,
+              createdAt: c.timestamp,
+            });
+          }
+        })()
+      );
+    } else if (destinations.instagram.selected) {
+      availability.instagram = {
+        available: false,
+        canReply: false,
+        reason: destinations.instagram.errorMessage || INSTAGRAM_LIVE_UNAVAILABLE_MESSAGE,
+      };
+    }
+
+    await Promise.all(tasks);
+
+    comments.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
+    return {
+      sessionId,
+      comments,
+      nextYouTubePageToken,
+      availability,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  public async postLiveComment(
+    userId: string,
+    sessionId: string,
+    input: {
+      message: string;
+      platforms?: PlatformId[];
+    }
+  ): Promise<{
+    sent: Partial<Record<PlatformId, {ok: boolean; errorMessage: string | null}>>;
+    commentsAdded: LiveChatCommentItem[];
+  }> {
+    const cleanMessage = input.message.trim();
+    if (!cleanMessage) {
+      throw new ValidationError('Comment message cannot be empty.');
+    }
+
+    const runtime = this.runtimeSessions.get(sessionId);
+    const stored = runtime ? null : await this.store.getSessionById(sessionId);
+    const owner = runtime?.summary.userId ?? stored?.userId;
+    const destinations = runtime?.summary.destinations ?? stored?.destinations;
+
+    if (!destinations || owner !== userId) {
+      throw new NotFoundError('Live session was not found.');
+    }
+
+    const targetPlatforms =
+      input.platforms && input.platforms.length > 0
+        ? input.platforms
+        : ALL_PLATFORMS.filter((p) => destinations[p].selected && Boolean(destinations[p].externalBroadcastId));
+
+    const sent: Partial<Record<PlatformId, {ok: boolean; errorMessage: string | null}>> = {};
+    const commentsAdded: LiveChatCommentItem[] = [];
+    const tasks: Promise<void>[] = [];
+
+    if (targetPlatforms.includes('youtube') && destinations.youtube.externalBroadcastId) {
+      const broadcastId = destinations.youtube.externalBroadcastId;
+      tasks.push(
+        (async () => {
+          let chatId = runtime?.youtubeLiveChatId ?? null;
+          if (!chatId) {
+            chatId = await resolveYouTubeLiveChatId(userId, broadcastId, {
+              fetchFn: this.fetchFn,
+            });
+            if (runtime && chatId) runtime.youtubeLiveChatId = chatId;
+          }
+          if (!chatId) {
+            sent.youtube = {ok: false, errorMessage: 'YouTube liveChatId is unavailable.'};
+            return;
+          }
+          const res = await sendYouTubeLiveChatMessage(
+            {userId, liveChatId: chatId, messageText: cleanMessage},
+            {fetchFn: this.fetchFn}
+          );
+          sent.youtube = {ok: res.ok, errorMessage: res.errorMessage};
+          if (res.ok && res.message) {
+            commentsAdded.push({
+              id: `yt_${res.message.id}`,
+              platform: 'youtube',
+              authorName: res.message.authorName,
+              authorAvatarUrl: res.message.authorAvatarUrl,
+              message: res.message.message,
+              createdAt: res.message.publishedAt,
+              isHost: true,
+            });
+          }
+        })()
+      );
+    }
+
+    if (targetPlatforms.includes('facebook') && destinations.facebook.externalBroadcastId) {
+      const liveVideoId = destinations.facebook.externalBroadcastId;
+      const pageId = runtime?.facebookPageId ?? null;
+      tasks.push(
+        (async () => {
+          const res = await sendFacebookLiveComment(
+            {userId, pageId, liveVideoId, messageText: cleanMessage},
+            {fetchFn: this.fetchFn}
+          );
+          sent.facebook = {ok: res.ok, errorMessage: res.errorMessage};
+          if (res.ok && res.comment) {
+            commentsAdded.push({
+              id: `fb_${res.comment.id}`,
+              platform: 'facebook',
+              authorName: res.comment.authorName,
+              message: res.comment.message,
+              createdAt: res.comment.createdTime,
+              isHost: true,
+            });
+          }
+        })()
+      );
+    }
+
+    if (targetPlatforms.includes('instagram')) {
+      sent.instagram = {
+        ok: false,
+        errorMessage: 'Meta Graph API does not allow host replies onto Instagram Live comments.',
+      };
+    }
+
+    await Promise.all(tasks);
+    return {sent, commentsAdded};
   }
 }
 

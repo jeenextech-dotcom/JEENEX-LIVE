@@ -218,10 +218,15 @@ test('validatePublishingClient validates scheduled Instagram publishAt (IST), au
     thumbnailFileName: null,
   };
 
-  // 1. Auto mode rejects missing HTTPS URL
+  // 1. Auto mode rejects missing HTTPS URL when no local device file is available
   const autoMissingUrl = validatePublishingClient({
     sourceType: 'short',
-    video: localVideo,
+    video: {
+      ...localVideo,
+      storageProvider: 'external_url',
+      deviceMediaId: null,
+      temporaryMediaUrl: null,
+    },
     platforms,
     youtubeContent: baseYt,
     facebookContent: baseFb,
@@ -240,6 +245,26 @@ test('validatePublishingClient validates scheduled Instagram publishAt (IST), au
   assert.ok(
     autoMissingUrl.checks.instagram.errors.some((err) => /HTTPS/i.test(err))
   );
+
+  // 1b. Auto mode accepts local device video for automatic backend staging
+  const autoLocalValid = validatePublishingClient({
+    sourceType: 'short',
+    video: localVideo,
+    platforms,
+    youtubeContent: baseYt,
+    facebookContent: baseFb,
+    instagramContent: {
+      enabled: true,
+      caption: 'Scheduled IG Reel from local device',
+      hashtags: ['#JeenexLive'],
+      shareToFeed: true,
+      publishAt: futureIstIso,
+      scheduleTimezone: DEFAULT_SCHEDULE_TIMEZONE,
+      scheduleFallback: 'auto',
+      temporaryMediaUrl: '',
+    },
+  });
+  assert.equal(autoLocalValid.valid, true);
 
   // 2. Auto mode rejects local/private HTTPS URL
   const autoPrivateUrl = validatePublishingClient({

@@ -1,6 +1,9 @@
 import type {
   HistorySessionItem,
   LiveAspectRatio,
+  LiveCaptionLanguage,
+  LiveChatComment,
+  LiveChatPollResponse,
   PlatformId,
   VideoResolutionOption,
 } from '../types/app';
@@ -377,6 +380,123 @@ export async function stopLiveSessionOnBackend(
     throw new Error('Invalid stop-live response payload.');
   }
   return json.data.session;
+}
+
+export async function fetchLiveComments(
+  sessionId: string,
+  options?: {youtubePageToken?: string | null}
+): Promise<LiveChatPollResponse> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Authentication and backend configuration are required for live chat.');
+  }
+
+  const url = new URL(
+    `${baseUrl}/api/v1/live/sessions/${encodeURIComponent(sessionId)}/comments`
+  );
+  if (options?.youtubePageToken) {
+    url.searchParams.set('ytPageToken', options.youtubePageToken);
+  }
+
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseLiveBackendError(res, 'Failed to fetch live comments'));
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: LiveChatPollResponse;
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Invalid live comments payload.');
+  }
+  return json.data;
+}
+
+export async function postLiveComment(
+  sessionId: string,
+  params: {
+    message: string;
+    platforms?: PlatformId[];
+  }
+): Promise<{
+  sent: Partial<Record<PlatformId, {ok: boolean; errorMessage: string | null}>>;
+  commentsAdded: LiveChatComment[];
+}> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Authentication and backend configuration are required to post comments.');
+  }
+
+  const res = await fetch(
+    `${baseUrl}/api/v1/live/sessions/${encodeURIComponent(sessionId)}/comments`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    }
+  );
+
+  if (!res.ok) {
+    throw new Error(await parseLiveBackendError(res, 'Failed to post live comment'));
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: {
+      sent: Partial<Record<PlatformId, {ok: boolean; errorMessage: string | null}>>;
+      commentsAdded: LiveChatComment[];
+    };
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Invalid post live comment response.');
+  }
+  return json.data;
+}
+
+export async function transcribeLiveCaptionAudioViaBackend(params: {
+  audioBase64: string;
+  mimeType: string;
+  language: LiveCaptionLanguage;
+}): Promise<{text: string | null; ignored: boolean; reason: string | null}> {
+  const baseUrl = getBackendApiBaseUrl();
+  const idToken = await getCurrentFirebaseIdToken();
+  if (!baseUrl || !idToken) {
+    throw new Error('Authentication and backend configuration are required for live captions.');
+  }
+
+  const res = await fetch(`${baseUrl}/api/v1/live/captions/transcribe`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+
+  if (!res.ok) {
+    throw new Error(await parseLiveBackendError(res, 'Caption transcription failed'));
+  }
+
+  const json = (await res.json()) as {
+    success: boolean;
+    data?: {text: string | null; ignored: boolean; reason: string | null};
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Invalid caption response payload.');
+  }
+  return json.data;
 }
 
 export async function fetchRealLiveHistoryFromBackend(): Promise<

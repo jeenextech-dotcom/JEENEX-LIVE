@@ -10,6 +10,7 @@ export type AppScreen =
   | 'upload_video'
   | 'upload_shorts'
   | 'content'
+  | 'recordings'
   | 'schedule'
   | 'analytics'
   | 'connections'
@@ -100,6 +101,36 @@ export interface PlatformAccount {
   note?: string;
 }
 
+export type DualFormatRecordingQuality = '1080p' | '720p';
+
+export interface DualFormatRecordingConfig {
+  enabled: boolean;
+  format: '16:9';
+  quality: DualFormatRecordingQuality;
+  minFps: 30;
+}
+
+export interface LocalRecordingItem {
+  id: string;
+  userId: string;
+  sessionId: string;
+  title: string;
+  createdAt: string;
+  durationSeconds: number;
+  fileSizeBytes: number;
+  format: '16:9' | '9:16';
+  resolutionLabel: string;
+  width: number;
+  height: number;
+  fps: number;
+  mimeType: string;
+  fileName: string;
+  status: 'recording' | 'finalizing' | 'saved' | 'failed';
+  liveStreamAspectRatio: LiveAspectRatio;
+  thumbnailDataUrl: string | null;
+  errorMessage?: string | null;
+}
+
 export interface StudioConfig {
   title: string;
   description: string;
@@ -111,6 +142,7 @@ export interface StudioConfig {
   aspectRatio: LiveAspectRatio;
   liveThumbnail: LocalThumbnailSelection | null;
   selectedPlatforms: Record<PlatformId, boolean>;
+  dualFormatRecording?: DualFormatRecordingConfig;
 }
 
 export interface ScheduledLiveItem {
@@ -165,3 +197,32 @@ export interface AppSettingsState {
   connectionAlerts: boolean;
   language: AppLanguageOption;
 }
+
+export type LiveCaptionLanguage = 'hi' | 'en';
+export type LiveCaptionTextSize = 'sm' | 'md' | 'lg';
+export type LiveCaptionStylePreset = 'orange' | 'glass' | 'classic';
+
+export interface LiveChatComment {
+  id: string;
+  platform: PlatformId;
+  authorName: string;
+  authorAvatarUrl?: string | null;
+  message: string;
+  createdAt: string;
+  isHost?: boolean;
+}
+
+export interface LiveChatPlatformAvailability {
+  available: boolean;
+  canReply: boolean;
+  reason: string | null;
+}
+
+export interface LiveChatPollResponse {
+  sessionId: string;
+  comments: LiveChatComment[];
+  nextYouTubePageToken: string | null;
+  availability: Record<PlatformId, LiveChatPlatformAvailability>;
+  checkedAt: string;
+}
+

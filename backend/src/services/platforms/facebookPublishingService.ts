@@ -722,6 +722,8 @@ export async function streamFacebookReelBinary(
 
 export interface UploadFacebookThumbnailResult {
   uploaded: boolean;
+  verified?: boolean;
+  thumbnailUrl?: string | null;
   warningCode?: string;
   warningMessage?: string;
 }
@@ -739,12 +741,14 @@ export async function uploadFacebookThumbnailToVideo(
     fetchFn?: typeof fetch;
     nowMs?: number;
     timeoutMs?: number;
+    retryDelayMs?: number;
   } = {}
 ): Promise<UploadFacebookThumbnailResult> {
   const cleanVideoId = input.videoId.trim();
   if (!isValidFacebookVideoId(cleanVideoId)) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'FACEBOOK_INVALID_VIDEO_ID',
       warningMessage: 'Invalid Facebook video ID for custom thumbnail upload.',
     };
@@ -754,6 +758,7 @@ export async function uploadFacebookThumbnailToVideo(
   if (!ALLOWED_THUMBNAIL_MIME_TYPES.has(normalizedMime)) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'INVALID_THUMBNAIL_MIME',
       warningMessage: 'Facebook thumbnails must be JPEG, PNG, or WebP.',
     };
@@ -765,6 +770,7 @@ export async function uploadFacebookThumbnailToVideo(
   ) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'THUMBNAIL_TOO_LARGE',
       warningMessage: 'Facebook custom thumbnails must be under 4 MB.',
     };
@@ -772,6 +778,7 @@ export async function uploadFacebookThumbnailToVideo(
 
   const fetchFn = options.fetchFn ?? fetch;
   const timeoutMs = options.timeoutMs ?? 25_000;
+  const retryDelayMs = options.retryDelayMs ?? 1200;
 
   const tokenRes = await getValidFacebookPageToken(input.userId, {
     requestedPageId: input.pageId,
@@ -780,6 +787,7 @@ export async function uploadFacebookThumbnailToVideo(
   if (!tokenRes.ok) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: tokenRes.errorCode,
       warningMessage: tokenRes.errorMessage,
     };
@@ -787,6 +795,7 @@ export async function uploadFacebookThumbnailToVideo(
   if (!tokenRes.canPublishPosts) {
     return {
       uploaded: false,
+      verified: false,
       warningCode:
         tokenRes.publishBlockCode ?? 'FACEBOOK_PAGES_MANAGE_POSTS_NOT_GRANTED',
       warningMessage:
@@ -795,13 +804,14 @@ export async function uploadFacebookThumbnailToVideo(
     };
   }
 
-  try {
-    const ext =
-      normalizedMime === 'image/png'
-        ? 'png'
-        : normalizedMime === 'image/webp'
-          ? 'webp'
-          : 'jpg';
+  const ext =
+    normalizedMime === 'image/png'
+      ? 'png'
+      : normalizedMime === 'image/webp'
+        ? 'webp'
+        : 'jpg';
+
+  const postThumbnail = () => {
     const form = new FormData();
     form.set('access_token', tokenRes.accessToken);
     form.set('is_preferred', 'true');
@@ -810,8 +820,7 @@ export async function uploadFacebookThumbnailToVideo(
       new Blob([new Uint8Array(input.imageBuffer)], {type: normalizedMime}),
       `thumbnail.${ext}`
     );
-
-    const res = await fetchFn(
+    return fetchFn(
       `${META_GRAPH_BASE}/${encodeURIComponent(cleanVideoId)}/thumbnails`,
       {
         method: 'POST',
@@ -819,11 +828,41 @@ export async function uploadFacebookThumbnailToVideo(
         signal: AbortSignal.timeout(timeoutMs),
       }
     );
+  };
+
+  try {
+    let res = await postThumbnail();
+    let errJson: MetaGraphErrorPayload | null = null;
 
     if (!res.ok) {
-      const errJson = (await res.json().catch(() => null)) as MetaGraphErrorPayload | null;
+      errJson = (await res.json().catch(() => null)) as MetaGraphErrorPayload | null;
+      const errMsg = (errJson?.error?.message ?? '').toLowerCase();
+      const errSubcode = errJson?.error?.error_subcode;
+      const errCode = errJson?.error?.code;
+      const isProcessingOrTransient =
+        res.status === 500 ||
+        res.status === 503 ||
+        errSubcode === 1363030 ||
+        errCode === 352 ||
+        errMsg.includes('processing') ||
+        errMsg.includes('not ready') ||
+        errMsg.includes('temporarily');
+
+      if (isProcessingOrTransient) {
+        if (retryDelayMs > 0) {
+          await new Promise((r) => setTimeout(r, retryDelayMs));
+        }
+        res = await postThumbnail();
+        if (!res.ok) {
+          errJson = (await res.json().catch(() => null)) as MetaGraphErrorPayload | null;
+        }
+      }
+    }
+
+    if (!res.ok) {
       return {
         uploaded: false,
+        verified: false,
         warningCode: 'FACEBOOK_THUMBNAIL_UPLOAD_FAILED',
         warningMessage: sanitizeMetaApiErrorMessage(
           errJson?.error?.message,
@@ -833,11 +872,12 @@ export async function uploadFacebookThumbnailToVideo(
     }
 
     const okJson = (await res.json().catch(() => null)) as
-      | ({success?: boolean} & MetaGraphErrorPayload)
+      | ({id?: string; success?: boolean} & MetaGraphErrorPayload)
       | null;
     if (okJson && okJson.success === false) {
       return {
         uploaded: false,
+        verified: false,
         warningCode: 'FACEBOOK_THUMBNAIL_UPLOAD_FAILED',
         warningMessage: sanitizeMetaApiErrorMessage(
           okJson.error?.message,
@@ -846,10 +886,43 @@ export async function uploadFacebookThumbnailToVideo(
       };
     }
 
-    return {uploaded: true};
+    // Best-effort verification against Graph API /{videoId}?fields=thumbnails{id,uri,is_preferred}
+    let verified = Boolean(okJson?.id || okJson?.success);
+    let thumbnailUrl: string | null = null;
+    try {
+      const verifyRes = await fetchFn(
+        `${META_GRAPH_BASE}/${encodeURIComponent(cleanVideoId)}?fields=thumbnails%7Bid,uri,is_preferred%7D`,
+        {
+          method: 'GET',
+          headers: {Authorization: `Bearer ${tokenRes.accessToken}`},
+          signal: AbortSignal.timeout(8_000),
+        }
+      );
+      if (verifyRes.ok) {
+        const verifyJson = (await verifyRes.json().catch(() => null)) as {
+          thumbnails?: {
+            data?: Array<{id?: string; uri?: string; is_preferred?: boolean}>;
+          };
+        } | null;
+        const thumbs = verifyJson?.thumbnails?.data ?? [];
+        const preferred =
+          thumbs.find((t) => t.id === okJson?.id) ??
+          thumbs.find((t) => t.is_preferred) ??
+          thumbs[0];
+        if (preferred?.uri) {
+          thumbnailUrl = preferred.uri;
+          verified = true;
+        }
+      }
+    } catch {
+      // Non-fatal verification fallback when Graph API returned success on POST /thumbnails
+    }
+
+    return {uploaded: true, verified, thumbnailUrl};
   } catch (error) {
     return {
       uploaded: false,
+      verified: false,
       warningCode: 'FACEBOOK_THUMBNAIL_NETWORK_ERROR',
       warningMessage:
         error instanceof Error
@@ -955,7 +1028,7 @@ export async function verifyAndCompleteFacebookUpload(
   }
 
   const description = buildFacebookPostDescription(input.content);
-  const title = input.content.title?.trim().slice(0, 200) ?? '';
+  const title = input.content.title?.trim().slice(0, 255) ?? '';
 
   try {
     if (publishingType === 'reel') {
@@ -1282,7 +1355,7 @@ export async function publishToFacebook(
       );
     }
     const description = buildFacebookPostDescription(input.content);
-    const title = input.content.title?.trim().slice(0, 200) ?? '';
+    const title = input.content.title?.trim().slice(0, 255) ?? '';
     if (title) params.set('title', title);
     if (description) params.set('description', description);
 

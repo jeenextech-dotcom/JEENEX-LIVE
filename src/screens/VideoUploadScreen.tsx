@@ -9,6 +9,7 @@ import {
   publishToSelectedPlatforms,
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
+import {retryPlatformThumbnailOnly} from '../services/publishingApiService';
 import type {FacebookUploadProgress} from '../services/facebookService';
 import type {InstagramUploadProgress} from '../services/instagramService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
@@ -29,8 +30,12 @@ import {
 } from '../utils/scheduleTimezone';
 import {
   applyCommonDetailsCopyAll,
+  buildInstagramCombinedCaption,
+  DEFAULT_MANUAL_PLATFORM_EDITS,
+  mergeDescriptionWithHashtags,
   mergePendingTags,
   truncateYouTubeTitle,
+  type ManualPlatformEdits,
 } from '../utils/uploadFormCopyAll';
 
 interface VideoUploadScreenProps {
@@ -62,12 +67,27 @@ export function VideoUploadScreen({
       ''
   );
   const [commonDescription, setCommonDescription] = useState(
-    initialDraft?.youtubeContent.description ?? ''
+    initialDraft?.youtubeContent.description ||
+      initialDraft?.facebookContent.caption ||
+      ''
   );
   const [commonTags, setCommonTags] = useState<string[]>(
     initialDraft?.youtubeContent.tags ?? ['jeenex', 'creator']
   );
   const [pendingTagInput, setPendingTagInput] = useState('');
+
+  const [manualEdits, setManualEdits] = useState<ManualPlatformEdits>(() =>
+    initialDraft
+      ? {
+          youtubeTitle: Boolean(initialDraft.youtubeContent.title),
+          youtubeDescription: Boolean(initialDraft.youtubeContent.description),
+          youtubeTags: initialDraft.youtubeContent.tags.length > 0,
+          facebookTitle: Boolean(initialDraft.facebookContent.title),
+          facebookCaption: Boolean(initialDraft.facebookContent.caption),
+          instagramCaption: Boolean(initialDraft.instagramContent.caption),
+        }
+      : {...DEFAULT_MANUAL_PLATFORM_EDITS}
+  );
 
   const [youtubeContent, setYoutubeContent] = useState<YouTubeContentPayload>(
     initialDraft?.youtubeContent ?? {
@@ -151,6 +171,9 @@ export function VideoUploadScreen({
   const [secondaryJob, setSecondaryJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingThumbnailPlatform, setRetryingThumbnailPlatform] = useState<
+    'youtube' | 'facebook' | null
+  >(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
@@ -232,6 +255,40 @@ export function VideoUploadScreen({
     };
   }, [initialDraft, userId]);
 
+  const syncUntouchedPlatforms = (
+    nextTitle: string,
+    nextDescription: string,
+    nextTags: string[]
+  ) => {
+    const synced = applyCommonDetailsCopyAll({
+      commonTitle: nextTitle,
+      commonDescription: nextDescription,
+      commonTags: nextTags,
+      youtube: youtubeContent,
+      facebook: facebookContent,
+      instagram: instagramContent,
+      respectManualEdits: manualEdits,
+    });
+    setYoutubeContent(synced.youtube);
+    setFacebookContent(synced.facebook);
+    setInstagramContent(synced.instagram);
+  };
+
+  const handleCommonTitleChange = (nextTitle: string) => {
+    setCommonTitle(nextTitle);
+    syncUntouchedPlatforms(nextTitle, commonDescription, commonTags);
+  };
+
+  const handleCommonDescriptionChange = (nextDescription: string) => {
+    setCommonDescription(nextDescription);
+    syncUntouchedPlatforms(commonTitle, nextDescription, commonTags);
+  };
+
+  const handleCommonTagsChange = (nextTags: string[]) => {
+    setCommonTags(nextTags);
+    syncUntouchedPlatforms(commonTitle, commonDescription, nextTags);
+  };
+
   const handleCopyAll = () => {
     const flushedTags = mergePendingTags(commonTags, pendingTagInput);
     if (pendingTagInput.trim()) {
@@ -248,15 +305,29 @@ export function VideoUploadScreen({
       instagram: instagramContent,
     });
 
+    setManualEdits({...DEFAULT_MANUAL_PLATFORM_EDITS});
     setYoutubeContent(copied.youtube);
     setFacebookContent(copied.facebook);
     setInstagramContent(copied.instagram);
 
     onNotify(
       commonTitle.length > 100
-        ? 'Copied Common Details (YouTube title set to first 100 characters; Facebook & Instagram received full title)'
-        : 'Copied Common Details to YouTube, Facebook & Instagram'
+        ? 'Smart Copy All applied (YouTube title trimmed to 100 chars; #tags mapped cleanly)'
+        : 'Copied Common Content & #tags to YouTube, Facebook & Instagram'
     );
+  };
+
+  const handleResetCommon = () => {
+    setCommonTitle('');
+    setCommonDescription('');
+    setCommonTags([]);
+    setPendingTagInput('');
+    setManualEdits({...DEFAULT_MANUAL_PLATFORM_EDITS});
+    setYoutubeContent((prev) => ({...prev, title: '', description: '', tags: []}));
+    setFacebookContent((prev) => ({...prev, title: '', caption: ''}));
+    setInstagramContent((prev) => ({...prev, caption: ''}));
+    setValidationError(null);
+    onNotify('Reset Common Content & synced platform fields');
   };
 
   const handleSubmit = async (mode: 'draft' | 'publish') => {
@@ -297,7 +368,9 @@ export function VideoUploadScreen({
       title: youtubeContent.title.trim()
         ? youtubeContent.title.trim()
         : truncateYouTubeTitle(commonTitle.trim()),
-      description: youtubeContent.description || commonDescription,
+      description:
+        youtubeContent.description ||
+        mergeDescriptionWithHashtags(commonDescription, flushedTags),
       tags: youtubeContent.tags.length > 0 ? youtubeContent.tags : flushedTags,
       hashtags: [],
       thumbnailName: thumbnail?.reference.fileName ?? youtubeContent.thumbnailName ?? null,
@@ -316,6 +389,9 @@ export function VideoUploadScreen({
       title: facebookContent.title?.trim()
         ? facebookContent.title.trim()
         : commonTitle.trim(),
+      caption:
+        facebookContent.caption ||
+        mergeDescriptionWithHashtags(commonDescription, flushedTags),
       hashtags: [],
       coverImageName: thumbnail?.reference.fileName ?? facebookContent.coverImageName ?? null,
       publishAt: scheduleEnabled && effectiveFbEnabled ? scheduledPublishAtIso : null,
@@ -328,7 +404,7 @@ export function VideoUploadScreen({
       enabled: effectiveIgEnabled,
       caption: instagramContent.caption.trim()
         ? instagramContent.caption.trim()
-        : commonTitle.trim(),
+        : buildInstagramCombinedCaption(commonTitle, commonDescription, flushedTags),
       hashtags: [],
       coverImageName: thumbnail?.reference.fileName ?? instagramContent.coverImageName ?? null,
       publishAt: scheduleEnabled && effectiveIgEnabled ? scheduledPublishAtIso : null,
@@ -365,16 +441,12 @@ export function VideoUploadScreen({
 
       if (check.enabledPlatforms.length === 0) {
         setValidationError(
-          'Enable at least one platform in Platform Details and keep it checked under Schedule Publish.'
+          'Enable at least one platform in Platform Preview & Edit and keep it checked under Schedule Publish.'
         );
         return;
       }
 
-      if (
-        check.enabledPlatforms.every((p) => !check.checks[p].valid) ||
-        (scheduleEnabled && check.enabledPlatforms.some((p) => !check.checks[p].valid)) ||
-        (nextInstagram.enabled && nextInstagram.publishAt && !check.checks.instagram.valid)
-      ) {
+      if (check.enabledPlatforms.some((p) => !check.checks[p].valid)) {
         const firstErr =
           (nextInstagram.enabled && nextInstagram.publishAt
             ? check.checks.instagram.errors[0]
@@ -491,6 +563,40 @@ export function VideoUploadScreen({
     }
   };
 
+  const handleRetryThumbnailOnly = async (
+    job: PublishingJobRecord,
+    platform: 'youtube' | 'facebook'
+  ) => {
+    setRetryingThumbnailPlatform(platform);
+    try {
+      const outcome = await retryPlatformThumbnailOnly({
+        userId,
+        job,
+        platform,
+        localThumbnailFile: thumbnail?.file,
+      });
+      if (activeJob?.jobId === outcome.job.jobId) {
+        setActiveJob(outcome.job);
+      } else if (secondaryJob?.jobId === outcome.job.jobId) {
+        setSecondaryJob(outcome.job);
+      }
+      onJobSaved(outcome.job);
+      onNotify(
+        outcome.uploaded
+          ? `Thumbnail applied to ${platform === 'youtube' ? 'YouTube' : 'Facebook'} without re-uploading video`
+          : outcome.warningMessage || `Thumbnail retry failed on ${platform}`
+      );
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} thumbnail.`
+      );
+    } finally {
+      setRetryingThumbnailPlatform(null);
+    }
+  };
+
   return (
     <UploadStudioForm
       modeType="video"
@@ -502,20 +608,43 @@ export function VideoUploadScreen({
       onVideoSelected={setVideo}
       onThumbnailSelected={setThumbnail}
       commonTitle={commonTitle}
-      onCommonTitleChange={setCommonTitle}
+      onCommonTitleChange={handleCommonTitleChange}
       commonDescription={commonDescription}
-      onCommonDescriptionChange={setCommonDescription}
+      onCommonDescriptionChange={handleCommonDescriptionChange}
       commonTags={commonTags}
-      onCommonTagsChange={setCommonTags}
+      onCommonTagsChange={handleCommonTagsChange}
       pendingTagInput={pendingTagInput}
       onPendingTagInputChange={setPendingTagInput}
       onCopyAll={handleCopyAll}
+      onResetCommon={handleResetCommon}
+      manualEdits={manualEdits}
       youtube={youtubeContent}
       facebook={facebookContent}
       instagram={instagramContent}
-      onYouTubeChange={setYoutubeContent}
-      onFacebookChange={setFacebookContent}
-      onInstagramChange={setInstagramContent}
+      onYouTubeChange={(next, editedField) => {
+        if (editedField === 'title') {
+          setManualEdits((prev) => ({...prev, youtubeTitle: true}));
+        } else if (editedField === 'description') {
+          setManualEdits((prev) => ({...prev, youtubeDescription: true}));
+        } else if (editedField === 'tags') {
+          setManualEdits((prev) => ({...prev, youtubeTags: true}));
+        }
+        setYoutubeContent(next);
+      }}
+      onFacebookChange={(next, editedField) => {
+        if (editedField === 'title') {
+          setManualEdits((prev) => ({...prev, facebookTitle: true}));
+        } else if (editedField === 'caption') {
+          setManualEdits((prev) => ({...prev, facebookCaption: true}));
+        }
+        setFacebookContent(next);
+      }}
+      onInstagramChange={(next, editedField) => {
+        if (editedField === 'caption') {
+          setManualEdits((prev) => ({...prev, instagramCaption: true}));
+        }
+        setInstagramContent(next);
+      }}
       scheduleEnabled={scheduleEnabled}
       onScheduleEnabledChange={setScheduleEnabled}
       scheduleDate={scheduleDate}
@@ -544,7 +673,9 @@ export function VideoUploadScreen({
       activeJob={activeJob}
       secondaryJob={secondaryJob}
       retryingPlatform={retryingPlatform}
+      retryingThumbnailPlatform={retryingThumbnailPlatform}
       onRetryPlatform={handleRetry}
+      onRetryThumbnailOnly={handleRetryThumbnailOnly}
     />
   );
 }

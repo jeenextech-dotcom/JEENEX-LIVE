@@ -13,6 +13,8 @@ import type {
 } from '../src/types/publishing.ts';
 import {
   applyCommonDetailsCopyAll,
+  FACEBOOK_TITLE_MAX_CHARS,
+  INSTAGRAM_CAPTION_MAX_CHARS,
   mergePendingTags,
   truncateYouTubeTitle,
   YOUTUBE_TITLE_MAX_CHARS,
@@ -32,7 +34,7 @@ function buildPlatforms(connected = true): Record<PlatformId, PlatformAccount> {
     },
     facebook: {
       id: 'facebook',
-      name: 'Facebook',
+      name: 'Facebook Page',
       accountId: 'fb-page-1',
       accountHandle: 'JEENEX TECH',
       status: connected ? 'connected' : 'disconnected',
@@ -73,13 +75,12 @@ const baseInstagram: InstagramContentPayload = {
   shareToFeed: true,
 };
 
-test('Common Title Copy All puts first 100 CHARACTERS on YouTube and full title verbatim on Facebook and Instagram', () => {
+test('Smart Copy All distributes YouTube (100 char title + desc/#tags), Facebook (title + desc/#tags), and Instagram (combined Caption)', () => {
   const titleOver100Chars =
     'Paneer ki Desi Dhaba Style Masala Recipe With Homemade Spices and Butter Gravy Step by Step Tutorial For Beginners in Hindi Special 2026 Edition';
   assert.equal(titleOver100Chars.length, 144);
-  assert.ok(titleOver100Chars.split(' ').length < 100);
 
-  const commonDescription = 'Homemade paneer curry step-by-step recipe #Paneer #DesiFood';
+  const commonDescription = 'Homemade paneer curry step-by-step recipe';
   const commonTags = ['Paneer Recipe', 'Healthy Recipe', 'Desi Food'];
 
   const copied = applyCommonDetailsCopyAll({
@@ -91,20 +92,48 @@ test('Common Title Copy All puts first 100 CHARACTERS on YouTube and full title 
     instagram: baseInstagram,
   });
 
-  // YouTube receives strictly first 100 characters (not words)
+  // YouTube receives first 100 chars title, description + mapped hashtags, clean tags, empty hashtags array
   assert.equal(copied.youtube.title.length, YOUTUBE_TITLE_MAX_CHARS);
   assert.equal(copied.youtube.title, titleOver100Chars.slice(0, 100));
   assert.equal(truncateYouTubeTitle(titleOver100Chars).length, 100);
-
-  // Facebook & Instagram receive complete Common Title without truncation
-  assert.equal(copied.facebook.title, titleOver100Chars);
-  assert.equal(copied.facebook.title?.length, 144);
-  assert.equal(copied.instagram.caption, titleOver100Chars);
-  assert.equal(copied.instagram.caption.length, 144);
-
-  // Description & tags copy cleanly to YouTube without altering content
-  assert.equal(copied.youtube.description, commonDescription);
+  assert.match(copied.youtube.description, /Homemade paneer curry step-by-step recipe/);
+  assert.match(copied.youtube.description, /#PaneerRecipe #HealthyRecipe #DesiFood/);
   assert.deepEqual(copied.youtube.tags, commonTags);
+  assert.deepEqual(copied.youtube.hashtags, []);
+
+  // Facebook receives title separately and description + hashtags in caption
+  assert.equal(copied.facebook.title, titleOver100Chars);
+  assert.match(copied.facebook.caption, /Homemade paneer curry step-by-step recipe/);
+  assert.match(copied.facebook.caption, /#PaneerRecipe #HealthyRecipe #DesiFood/);
+  assert.deepEqual(copied.facebook.hashtags, []);
+
+  // Instagram receives Title + Description + Hashtags cleanly merged in Caption
+  assert.ok(copied.instagram.caption.startsWith(titleOver100Chars));
+  assert.match(copied.instagram.caption, /Homemade paneer curry step-by-step recipe/);
+  assert.match(copied.instagram.caption, /#PaneerRecipe #HealthyRecipe #DesiFood/);
+  assert.deepEqual(copied.instagram.hashtags, []);
+});
+
+test('Smart Copy All preserves manual platform edits when respectManualEdits flags are set', () => {
+  const updated = applyCommonDetailsCopyAll({
+    commonTitle: 'New Common Title',
+    commonDescription: 'New Common Description',
+    commonTags: ['ButterPaneer'],
+    youtube: {...baseYouTube, title: 'Custom Manual YT Title'},
+    facebook: {...baseFacebook, title: 'Old FB', caption: 'Custom Manual FB Description'},
+    instagram: {...baseInstagram, caption: 'Custom Manual IG Caption'},
+    respectManualEdits: {
+      youtubeTitle: true,
+      facebookCaption: true,
+      instagramCaption: true,
+    },
+  });
+
+  assert.equal(updated.youtube.title, 'Custom Manual YT Title');
+  assert.match(updated.youtube.description, /New Common Description/);
+  assert.equal(updated.facebook.title, 'New Common Title');
+  assert.equal(updated.facebook.caption, 'Custom Manual FB Description');
+  assert.equal(updated.instagram.caption, 'Custom Manual IG Caption');
 });
 
 test('Common Tags mergePendingTags appends comma-separated pending input and deduplicates case-insensitively', () => {
@@ -112,15 +141,15 @@ test('Common Tags mergePendingTags appends comma-separated pending input and ded
   assert.deepEqual(merged, ['Paneer Recipe', 'Quick', 'Desi Food', 'Spicy Curry']);
 });
 
-test('validatePublishingClient enforces 100-character limit on YouTube while accepting 100 chars cleanly', () => {
+test('validatePublishingClient enforces real character limits on YouTube (100/30 tags), Facebook (255 title), and Instagram (2200 caption)', () => {
   const videoRef = {
     fileName: 'sample.mp4',
     mimeType: 'video/mp4',
     fileSizeBytes: 5_000_000,
     durationSeconds: 45,
-    width: 1920,
-    height: 1080,
-    aspectRatio: '16:9',
+    width: 1080,
+    height: 1920,
+    aspectRatio: '9:16',
     storageProvider: 'local_device_reference' as const,
   };
   const platforms = buildPlatforms(true);
@@ -129,25 +158,50 @@ test('validatePublishingClient enforces 100-character limit on YouTube while acc
     sourceType: 'video',
     video: videoRef,
     platforms,
-    youtubeContent: {...baseYouTube, title: 'A'.repeat(100)},
-    facebookContent: {...baseFacebook, enabled: false},
-    instagramContent: {...baseInstagram, enabled: false},
+    youtubeContent: {...baseYouTube, title: 'A'.repeat(100), description: 'Valid desc'},
+    facebookContent: {
+      ...baseFacebook,
+      title: 'B'.repeat(FACEBOOK_TITLE_MAX_CHARS),
+      caption: 'Valid FB desc',
+    },
+    instagramContent: {
+      ...baseInstagram,
+      caption: 'C'.repeat(INSTAGRAM_CAPTION_MAX_CHARS),
+    },
   });
   assert.equal(okRes.checks.youtube.valid, true);
+  assert.equal(okRes.checks.facebook.valid, true);
+  assert.equal(okRes.checks.instagram.valid, true);
 
   const tooLongRes = validatePublishingClient({
     sourceType: 'video',
     video: videoRef,
     platforms,
-    youtubeContent: {...baseYouTube, title: 'A'.repeat(101)},
-    facebookContent: {...baseFacebook, enabled: false},
-    instagramContent: {...baseInstagram, enabled: false},
+    youtubeContent: {
+      ...baseYouTube,
+      title: 'A'.repeat(101),
+      tags: Array.from({length: 31}, (_, idx) => `tag${idx}`),
+    },
+    facebookContent: {
+      ...baseFacebook,
+      title: 'B'.repeat(FACEBOOK_TITLE_MAX_CHARS + 1),
+      caption: 'Valid FB desc',
+    },
+    instagramContent: {
+      ...baseInstagram,
+      caption: 'C'.repeat(INSTAGRAM_CAPTION_MAX_CHARS + 1),
+    },
   });
   assert.equal(tooLongRes.checks.youtube.valid, false);
-  assert.match(tooLongRes.checks.youtube.errors[0] ?? '', /100 characters/);
+  assert.equal(tooLongRes.checks.facebook.valid, false);
+  assert.equal(tooLongRes.checks.instagram.valid, false);
+  assert.match(tooLongRes.checks.youtube.errors.join(' '), /100/);
+  assert.match(tooLongRes.checks.youtube.errors.join(' '), /30/);
+  assert.match(tooLongRes.checks.facebook.errors.join(' '), /255/);
+  assert.match(tooLongRes.checks.instagram.errors.join(' '), /2,200/);
 });
 
-test('VideoUploadScreen renders redesigned layout: Common Details, collapsed platforms, Schedule Publish, and Publish All / Save Draft only', () => {
+test('VideoUploadScreen renders approved Studio layout with Common Content, live counters, NO separate Hashtag field, and Publish All / Save Draft', () => {
   const html = renderToStaticMarkup(
     <VideoUploadScreen
       userId="user-1"
@@ -159,39 +213,43 @@ test('VideoUploadScreen renders redesigned layout: Common Details, collapsed pla
     />
   );
 
-  // Common Details & Copy All
-  assert.match(html, /Common Details/);
-  assert.match(html, /Copy All/);
-  assert.match(html, /Title \*/);
-  assert.match(html, /Description/);
-  assert.match(html, /Tags/);
+  assert.match(html, /Common Content/);
+  assert.match(html, /Common Title/);
+  assert.match(html, /Common Description/);
+  assert.match(html, /Common Tags/);
+  assert.match(html, /Copy All to Platforms/);
+  assert.match(html, /Reset/);
 
-  // Platform Details rows & initially collapsed state
-  assert.match(html, /Platform Details/);
-  assert.match(html, /YouTube \(Video\)/);
-  assert.match(html, /Facebook \(Video\)/);
-  assert.match(html, /Instagram \(Video\)/);
-  assert.match(html, /aria-label="Preview YouTube \(Video\)"/);
-  assert.match(html, /aria-label="Preview Facebook \(Video\)"/);
-  assert.match(html, /aria-label="Preview Instagram \(Video\)"/);
-  const expandedMatches = html.match(/aria-expanded="false"/g) ?? [];
-  assert.equal(expandedMatches.length, 3, 'All 3 platform sections must start collapsed');
+  assert.match(html, /Platform Preview &amp; Edit/);
+  assert.match(html, />YouTube</);
+  assert.match(html, /Facebook Page \(JEENEX TECH\)/);
+  assert.match(html, />Instagram</);
+  assert.match(html, /aria-label="Preview YouTube"/);
+  assert.match(html, /aria-label="Preview Facebook Page \(JEENEX TECH\)"/);
+  assert.match(html, /aria-label="Preview Instagram"/);
 
-  // Schedule Publish controls + platform checkboxes
+  // Live counters rendered
+  assert.match(html, /0 \/ 100/);
+  assert.match(html, /0 \/ 5000/);
+  assert.match(html, /2 \/ 30/);
+  assert.match(html, /0 \/ 255/);
+  assert.match(html, /0 \/ 2200/);
+
+  // Old separate Hashtag input line must not exist
+  assert.doesNotMatch(html, /Enter hashtags \(e\.g\./);
+
+  // Expanded by default for live editing visibility
+  const expandedMatches = html.match(/aria-expanded="true"/g) ?? [];
+  assert.equal(expandedMatches.length, 3);
+
   assert.match(html, /Schedule Publish/);
   assert.match(html, /type="date"/);
   assert.match(html, /type="time"/);
-  assert.match(html, /aria-label="Toggle Schedule Publish"/);
-
-  // Bottom actions: Publish All + Save Draft only
   assert.match(html, /Publish All/);
   assert.match(html, /Save Draft/);
-  assert.doesNotMatch(html, /Publish Selected/);
-  assert.doesNotMatch(html, /Copy to All/);
-  assert.doesNotMatch(html, /Publish \/ Schedule All/);
 });
 
-test('ShortsUploadScreen renders Shorts/Reels labels, initially collapsed platforms, Schedule Publish, and Publish All / Save Draft only', () => {
+test('ShortsUploadScreen renders Shorts/Reels labels, Studio counters, Schedule Publish, and Publish All / Save Draft', () => {
   const html = renderToStaticMarkup(
     <ShortsUploadScreen
       userId="user-1"
@@ -203,18 +261,12 @@ test('ShortsUploadScreen renders Shorts/Reels labels, initially collapsed platfo
     />
   );
 
-  assert.match(html, /Common Details/);
-  assert.match(html, /Copy All/);
+  assert.match(html, /Common Content/);
+  assert.match(html, /Copy All to Platforms/);
   assert.match(html, /YouTube \(Shorts\)/);
-  assert.match(html, /Facebook \(Reel\)/);
+  assert.match(html, /Facebook Page \(Reel\)/);
   assert.match(html, /Instagram \(Reel\)/);
-
-  const expandedMatches = html.match(/aria-expanded="false"/g) ?? [];
-  assert.equal(expandedMatches.length, 3, 'All 3 Shorts/Reels platform sections must start collapsed');
-
   assert.match(html, /Schedule Publish/);
   assert.match(html, /Publish All/);
   assert.match(html, /Save Draft/);
-  assert.doesNotMatch(html, /Publish Selected/);
-  assert.doesNotMatch(html, /Publish \/ Schedule All/);
 });

@@ -7,6 +7,8 @@ const YOUTUBE_LIVE_BROADCASTS_URL =
   'https://www.googleapis.com/youtube/v3/liveBroadcasts';
 const YOUTUBE_LIVE_STREAMS_URL =
   'https://www.googleapis.com/youtube/v3/liveStreams';
+const YOUTUBE_LIVE_CHAT_MESSAGES_URL =
+  'https://www.googleapis.com/youtube/v3/liveChat/messages';
 
 const YOUTUBE_LIVE_WRITE_SCOPES = new Set([
   'https://www.googleapis.com/auth/youtube.force-ssl',
@@ -35,6 +37,7 @@ export type CreateYouTubeLiveResult =
       ok: true;
       broadcastId: string;
       streamId: string;
+      liveChatId: string | null;
       watchUrl: string;
       rtmpIngestUrl: string;
       lifeCycleStatus: string;
@@ -259,10 +262,15 @@ export async function createYouTubeLiveBroadcast(
     );
 
     const broadcastJson = (await broadcastRes.json().catch(() => null)) as
-      | ({id?: string; status?: {lifeCycleStatus?: string}} & GoogleErrorPayload)
+      | ({
+          id?: string;
+          snippet?: {liveChatId?: string};
+          status?: {lifeCycleStatus?: string};
+        } & GoogleErrorPayload)
       | null;
 
     const broadcastId = broadcastJson?.id?.trim();
+    const liveChatId = broadcastJson?.snippet?.liveChatId?.trim() || null;
     if (!broadcastRes.ok || !broadcastId) {
       const mapped = mapGoogleLiveError(
         broadcastRes.status,
@@ -361,6 +369,7 @@ export async function createYouTubeLiveBroadcast(
       ok: true,
       broadcastId,
       streamId,
+      liveChatId,
       watchUrl: `https://www.youtube.com/watch?v=${encodeURIComponent(broadcastId)}`,
       rtmpIngestUrl,
       lifeCycleStatus: broadcastJson?.status?.lifeCycleStatus ?? 'ready',
@@ -544,6 +553,238 @@ export async function endYouTubeLiveBroadcast(
       lifeCycleStatus: 'unknown',
       errorMessage:
         error instanceof Error ? error.message : 'Unable to end YouTube Live broadcast.',
+    };
+  }
+}
+
+export interface YouTubeLiveChatMessage {
+  id: string;
+  authorName: string;
+  authorAvatarUrl: string | null;
+  message: string;
+  publishedAt: string;
+  isChatOwner: boolean;
+}
+
+export async function resolveYouTubeLiveChatId(
+  userId: string,
+  broadcastId: string,
+  options: YouTubeLiveOptions = {}
+): Promise<string | null> {
+  const tokenRes = await getValidYouTubeAccessToken(userId, {
+    connectionStore: options.connectionStore,
+    fetchFn: options.fetchFn,
+    timeoutMs: options.timeoutMs,
+  });
+  if (!tokenRes.ok) return null;
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  try {
+    const url = new URL(YOUTUBE_LIVE_BROADCASTS_URL);
+    url.searchParams.set('part', 'snippet');
+    url.searchParams.set('id', broadcastId);
+    const res = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${tokenRes.accessToken}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return null;
+    const json = (await res.json().catch(() => null)) as {
+      items?: Array<{snippet?: {liveChatId?: string}}>;
+    } | null;
+    return json?.items?.[0]?.snippet?.liveChatId?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchYouTubeLiveChatMessages(
+  params: {
+    userId: string;
+    liveChatId: string;
+    pageToken?: string | null;
+  },
+  options: YouTubeLiveOptions = {}
+): Promise<{
+  available: boolean;
+  messages: YouTubeLiveChatMessage[];
+  nextPageToken: string | null;
+  reason: string | null;
+}> {
+  const tokenRes = await getValidYouTubeAccessToken(params.userId, {
+    connectionStore: options.connectionStore,
+    fetchFn: options.fetchFn,
+    timeoutMs: options.timeoutMs,
+  });
+  if (!tokenRes.ok) {
+    return {
+      available: false,
+      messages: [],
+      nextPageToken: null,
+      reason: tokenRes.errorMessage,
+    };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+
+  try {
+    const url = new URL(YOUTUBE_LIVE_CHAT_MESSAGES_URL);
+    url.searchParams.set('liveChatId', params.liveChatId);
+    url.searchParams.set('part', 'snippet,authorDetails');
+    url.searchParams.set('maxResults', '50');
+    if (params.pageToken) {
+      url.searchParams.set('pageToken', params.pageToken);
+    }
+
+    const res = await fetchFn(url.toString(), {
+      method: 'GET',
+      headers: {Authorization: `Bearer ${tokenRes.accessToken}`},
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const json = (await res.json().catch(() => null)) as
+      | ({
+          nextPageToken?: string;
+          items?: Array<{
+            id?: string;
+            snippet?: {
+              displayMessage?: string;
+              publishedAt?: string;
+              textMessageDetails?: {messageText?: string};
+            };
+            authorDetails?: {
+              displayName?: string;
+              profileImageUrl?: string;
+              isChatOwner?: boolean;
+            };
+          }>;
+        } & GoogleErrorPayload)
+      | null;
+
+    if (!res.ok) {
+      const reason =
+        json?.error?.message?.trim() ||
+        `YouTube Live Chat unavailable (HTTP ${res.status}).`;
+      return {
+        available: false,
+        messages: [],
+        nextPageToken: null,
+        reason,
+      };
+    }
+
+    const messages: YouTubeLiveChatMessage[] = [];
+    for (const item of json?.items ?? []) {
+      const id = item.id?.trim();
+      const message =
+        item.snippet?.displayMessage?.trim() ||
+        item.snippet?.textMessageDetails?.messageText?.trim() ||
+        '';
+      if (!id || !message) continue;
+      messages.push({
+        id,
+        authorName: item.authorDetails?.displayName?.trim() || 'YouTube Viewer',
+        authorAvatarUrl: item.authorDetails?.profileImageUrl?.trim() || null,
+        message,
+        publishedAt: item.snippet?.publishedAt?.trim() || new Date().toISOString(),
+        isChatOwner: Boolean(item.authorDetails?.isChatOwner),
+      });
+    }
+
+    return {
+      available: true,
+      messages,
+      nextPageToken: json?.nextPageToken?.trim() || null,
+      reason: null,
+    };
+  } catch (error) {
+    return {
+      available: false,
+      messages: [],
+      nextPageToken: null,
+      reason: error instanceof Error ? error.message : 'Unable to fetch YouTube Live chat.',
+    };
+  }
+}
+
+export async function sendYouTubeLiveChatMessage(
+  params: {
+    userId: string;
+    liveChatId: string;
+    messageText: string;
+  },
+  options: YouTubeLiveOptions = {}
+): Promise<{ok: boolean; message?: YouTubeLiveChatMessage; errorMessage: string | null}> {
+  const tokenRes = await getValidYouTubeAccessToken(params.userId, {
+    connectionStore: options.connectionStore,
+    fetchFn: options.fetchFn,
+    timeoutMs: options.timeoutMs,
+  });
+  if (!tokenRes.ok) {
+    return {ok: false, errorMessage: tokenRes.errorMessage};
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const cleanText = params.messageText.trim().slice(0, 200);
+  if (!cleanText) {
+    return {ok: false, errorMessage: 'Reply message cannot be empty.'};
+  }
+
+  try {
+    const res = await fetchFn(
+      `${YOUTUBE_LIVE_CHAT_MESSAGES_URL}?part=snippet`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${tokenRes.accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          snippet: {
+            liveChatId: params.liveChatId,
+            type: 'textMessageEvent',
+            textMessageDetails: {messageText: cleanText},
+          },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      }
+    );
+
+    const json = (await res.json().catch(() => null)) as
+      | ({
+          id?: string;
+          snippet?: {publishedAt?: string; displayMessage?: string};
+          authorDetails?: {displayName?: string; profileImageUrl?: string};
+        } & GoogleErrorPayload)
+      | null;
+
+    if (!res.ok || !json?.id) {
+      return {
+        ok: false,
+        errorMessage:
+          json?.error?.message?.trim() ||
+          `YouTube rejected chat reply (HTTP ${res.status}).`,
+      };
+    }
+
+    return {
+      ok: true,
+      message: {
+        id: json.id,
+        authorName: json.authorDetails?.displayName?.trim() || tokenRes.channelName || 'Host',
+        authorAvatarUrl: json.authorDetails?.profileImageUrl?.trim() || null,
+        message: json.snippet?.displayMessage?.trim() || cleanText,
+        publishedAt: json.snippet?.publishedAt?.trim() || new Date().toISOString(),
+        isChatOwner: true,
+      },
+      errorMessage: null,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      errorMessage: error instanceof Error ? error.message : 'Unable to send YouTube live chat message.',
     };
   }
 }
