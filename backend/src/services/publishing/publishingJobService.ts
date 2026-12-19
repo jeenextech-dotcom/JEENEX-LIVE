@@ -11,6 +11,84 @@ import type {
 import {logger} from '../../utils/logger.js';
 import {ALL_PLATFORMS, computeOverallJobStatus} from './publishingStatusService.js';
 
+export const DEFAULT_SCHEDULE_LOCK_TTL_MS = 10 * 60 * 1000;
+export const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+
+export type ScheduleEligibilityReason =
+  | 'eligible'
+  | 'cancelled'
+  | 'not_instagram_scheduler'
+  | 'already_published'
+  | 'ineligible_status'
+  | 'not_due'
+  | 'retry_backoff'
+  | 'active_lock';
+
+export function isScheduleLockActive(
+  job: Pick<PublishingJobRecord, 'executionLockId' | 'lockedAt'>,
+  nowMs: number,
+  lockTtlMs: number = DEFAULT_SCHEDULE_LOCK_TTL_MS
+): boolean {
+  if (!job.executionLockId || !job.lockedAt) {
+    return false;
+  }
+  const lockedAtMs = Date.parse(job.lockedAt);
+  if (Number.isNaN(lockedAtMs)) {
+    return false;
+  }
+  const lockAge = nowMs - lockedAtMs;
+  // Treat corrupted timestamps far in the future as expired while still honoring
+  // genuine active locks under small cross-instance clock skew.
+  if (lockAge < -MAX_FUTURE_CLOCK_SKEW_MS) {
+    return false;
+  }
+  return lockAge < lockTtlMs;
+}
+
+export function classifyInstagramScheduleEligibility(
+  job: PublishingJobRecord,
+  nowMs: number,
+  lockTtlMs: number = DEFAULT_SCHEDULE_LOCK_TTL_MS
+): ScheduleEligibilityReason {
+  if (job.cancelledAt || job.overallStatus === 'cancelled') {
+    return 'cancelled';
+  }
+  if (
+    !job.instagramContent?.enabled ||
+    job.platformScheduleTypes?.instagram !== 'backend_scheduler'
+  ) {
+    return 'not_instagram_scheduler';
+  }
+  if (
+    job.platformStatuses.instagram === 'published' ||
+    Boolean(job.platformPostIds.instagram)
+  ) {
+    return 'already_published';
+  }
+  if (
+    job.platformStatuses.instagram !== 'scheduled' &&
+    job.platformStatuses.instagram !== 'uploading'
+  ) {
+    return 'ineligible_status';
+  }
+  if (job.scheduledAt) {
+    const scheduledMs = Date.parse(job.scheduledAt);
+    if (!Number.isNaN(scheduledMs) && scheduledMs > nowMs) {
+      return 'not_due';
+    }
+  }
+  if (job.retryAfterAt) {
+    const retryAfterMs = Date.parse(job.retryAfterAt);
+    if (!Number.isNaN(retryAfterMs) && retryAfterMs > nowMs) {
+      return 'retry_backoff';
+    }
+  }
+  if (isScheduleLockActive(job, nowMs, lockTtlMs)) {
+    return 'active_lock';
+  }
+  return 'eligible';
+}
+
 export function isFirestoreMissingIndexError(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
     return false;
@@ -196,11 +274,12 @@ export class FirestorePublishingStore implements PublishingStore {
     options?: {userId?: string}
   ): Promise<PublishingJobRecord[]> {
     const db = this.getDb();
-    const nowMs = Date.parse(nowIso);
-    const fetchLimit = Math.min(Math.max(limitCount * 3, limitCount), 60);
-    const staleCutoffIso = new Date(
-      (Number.isNaN(nowMs) ? Date.now() : nowMs) - 10 * 60 * 1000
-    ).toISOString();
+    const parsedNowMs = Date.parse(nowIso);
+    const nowMs = Number.isNaN(parsedNowMs) ? Date.now() : parsedNowMs;
+    const normalizedNowIso = new Date(nowMs).toISOString();
+    // Fetch a wider bounded window so older YouTube/Facebook native scheduled jobs
+    // cannot starve eligible Instagram backend-scheduler jobs.
+    const fetchLimit = Math.min(Math.max(limitCount * 5, 100), 250);
 
     let dueDocs: PublishingJobRecord[] = [];
     let staleDocs: PublishingJobRecord[] = [];
@@ -211,30 +290,22 @@ export class FirestorePublishingStore implements PublishingStore {
         .where('userId', '==', options.userId)
         .get();
       const userJobs = userSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
-      dueDocs = userJobs.filter(
-        (job) =>
-          job.overallStatus === 'scheduled' &&
-          Boolean(job.scheduledAt && job.scheduledAt <= nowIso)
-      );
-      staleDocs = userJobs.filter(
-        (job) =>
-          job.overallStatus === 'publishing' &&
-          Boolean(job.scheduledAt && job.scheduledAt <= nowIso)
-      );
+      dueDocs = userJobs.filter((job) => job.overallStatus === 'scheduled');
+      staleDocs = userJobs.filter((job) => job.overallStatus === 'publishing');
     } else {
       try {
         const [dueSnap, staleSnap] = await Promise.all([
           db
             .collection('publishing_jobs')
             .where('overallStatus', '==', 'scheduled')
-            .where('scheduledAt', '<=', nowIso)
+            .where('scheduledAt', '<=', normalizedNowIso)
             .orderBy('scheduledAt', 'asc')
             .limit(fetchLimit)
             .get(),
           db
             .collection('publishing_jobs')
             .where('overallStatus', '==', 'publishing')
-            .where('scheduledAt', '<=', nowIso)
+            .where('scheduledAt', '<=', normalizedNowIso)
             .orderBy('scheduledAt', 'asc')
             .limit(fetchLimit)
             .get(),
@@ -262,34 +333,47 @@ export class FirestorePublishingStore implements PublishingStore {
             .where('overallStatus', '==', 'publishing')
             .get(),
         ]);
-        dueDocs = dueFallbackSnap.docs
-          .map((doc) => doc.data() as PublishingJobRecord)
-          .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
-        staleDocs = staleFallbackSnap.docs
-          .map((doc) => doc.data() as PublishingJobRecord)
-          .filter((job) => Boolean(job.scheduledAt && job.scheduledAt <= nowIso));
+        dueDocs = dueFallbackSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
+        staleDocs = staleFallbackSnap.docs.map((doc) => doc.data() as PublishingJobRecord);
       }
     }
 
     const byId = new Map<string, PublishingJobRecord>();
-    for (const job of dueDocs) {
-      if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) {
+    const filteredCounts: Partial<Record<ScheduleEligibilityReason, number>> = {};
+
+    for (const job of [...dueDocs, ...staleDocs]) {
+      if (!job.scheduledAt) {
         continue;
       }
-      byId.set(job.jobId, job);
-    }
-    for (const job of staleDocs) {
-      if (job.lockedAt && job.lockedAt > staleCutoffIso) {
-        continue;
-      }
-      if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) {
+      const reason = classifyInstagramScheduleEligibility(
+        job,
+        nowMs,
+        DEFAULT_SCHEDULE_LOCK_TTL_MS
+      );
+      if (reason !== 'eligible') {
+        filteredCounts[reason] = (filteredCounts[reason] ?? 0) + 1;
         continue;
       }
       byId.set(job.jobId, job);
     }
 
+    if (Object.keys(filteredCounts).length > 0) {
+      logger.debug('Filtered ineligible jobs from Instagram scheduler scan', {
+        candidateCount: dueDocs.length + staleDocs.length,
+        eligibleCount: byId.size,
+        filteredCounts,
+      });
+    }
+
     return Array.from(byId.values())
-      .sort((a, b) => (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? ''))
+      .sort((a, b) => {
+        const aMs = a.scheduledAt ? Date.parse(a.scheduledAt) : 0;
+        const bMs = b.scheduledAt ? Date.parse(b.scheduledAt) : 0;
+        if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) {
+          return aMs - bMs;
+        }
+        return (a.scheduledAt ?? '').localeCompare(b.scheduledAt ?? '');
+      })
       .slice(0, limitCount);
   }
 
@@ -309,40 +393,12 @@ export class FirestorePublishingStore implements PublishingStore {
         return null;
       }
       const job = snap.data() as PublishingJobRecord;
-      const nowMs = Date.parse(nowIso);
+      const parsedNowMs = Date.parse(nowIso);
+      const nowMs = Number.isNaN(parsedNowMs) ? Date.now() : parsedNowMs;
 
-      if (job.cancelledAt || job.overallStatus === 'cancelled') {
+      const reason = classifyInstagramScheduleEligibility(job, nowMs, lockTtlMs);
+      if (reason !== 'eligible') {
         return null;
-      }
-      if (
-        !job.instagramContent?.enabled ||
-        job.platformScheduleTypes?.instagram !== 'backend_scheduler'
-      ) {
-        return null;
-      }
-      if (
-        job.platformStatuses.instagram === 'published' ||
-        Boolean(job.platformPostIds.instagram)
-      ) {
-        return null;
-      }
-      if (
-        job.platformStatuses.instagram !== 'scheduled' &&
-        job.platformStatuses.instagram !== 'uploading'
-      ) {
-        return null;
-      }
-      if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) {
-        return null;
-      }
-      if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) {
-        return null;
-      }
-      if (job.executionLockId && job.lockedAt) {
-        const lockAge = nowMs - Date.parse(job.lockedAt);
-        if (!Number.isNaN(lockAge) && lockAge < lockTtlMs) {
-          return null;
-        }
       }
 
       const nextStatuses = {

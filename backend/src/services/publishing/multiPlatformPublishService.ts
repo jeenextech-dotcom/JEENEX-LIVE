@@ -50,8 +50,10 @@ import {
   buildContentLibraryRecord,
   createInitialPlatformStatuses,
   createInitialRetryInformation,
+  DEFAULT_SCHEDULE_LOCK_TTL_MS,
   defaultPublishingStore,
   generateJobId,
+  isScheduleLockActive,
   type PublishingStore,
 } from './publishingJobService.js';
 import {ALL_PLATFORMS, computeOverallJobStatus} from './publishingStatusService.js';
@@ -1180,6 +1182,17 @@ export async function publishStagedInstagramMedia(
         options.ephemeralStorageDir
       );
       return job;
+    }
+
+    if (isScheduleLockActive(job, Date.now(), DEFAULT_SCHEDULE_LOCK_TTL_MS)) {
+      throw new AppError(
+        'The background scheduler is currently publishing this Instagram Reel.',
+        {
+          statusCode: 409,
+          code: 'INSTAGRAM_PUBLISH_IN_PROGRESS',
+          expose: true,
+        }
+      );
     }
 
     const staged = getStagedEphemeralMediaForJob(

@@ -209,6 +209,9 @@ describe('Firestore indexes, missing-index fallback queries, and OAuth callbacks
         overallStatus: 'scheduled',
         scheduledAt: '2026-01-02T12:00:00.000Z',
         createdAt: '2026-01-01T10:00:00.000Z',
+        instagramContent: {enabled: true, caption: 'IG older', hashtags: [], shareToFeed: true},
+        platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'scheduled'},
+        platformScheduleTypes: {youtube: 'none', facebook: 'none', instagram: 'backend_scheduler'},
       }),
       makeMockJob({
         jobId: 'job_newer',
@@ -217,6 +220,19 @@ describe('Firestore indexes, missing-index fallback queries, and OAuth callbacks
         overallStatus: 'scheduled',
         scheduledAt: '2026-01-02T09:00:00.000Z',
         createdAt: '2026-01-02T10:00:00.000Z',
+        instagramContent: {enabled: true, caption: 'IG newer', hashtags: [], shareToFeed: true},
+        platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'scheduled'},
+        platformScheduleTypes: {youtube: 'none', facebook: 'none', instagram: 'backend_scheduler'},
+      }),
+      makeMockJob({
+        jobId: 'job_yt_native_scheduled',
+        userId: 'user_1',
+        idempotencyKey: 'idem_yt_native',
+        overallStatus: 'scheduled',
+        scheduledAt: '2026-01-02T08:00:00.000Z',
+        createdAt: '2026-01-01T08:00:00.000Z',
+        platformStatuses: {youtube: 'scheduled', facebook: 'not_selected', instagram: 'not_selected'},
+        platformScheduleTypes: {youtube: 'native', facebook: 'none', instagram: 'none'},
       }),
       makeMockJob({
         jobId: 'job_other_user',
@@ -260,10 +276,10 @@ describe('Firestore indexes, missing-index fallback queries, and OAuth callbacks
     const store = new FirestorePublishingStore(() => mockDb);
 
     const listed = await store.listJobsByUser('user_1', 10);
-    assert.equal(listed.length, 2);
+    assert.equal(listed.length, 3);
     assert.deepEqual(
       listed.map((j) => j.jobId),
-      ['job_newer', 'job_older']
+      ['job_newer', 'job_older', 'job_yt_native_scheduled']
     );
 
     const limited = await store.listJobsByUser('user_1', 1);

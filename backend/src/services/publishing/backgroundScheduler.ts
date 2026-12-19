@@ -83,7 +83,13 @@ export function startInstagramBackgroundScheduler(
         const result = await runTick();
         await cleanupUnusedOrDueMedia().catch(() => 0);
         lastLoggedErrorMessage = null;
-        if (result.scanned > 0 || result.published > 0 || result.failed > 0) {
+        if (
+          result.scanned > 0 ||
+          result.published > 0 ||
+          result.failed > 0 ||
+          result.retried > 0 ||
+          result.integrationPending > 0
+        ) {
           logger.info('Background Instagram scheduler tick processed jobs', {
             scanned: result.scanned,
             published: result.published,

@@ -35,16 +35,20 @@ import {
 import {validateInstagramPublishing} from './mediaValidationService.js';
 import {
   buildContentLibraryRecord,
+  classifyInstagramScheduleEligibility,
   createInitialRetryInformation,
+  DEFAULT_SCHEDULE_LOCK_TTL_MS,
   defaultPublishingStore,
   generateJobId,
+  isScheduleLockActive,
   type PublishingStore,
+  type ScheduleEligibilityReason,
 } from './publishingJobService.js';
 import {computeOverallJobStatus} from './publishingStatusService.js';
 
 export const DEFAULT_SCHEDULE_TIMEZONE = 'Asia/Kolkata';
 export const MAX_INSTAGRAM_SCHEDULE_RETRIES = 3;
-export const INSTAGRAM_SCHEDULE_LOCK_TTL_MS = 10 * 60 * 1000;
+export const INSTAGRAM_SCHEDULE_LOCK_TTL_MS = DEFAULT_SCHEDULE_LOCK_TTL_MS;
 const MIN_SCHEDULE_LEAD_MS = 2 * 60 * 1000;
 const RETRY_BACKOFF_MINUTES = [2, 5, 15];
 
@@ -590,16 +594,13 @@ export async function updateOrRescheduleScheduledJob(
     });
   }
 
-  if (existing.executionLockId && existing.lockedAt) {
-    const lockAge = nowMs - Date.parse(existing.lockedAt);
-    const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
-    if (!Number.isNaN(lockAge) && lockAge < lockTtlMs && existing.overallStatus === 'publishing') {
-      throw new AppError('This job is currently publishing on Instagram and cannot be edited right now.', {
-        statusCode: 409,
-        code: 'JOB_CURRENTLY_PUBLISHING',
-        expose: true,
-      });
-    }
+  const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
+  if (isScheduleLockActive(existing, nowMs, lockTtlMs) && existing.overallStatus === 'publishing') {
+    throw new AppError('This job is currently publishing on Instagram and cannot be edited right now.', {
+      statusCode: 409,
+      code: 'JOB_CURRENTLY_PUBLISHING',
+      expose: true,
+    });
   }
 
   if (!existing.instagramContent.enabled) {
@@ -790,16 +791,13 @@ export async function cancelScheduledPublishingJob(
     return existing;
   }
 
-  if (existing.executionLockId && existing.lockedAt) {
-    const lockAge = nowMs - Date.parse(existing.lockedAt);
-    const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
-    if (!Number.isNaN(lockAge) && lockAge < lockTtlMs && existing.overallStatus === 'publishing') {
-      throw new AppError('This job is actively publishing right now and cannot be cancelled mid-upload.', {
-        statusCode: 409,
-        code: 'JOB_CURRENTLY_PUBLISHING',
-        expose: true,
-      });
-    }
+  const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
+  if (isScheduleLockActive(existing, nowMs, lockTtlMs) && existing.overallStatus === 'publishing') {
+    throw new AppError('This job is actively publishing right now and cannot be cancelled mid-upload.', {
+      statusCode: 409,
+      code: 'JOB_CURRENTLY_PUBLISHING',
+      expose: true,
+    });
   }
 
   const nextStatuses = {...existing.platformStatuses};
@@ -839,6 +837,58 @@ export async function cancelScheduledPublishingJob(
   return cancelled;
 }
 
+async function persistJobTransition(
+  store: PublishingStore,
+  job: PublishingJobRecord,
+  auditAction: string,
+  auditMetadata: Record<string, unknown>,
+  isPublishedTransition = false
+): Promise<boolean> {
+  let saved = false;
+  const maxAttempts = isPublishedTransition ? 2 : 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await store.saveJob(job);
+      saved = true;
+      break;
+    } catch (error) {
+      logger.error('Failed saving Instagram scheduled job state transition', {
+        jobId: job.jobId,
+        auditAction,
+        attempt,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  if (!saved) {
+    return false;
+  }
+
+  try {
+    await store.upsertContentLibrary(buildContentLibraryRecord(job));
+  } catch (error) {
+    logger.warn('Failed updating content_library after Instagram scheduled job transition', {
+      jobId: job.jobId,
+      auditAction,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  try {
+    await store.appendAuditLog(job.userId, auditAction, auditMetadata);
+  } catch (error) {
+    logger.warn('Failed appending audit log after Instagram scheduled job transition', {
+      jobId: job.jobId,
+      auditAction,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  return true;
+}
+
 export async function runInstagramScheduledPublishTick(
   options: ScheduledWorkerOptions = {}
 ): Promise<ScheduledTickSummary> {
@@ -875,15 +925,53 @@ export async function runInstagramScheduledPublishTick(
 
     if (!lockedJob) {
       skippedLocked += 1;
+      let skipReason: ScheduleEligibilityReason | 'missing' | 'unknown' = 'unknown';
+      let latestJob: PublishingJobRecord | null = null;
+      try {
+        latestJob = await store.getJobById(candidate.jobId);
+        skipReason = latestJob
+          ? classifyInstagramScheduleEligibility(latestJob, nowMs, lockTtlMs)
+          : 'missing';
+      } catch {
+        skipReason = classifyInstagramScheduleEligibility(candidate, nowMs, lockTtlMs);
+      }
+
+      const diagnosticJob = latestJob ?? candidate;
+      const lockedAtMs = diagnosticJob.lockedAt ? Date.parse(diagnosticJob.lockedAt) : NaN;
+      const lockAgeMs = Number.isNaN(lockedAtMs) ? null : nowMs - lockedAtMs;
+      const skipMessages: Record<ScheduleEligibilityReason | 'missing' | 'unknown', string> = {
+        active_lock: 'Skipped because another worker currently holds an active publish lock.',
+        cancelled: 'Skipped because the scheduled job was cancelled.',
+        not_instagram_scheduler:
+          'Skipped because this job is not managed by the Instagram backend scheduler.',
+        already_published: 'Skipped because this Instagram post was already published.',
+        ineligible_status: `Skipped because Instagram status is "${diagnosticJob.platformStatuses.instagram}".`,
+        not_due: 'Skipped because the scheduled publish time has not been reached yet.',
+        retry_backoff: 'Skipped because the job is waiting for its retry backoff window.',
+        eligible: 'Skipped due to concurrent lock contention during transaction.',
+        missing: 'Skipped because the job document no longer exists.',
+        unknown: 'Skipped due to active lock, cancellation, backoff window, or prior publish.',
+      };
+
+      logger.info('Instagram scheduled job skipped during lock acquisition', {
+        jobId: candidate.jobId,
+        skipReason,
+        overallStatus: diagnosticJob.overallStatus,
+        instagramStatus: diagnosticJob.platformStatuses.instagram,
+        platformScheduleType: diagnosticJob.platformScheduleTypes?.instagram ?? null,
+        hasExecutionLock: Boolean(diagnosticJob.executionLockId),
+        lockAgeMs,
+      });
+
       outcomes.push({
         jobId: candidate.jobId,
         userId: candidate.userId,
         action: 'skipped_locked',
-        status: candidate.platformStatuses.instagram,
-        postId: candidate.platformPostIds.instagram,
-        publishedUrl: candidate.publishedUrls.instagram,
-        errorCode: null,
-        errorMessage: 'Skipped due to active lock, cancellation, backoff window, or prior publish.',
+        status: diagnosticJob.platformStatuses.instagram,
+        postId: diagnosticJob.platformPostIds.instagram,
+        publishedUrl: diagnosticJob.publishedUrls.instagram,
+        errorCode: `SKIP_${skipReason.toUpperCase()}`,
+        errorMessage: skipMessages[skipReason],
       });
       continue;
     }
@@ -1079,13 +1167,27 @@ export async function runInstagramScheduledPublishTick(
         completedAt: nextOverall === 'published' ? finishedAtIso : null,
       };
 
-      await store.saveJob(updatedJob);
-      await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
-      await store.appendAuditLog(updatedJob.userId, 'INSTAGRAM_SCHEDULED_PUBLISHED', {
-        jobId: updatedJob.jobId,
-        postId: outcome.postId,
-        cloudCleanupAfter: cleanupMeta.deleteAfterIso,
-      });
+      const saved = await persistJobTransition(
+        store,
+        updatedJob,
+        'INSTAGRAM_SCHEDULED_PUBLISHED',
+        {
+          jobId: updatedJob.jobId,
+          postId: outcome.postId,
+          cloudCleanupAfter: cleanupMeta.deleteAfterIso,
+        },
+        true
+      );
+      if (!saved) {
+        logger.error(
+          'CRITICAL: Instagram Reel published on Meta but failed to persist job record; postId logged to prevent duplicate retry',
+          {
+            jobId: updatedJob.jobId,
+            userId: updatedJob.userId,
+            postId: outcome.postId,
+          }
+        );
+      }
 
       published += 1;
       outcomes.push({
@@ -1126,12 +1228,15 @@ export async function runInstagramScheduledPublishTick(
         completedAt: null,
       };
 
-      await store.saveJob(updatedJob);
-      await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
-      await store.appendAuditLog(updatedJob.userId, 'INSTAGRAM_SCHEDULED_INTEGRATION_PENDING', {
-        jobId: updatedJob.jobId,
-        errorCode: outcome.errorCode,
-      });
+      await persistJobTransition(
+        store,
+        updatedJob,
+        'INSTAGRAM_SCHEDULED_INTEGRATION_PENDING',
+        {
+          jobId: updatedJob.jobId,
+          errorCode: outcome.errorCode,
+        }
+      );
 
       integrationPending += 1;
       outcomes.push({
@@ -1182,14 +1287,17 @@ export async function runInstagramScheduledPublishTick(
         updatedAt: finishedAtIso,
       };
 
-      await store.saveJob(deferredJob);
-      await store.upsertContentLibrary(buildContentLibraryRecord(deferredJob));
-      await store.appendAuditLog(deferredJob.userId, 'INSTAGRAM_SCHEDULED_RETRY_QUEUED', {
-        jobId: deferredJob.jobId,
-        retryCount: nextRetryCount,
-        retryAfterAt: retryAfterIso,
-        errorCode: outcome.errorCode,
-      });
+      await persistJobTransition(
+        store,
+        deferredJob,
+        'INSTAGRAM_SCHEDULED_RETRY_QUEUED',
+        {
+          jobId: deferredJob.jobId,
+          retryCount: nextRetryCount,
+          retryAfterAt: retryAfterIso,
+          errorCode: outcome.errorCode,
+        }
+      );
 
       retried += 1;
       outcomes.push({
@@ -1235,13 +1343,16 @@ export async function runInstagramScheduledPublishTick(
         updatedAt: finishedAtIso,
       };
 
-      await store.saveJob(failedJob);
-      await store.upsertContentLibrary(buildContentLibraryRecord(failedJob));
-      await store.appendAuditLog(failedJob.userId, 'INSTAGRAM_SCHEDULED_FAILED', {
-        jobId: failedJob.jobId,
-        retryCount: nextRetryCount,
-        errorCode: outcome.errorCode,
-      });
+      await persistJobTransition(
+        store,
+        failedJob,
+        'INSTAGRAM_SCHEDULED_FAILED',
+        {
+          jobId: failedJob.jobId,
+          retryCount: nextRetryCount,
+          errorCode: outcome.errorCode,
+        }
+      );
 
       logger.error('Instagram scheduled job failed', {
         jobId: failedJob.jobId,

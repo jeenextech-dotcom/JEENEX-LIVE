@@ -22,7 +22,10 @@ import {
   inspectMediaUrlExpiry,
 } from '../src/services/media/mediaStorageService.js';
 import {publishToInstagram} from '../src/services/platforms/instagramPublishingService.js';
-import type {PublishingStore} from '../src/services/publishing/publishingJobService.js';
+import {
+  classifyInstagramScheduleEligibility,
+  type PublishingStore,
+} from '../src/services/publishing/publishingJobService.js';
 import {computeOverallJobStatus} from '../src/services/publishing/publishingStatusService.js';
 import {
   registerSharedBackgroundScheduler,
@@ -97,30 +100,9 @@ class InMemoryScheduleStore implements PublishingStore {
     if (!job) return null;
     const nowMs = Date.parse(nowIso);
 
-    if (job.cancelledAt || job.overallStatus === 'cancelled') return null;
-    if (
-      !job.instagramContent?.enabled ||
-      job.platformScheduleTypes?.instagram !== 'backend_scheduler'
-    ) {
+    const reason = classifyInstagramScheduleEligibility(job, nowMs, lockTtlMs);
+    if (reason !== 'eligible') {
       return null;
-    }
-    if (
-      job.platformStatuses.instagram === 'published' ||
-      Boolean(job.platformPostIds.instagram)
-    ) {
-      return null;
-    }
-    if (
-      job.platformStatuses.instagram !== 'scheduled' &&
-      job.platformStatuses.instagram !== 'uploading'
-    ) {
-      return null;
-    }
-    if (job.scheduledAt && Date.parse(job.scheduledAt) > nowMs) return null;
-    if (job.retryAfterAt && Date.parse(job.retryAfterAt) > nowMs) return null;
-    if (job.executionLockId && job.lockedAt) {
-      const age = nowMs - Date.parse(job.lockedAt);
-      if (!Number.isNaN(age) && age < lockTtlMs) return null;
     }
 
     const nextStatuses = {
@@ -1558,6 +1540,301 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
         localServer.close((err) => (err ? reject(err) : resolve()));
       });
     }
+  });
+
+  it('prevents false skippedLocked scans on YouTube/Facebook native scheduled jobs, recovers stale/corrupted locks, logs skip diagnostics, isolates secondary write failures, and blocks duplicate manual publish', async () => {
+    const {
+      FirestorePublishingStore,
+      classifyInstagramScheduleEligibility,
+      isScheduleLockActive,
+    } = await import('../src/services/publishing/publishingJobService.js');
+    const {publishStagedInstagramMedia} = await import(
+      '../src/services/publishing/multiPlatformPublishService.js'
+    );
+
+    const nowMs = Date.parse('2026-12-19T10:00:00.000Z');
+    const nowIso = new Date(nowMs).toISOString();
+
+    const makeBaseJob = (
+      jobId: string,
+      overrides: Partial<PublishingJobRecord>
+    ): PublishingJobRecord => ({
+      jobId,
+      userId: 'user-ig-1',
+      sourceType: 'short',
+      videoFileReference: {
+        fileName: `${jobId}.mp4`,
+        mimeType: 'video/mp4',
+        fileSizeBytes: 2_000_000,
+        durationSeconds: 30,
+        width: 1080,
+        height: 1920,
+        aspectRatio: '9:16',
+        storageProvider: 'external_url',
+        temporaryMediaUrl: `https://media.jeenex.tech/${jobId}.mp4`,
+      },
+      thumbnailReference: null,
+      youtubeContent: {
+        enabled: false,
+        title: '',
+        description: '',
+        hashtags: [],
+        tags: [],
+        privacy: 'private',
+      },
+      facebookContent: {
+        enabled: false,
+        caption: '',
+        hashtags: [],
+        publishingType: 'reel',
+      },
+      instagramContent: {
+        enabled: true,
+        accountId: '178414000012345',
+        accountHandle: '@jeenexlive',
+        caption: `Caption for ${jobId}`,
+        hashtags: [],
+        shareToFeed: true,
+      },
+      platformStatuses: {
+        youtube: 'not_selected',
+        facebook: 'not_selected',
+        instagram: 'scheduled',
+      },
+      platformPostIds: {youtube: null, facebook: null, instagram: null},
+      publishedUrls: {youtube: null, facebook: null, instagram: null},
+      retryInformation: {
+        youtube: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+        facebook: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+        instagram: {attempts: 0, lastError: null, lastErrorCode: null, lastAttemptAt: null},
+      },
+      overallStatus: 'scheduled',
+      scheduleMode: 'scheduled',
+      scheduledAt: '2026-12-19T09:50:00.000Z',
+      scheduleTimezone: 'Asia/Kolkata',
+      platformScheduleTypes: {
+        youtube: 'none',
+        facebook: 'none',
+        instagram: 'backend_scheduler',
+      },
+      instagramScheduleFallback: 'auto',
+      instagramReminderNote: null,
+      cancelledAt: null,
+      executionLockId: null,
+      lockedAt: null,
+      retryAfterAt: null,
+      retryCount: 0,
+      createdAt: '2026-12-19T09:00:00.000Z',
+      updatedAt: '2026-12-19T09:00:00.000Z',
+      completedAt: null,
+      ...overrides,
+    });
+
+    const ytNativeJob1 = makeBaseJob('yt_native_1', {
+      youtubeContent: {
+        enabled: true,
+        title: 'YT Scheduled 1',
+        description: '',
+        hashtags: [],
+        tags: [],
+        privacy: 'public',
+      },
+      instagramContent: {enabled: false, caption: '', hashtags: [], shareToFeed: true},
+      platformStatuses: {youtube: 'scheduled', facebook: 'not_selected', instagram: 'not_selected'},
+      platformScheduleTypes: {youtube: 'native', facebook: 'none', instagram: 'none'},
+    });
+    const fbNativeJob2 = makeBaseJob('fb_native_2', {
+      facebookContent: {
+        enabled: true,
+        caption: 'FB Scheduled 2',
+        hashtags: [],
+        publishingType: 'video',
+      },
+      instagramContent: {enabled: false, caption: '', hashtags: [], shareToFeed: true},
+      platformStatuses: {youtube: 'not_selected', facebook: 'scheduled', instagram: 'not_selected'},
+      platformScheduleTypes: {youtube: 'none', facebook: 'native', instagram: 'none'},
+    });
+    const ytFbNativeJob3 = makeBaseJob('yt_fb_native_3', {
+      youtubeContent: {
+        enabled: true,
+        title: 'YT/FB Scheduled 3',
+        description: '',
+        hashtags: [],
+        tags: [],
+        privacy: 'public',
+      },
+      facebookContent: {
+        enabled: true,
+        caption: 'FB part',
+        hashtags: [],
+        publishingType: 'reel',
+      },
+      instagramContent: {enabled: false, caption: '', hashtags: [], shareToFeed: true},
+      platformStatuses: {youtube: 'scheduled', facebook: 'scheduled', instagram: 'not_selected'},
+      platformScheduleTypes: {youtube: 'native', facebook: 'native', instagram: 'none'},
+    });
+    const igDueJob = makeBaseJob('ig_due_ok', {});
+    const igStaleLockJob = makeBaseJob('ig_stale_lock', {
+      overallStatus: 'publishing',
+      platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'uploading'},
+      executionLockId: 'lock_old',
+      lockedAt: new Date(nowMs - 11 * 60 * 1000).toISOString(),
+    });
+    const igFutureCorruptLockJob = makeBaseJob('ig_future_corrupt', {
+      overallStatus: 'publishing',
+      platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'uploading'},
+      executionLockId: 'lock_corrupt',
+      lockedAt: new Date(nowMs + 2 * 60 * 60 * 1000).toISOString(),
+    });
+    const igActiveLockJob = makeBaseJob('ig_active_lock', {
+      overallStatus: 'publishing',
+      platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'uploading'},
+      executionLockId: 'lock_live',
+      lockedAt: new Date(nowMs - 60 * 1000).toISOString(),
+    });
+    const igSmallSkewLockJob = makeBaseJob('ig_small_skew', {
+      overallStatus: 'publishing',
+      platformStatuses: {youtube: 'not_selected', facebook: 'not_selected', instagram: 'uploading'},
+      executionLockId: 'lock_skew',
+      lockedAt: new Date(nowMs + 30 * 1000).toISOString(),
+    });
+
+    assert.equal(isScheduleLockActive(igActiveLockJob, nowMs), true);
+    assert.equal(isScheduleLockActive(igSmallSkewLockJob, nowMs), true);
+    assert.equal(isScheduleLockActive(igStaleLockJob, nowMs), false);
+    assert.equal(isScheduleLockActive(igFutureCorruptLockJob, nowMs), false);
+    assert.equal(classifyInstagramScheduleEligibility(ytNativeJob1, nowMs), 'not_instagram_scheduler');
+    assert.equal(classifyInstagramScheduleEligibility(igActiveLockJob, nowMs), 'active_lock');
+    assert.equal(classifyInstagramScheduleEligibility(igDueJob, nowMs), 'eligible');
+    assert.equal(classifyInstagramScheduleEligibility(igStaleLockJob, nowMs), 'eligible');
+    assert.equal(classifyInstagramScheduleEligibility(igFutureCorruptLockJob, nowMs), 'eligible');
+
+    const docs = [
+      ytNativeJob1,
+      fbNativeJob2,
+      ytFbNativeJob3,
+      igDueJob,
+      igStaleLockJob,
+      igFutureCorruptLockJob,
+      igActiveLockJob,
+      igSmallSkewLockJob,
+    ];
+
+    const buildQuery = (filters: Array<{field: string; op: string; value: unknown}>) => ({
+      where(field: string, op: string, value: unknown) {
+        return buildQuery([...filters, {field, op, value}]);
+      },
+      orderBy() {
+        return buildQuery(filters);
+      },
+      limit() {
+        return buildQuery(filters);
+      },
+      async get() {
+        const matched = docs.filter((doc) =>
+          filters.every((f) => {
+            const val = (doc as unknown as Record<string, unknown>)[f.field];
+            if (f.op === '==') return val === f.value;
+            if (f.op === '<=') return typeof val === 'string' && typeof f.value === 'string' && val <= f.value;
+            return false;
+          })
+        );
+        return {docs: matched.map((item) => ({data: () => structuredClone(item)}))};
+      },
+    });
+
+    const mockFirestore = {
+      collection() {
+        return buildQuery([]);
+      },
+    } as unknown as import('firebase-admin/firestore').Firestore;
+
+    const fsStore = new FirestorePublishingStore(() => mockFirestore);
+    const due = await fsStore.listDueScheduledJobs(nowIso, 20);
+    assert.deepEqual(
+      due.map((j) => j.jobId).sort(),
+      ['ig_due_ok', 'ig_future_corrupt', 'ig_stale_lock'],
+      'Must exclude 3 YouTube/Facebook native scheduled jobs and genuinely active locks while recovering stale and corrupted locks'
+    );
+
+    // Verify worker publishes eligible + stale/corrupt jobs once, logs SKIP_ACTIVE_LOCK on contention,
+    // and survives secondary content_library / audit_log write failures without aborting the tick.
+    const workerStore = new InMemoryScheduleStore();
+    await workerStore.saveJob(igDueJob);
+    await workerStore.saveJob(igStaleLockJob);
+    await workerStore.saveJob(igFutureCorruptLockJob);
+    await workerStore.saveJob(igActiveLockJob);
+
+    workerStore.upsertContentLibrary = async () => {
+      throw new Error('Transient content_library write failure');
+    };
+    workerStore.appendAuditLog = async () => {
+      throw new Error('Transient audit_log write failure');
+    };
+
+    const publishedIds: string[] = [];
+    const tickSummary = await runInstagramScheduledPublishTick({
+      store: workerStore,
+      nowMs,
+      nowIso,
+      verifyMediaUrlAccessibility: async (url) => ({
+        accessible: true,
+        normalizedUrl: url ?? null,
+        statusCode: 200,
+        contentType: 'video/mp4',
+        expiresAtIso: null,
+        errorCode: null,
+        reason: null,
+      }),
+      instagramAdapter: async (input) => {
+        publishedIds.push(input.videoFileReference.fileName);
+        return {
+          platform: 'instagram',
+          status: 'published',
+          postId: `ig_post_${input.videoFileReference.fileName}`,
+          publishedUrl: `https://www.instagram.com/reel/${input.videoFileReference.fileName}/`,
+          errorCode: null,
+          errorMessage: null,
+        };
+      },
+    });
+
+    assert.equal(tickSummary.scanned, 4);
+    assert.equal(tickSummary.published, 3);
+    assert.equal(tickSummary.failed, 0);
+    assert.equal(tickSummary.skippedLocked, 1);
+    assert.equal(publishedIds.length, 3);
+
+    const skippedOutcome = tickSummary.outcomes.find((o) => o.jobId === 'ig_active_lock');
+    assert.equal(skippedOutcome?.action, 'skipped_locked');
+    assert.equal(skippedOutcome?.errorCode, 'SKIP_ACTIVE_LOCK');
+
+    // Second tick must NOT duplicate-publish any of the 3 published jobs
+    const tick2 = await runInstagramScheduledPublishTick({
+      store: workerStore,
+      nowMs: nowMs + 30_000,
+      nowIso: new Date(nowMs + 30_000).toISOString(),
+      instagramAdapter: async () => {
+        throw new Error('Should never duplicate publish already published jobs');
+      },
+    });
+    assert.equal(tick2.published, 0);
+    assert.equal(tick2.skippedLocked, 1);
+
+    // Manual publish endpoint must reject while active scheduler lock is held
+    await workerStore.saveJob({
+      ...igActiveLockJob,
+      lockedAt: new Date(Date.now() - 30_000).toISOString(),
+    });
+    await assert.rejects(
+      () => publishStagedInstagramMedia('ig_active_lock', 'user-ig-1', {store: workerStore}),
+      (err: unknown) =>
+        Boolean(
+          err &&
+            typeof err === 'object' &&
+            (err as {code?: string}).code === 'INSTAGRAM_PUBLISH_IN_PROGRESS'
+        )
+    );
   });
 });
 
