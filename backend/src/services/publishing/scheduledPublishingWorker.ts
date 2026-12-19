@@ -17,6 +17,10 @@ import {
   buildEphemeralInstagramDeliveryUrl,
   deleteEphemeralInstagramMediaForJob,
   getStagedEphemeralMediaForJob,
+  markScheduledMediaFailedRetained,
+  markScheduledMediaPublishedForDelayedCleanup,
+  openEphemeralMediaForDelivery,
+  POST_PUBLISH_CLEANUP_DELAY_MS,
 } from '../media/ephemeralMediaRelayService.js';
 import {
   checkHttpsMediaUrlAccessibility,
@@ -260,7 +264,7 @@ function validateInstagramReelMetadata(
 }
 
 function buildReminderNote(): string {
-  return 'Automatic Instagram scheduling requires an accessible direct HTTPS video URL (without Firebase Storage/Blaze). Saved as Scheduled Reminder — publish manually on Instagram at the scheduled time.';
+  return 'Saved as a Scheduled Reminder. To publish automatically on Instagram, leave Auto Publish enabled with your selected video so JEENEX LIVE stages it to server storage.';
 }
 
 function defaultScheduleTypes(
@@ -970,28 +974,48 @@ export async function runInstagramScheduledPublishTick(
             mediaRoutePrefix: options.mediaRelayRoutePrefix,
             allowHttpForLocalTest: options.allowInsecureRelayForTest,
           });
-          outcome = await instagramAdapter(
-            {
-              userId: lockedJob.userId,
-              sourceType: lockedJob.sourceType,
-              videoFileReference: {
-                ...lockedJob.videoFileReference,
-                fileSizeBytes: stagedVideo.fileSizeBytes,
-                mimeType: stagedVideo.mimeType,
-                temporaryMediaUrl: deliveryUrl,
-              },
-              content: lockedJob.instagramContent,
-              coverUrl: resolvedCoverUrl,
-            },
-            {
-              fetchFn: options.fetchFn,
-              maxPollAttempts: 45,
-              pollIntervalMs: 3000,
-              ...(options.allowInsecureRelayForTest
-                ? {allowInsecureRelayUrlForTest: true}
-                : {}),
-            }
+          // Verify the generated HTTPS delivery endpoint can actually serve the staged video bytes
+          const deliveryCheck = await openEphemeralMediaForDelivery(
+            stagedVideo.mediaId,
+            stagedVideo.token,
+            'bytes=0-0',
+            nowMs,
+            options.ephemeralStorageDir
           );
+          if (deliveryCheck.status !== 'ok') {
+            outcome = {
+              platform: 'instagram',
+              status: 'failed',
+              postId: null,
+              publishedUrl: null,
+              errorCode: 'INSTAGRAM_STAGED_MEDIA_MISSING',
+              errorMessage:
+                'Scheduled Instagram video could not be verified in server storage. Open JEENEX LIVE on the device where you scheduled it to retry automatically.',
+            };
+          } else {
+            outcome = await instagramAdapter(
+              {
+                userId: lockedJob.userId,
+                sourceType: lockedJob.sourceType,
+                videoFileReference: {
+                  ...lockedJob.videoFileReference,
+                  fileSizeBytes: stagedVideo.fileSizeBytes,
+                  mimeType: stagedVideo.mimeType,
+                  temporaryMediaUrl: deliveryUrl,
+                },
+                content: lockedJob.instagramContent,
+                coverUrl: resolvedCoverUrl,
+              },
+              {
+                fetchFn: options.fetchFn,
+                maxPollAttempts: 45,
+                pollIntervalMs: 3000,
+                ...(options.allowInsecureRelayForTest
+                  ? {allowInsecureRelayUrlForTest: true}
+                  : {}),
+              }
+            );
+          }
         }
       }
     } catch (err) {
@@ -1013,10 +1037,12 @@ export async function runInstagramScheduledPublishTick(
     const prevRetry = lockedJob.retryInformation.instagram;
 
     if (outcome.status === 'published') {
-      await deleteEphemeralInstagramMediaForJob(
+      // Never delete immediately after publish: retain for 24 hours, then auto-clean via background scheduler
+      const cleanupMeta = await markScheduledMediaPublishedForDelayedCleanup(
         lockedJob.userId,
         lockedJob.jobId,
-        undefined,
+        nowMs,
+        POST_PUBLISH_CLEANUP_DELAY_MS,
         options.ephemeralStorageDir
       );
 
@@ -1058,6 +1084,7 @@ export async function runInstagramScheduledPublishTick(
       await store.appendAuditLog(updatedJob.userId, 'INSTAGRAM_SCHEDULED_PUBLISHED', {
         jobId: updatedJob.jobId,
         postId: outcome.postId,
+        cloudCleanupAfter: cleanupMeta.deleteAfterIso,
       });
 
       published += 1;
@@ -1176,11 +1203,11 @@ export async function runInstagramScheduledPublishTick(
         errorMessage: outcome.errorMessage,
       });
     } else {
+      // Retain failed scheduled video for safe retry instead of deleting it prematurely
       if (outcome.errorCode !== 'INSTAGRAM_STAGED_MEDIA_MISSING') {
-        await deleteEphemeralInstagramMediaForJob(
+        await markScheduledMediaFailedRetained(
           lockedJob.userId,
           lockedJob.jobId,
-          undefined,
           options.ephemeralStorageDir
         );
       }

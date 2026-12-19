@@ -5,13 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
-  Loader2,
 } from 'lucide-react';
-import {validateTemporaryMediaUrlClient} from '../services/mediaValidationService';
-import {
-  validateInstagramScheduleMediaUrlViaBackend,
-  type ValidateMediaUrlResult,
-} from '../services/publishingApiService';
 import type {PlatformAccount, PlatformId} from '../types/app';
 import type {
   FacebookContentPayload,
@@ -154,17 +148,6 @@ export function PlatformContentEditors({
     : null;
   const igScheduleMode: 'auto' | 'reminder' =
     instagram.scheduleFallback ?? 'auto';
-  const igClientUrlCheck =
-    instagram.publishAt &&
-    igScheduleMode === 'auto' &&
-    instagram.temporaryMediaUrl?.trim()
-      ? validateTemporaryMediaUrlClient(instagram.temporaryMediaUrl)
-      : null;
-
-  const [isVerifyingIgUrl, setIsVerifyingIgUrl] = useState(false);
-  const [igUrlVerifyResult, setIgUrlVerifyResult] =
-    useState<ValidateMediaUrlResult | null>(null);
-  const [igUrlVerifyError, setIgUrlVerifyError] = useState<string | null>(null);
 
   const updateInstagramScheduleInputs = (
     nextDate: string,
@@ -185,42 +168,6 @@ export function PlatformContentEditors({
         scheduleTimezone: nextTz,
         scheduleFallback: igScheduleMode,
       });
-    }
-  };
-
-  const handleVerifyInstagramMediaUrl = async () => {
-    const rawUrl = instagram.temporaryMediaUrl?.trim() ?? '';
-    const clientCheck = validateTemporaryMediaUrlClient(rawUrl);
-    if (!clientCheck.valid) {
-      setIgUrlVerifyResult(null);
-      setIgUrlVerifyError(
-        clientCheck.reason ?? 'Enter a valid public HTTPS MP4/MOV video URL.'
-      );
-      return;
-    }
-
-    setIsVerifyingIgUrl(true);
-    setIgUrlVerifyError(null);
-    setIgUrlVerifyResult(null);
-    try {
-      const res = await validateInstagramScheduleMediaUrlViaBackend(
-        rawUrl,
-        instagram.publishAt ?? undefined
-      );
-      setIgUrlVerifyResult(res);
-      if (!res.accessible) {
-        setIgUrlVerifyError(
-          res.reason ?? 'Video URL is not reachable or did not return an MP4/MOV stream.'
-        );
-      }
-    } catch (error) {
-      setIgUrlVerifyError(
-        error instanceof Error
-          ? error.message
-          : 'Unable to verify HTTPS video URL with backend.'
-      );
-    } finally {
-      setIsVerifyingIgUrl(false);
     }
   };
 
@@ -713,8 +660,6 @@ export function PlatformContentEditors({
                         const def = getDefaultScheduleInputs(igScheduleTz, 60);
                         updateInstagramScheduleInputs(def.date, def.time, def.timeZone);
                       } else {
-                        setIgUrlVerifyError(null);
-                        setIgUrlVerifyResult(null);
                         onInstagramChange({
                           ...instagram,
                           publishAt: null,
@@ -805,9 +750,9 @@ export function PlatformContentEditors({
                       <button
                         type="button"
                         onClick={() => {
-                          setIgUrlVerifyError(null);
                           onInstagramChange({
                             ...instagram,
+                            temporaryMediaUrl: null,
                             scheduleFallback: 'auto',
                           });
                         }}
@@ -822,10 +767,9 @@ export function PlatformContentEditors({
                       <button
                         type="button"
                         onClick={() => {
-                          setIgUrlVerifyError(null);
-                          setIgUrlVerifyResult(null);
                           onInstagramChange({
                             ...instagram,
+                            temporaryMediaUrl: null,
                             scheduleFallback: 'reminder',
                           });
                         }}
@@ -841,71 +785,12 @@ export function PlatformContentEditors({
                   </div>
 
                   {igScheduleMode === 'auto' ? (
-                    <div className="space-y-1.5">
-                      <label className="block text-[11px] font-semibold text-slate-300">
-                        Optional Public HTTPS MP4/MOV URL (uses selected device video if blank)
-                      </label>
-                      <div className="flex flex-col gap-2 sm:flex-row">
-                        <input
-                          type="url"
-                          value={instagram.temporaryMediaUrl ?? ''}
-                          onChange={(e) => {
-                            setIgUrlVerifyError(null);
-                            setIgUrlVerifyResult(null);
-                            onInstagramChange({
-                              ...instagram,
-                              temporaryMediaUrl: e.target.value,
-                              scheduleFallback: 'auto',
-                            });
-                          }}
-                          placeholder="Leave blank to schedule selected device file, or paste https://..."
-                          className="studio-input h-9 flex-1 rounded-lg px-2.5 text-xs"
-                        />
-                        <button
-                          type="button"
-                          disabled={isVerifyingIgUrl}
-                          onClick={() => void handleVerifyInstagramMediaUrl()}
-                          className="btn-studio-blue inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
-                        >
-                          {isVerifyingIgUrl ? (
-                            <>
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              Checking...
-                            </>
-                          ) : (
-                            'Verify URL'
-                          )}
-                        </button>
-                      </div>
-
-                      {igUrlVerifyError ? (
-                        <p className="text-[11px] font-semibold text-rose-300">
-                          {igUrlVerifyError}
-                        </p>
-                      ) : igUrlVerifyResult?.accessible ? (
-                        <p className="flex items-center gap-1 text-[11px] font-semibold text-emerald-300">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            Verified HTTPS Reel video
-                            {igUrlVerifyResult.contentType
-                              ? ` (${igUrlVerifyResult.contentType})`
-                              : ''}
-                            .
-                            {igUrlVerifyResult.expiryWarning
-                              ? ` Warning: ${igUrlVerifyResult.expiryWarning}`
-                              : ''}
-                          </span>
-                        </p>
-                      ) : igClientUrlCheck && !igClientUrlCheck.valid ? (
-                        <p className="text-[11px] text-amber-200">
-                          {igClientUrlCheck.reason} Leave blank to use your selected device video, or switch to &ldquo;Scheduled Reminder&rdquo;.
-                        </p>
-                      ) : (
-                        <p className="text-[11px] text-slate-400">
-                          Auto Publish stages your selected video &amp; cover and publishes at the scheduled IST/local time automatically. If the free server restarts and clears temporary storage, reopening JEENEX LIVE on this device re-stages and completes it automatically.
-                        </p>
-                      )}
-                    </div>
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-200/95">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                      <span>
+                        JEENEX LIVE automatically uploads your scheduled video to server storage, generates and verifies the temporary HTTPS URL required by Instagram, retains failed posts for retry, and auto-deletes temporary copies 24 hours after successful publishing.
+                      </span>
+                    </p>
                   ) : (
                     <p className="text-[11px] text-cyan-200/90">
                       JEENEX LIVE saves this as a Scheduled Reminder in Content &amp; History so you can trigger one-tap Instagram publishing at your scheduled time.

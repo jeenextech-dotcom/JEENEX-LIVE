@@ -360,6 +360,16 @@ const rawEnvSchema = z.object({
   MEDIA_STORAGE_PROVIDER: z
     .enum(['none', 'external_url'])
     .default('external_url'),
+  MEDIA_STORAGE_DIR: z
+    .string()
+    .optional()
+    .transform((val) => val?.trim() || undefined),
+  MEDIA_STORAGE_QUOTA_BYTES: z
+    .coerce
+    .number()
+    .int()
+    .min(1024)
+    .optional(),
   SCHEDULER_CRON_SECRET: z
     .string()
     .optional()
@@ -407,6 +417,8 @@ export interface AppEnv {
   FACEBOOK_LOGIN_CONFIG_ID?: string;
   FACEBOOK_OAUTH_SCOPES?: string[];
   MEDIA_STORAGE_PROVIDER: 'none' | 'external_url';
+  MEDIA_STORAGE_DIR?: string;
+  MEDIA_STORAGE_QUOTA_BYTES?: number;
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   FFMPEG_PATH?: string;
@@ -465,6 +477,8 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     FACEBOOK_LOGIN_CONFIG_ID: parsed.FACEBOOK_LOGIN_CONFIG_ID,
     FACEBOOK_OAUTH_SCOPES: parsed.FACEBOOK_OAUTH_SCOPES,
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
+    MEDIA_STORAGE_DIR: parsed.MEDIA_STORAGE_DIR,
+    MEDIA_STORAGE_QUOTA_BYTES: parsed.MEDIA_STORAGE_QUOTA_BYTES,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
     FFMPEG_PATH: parsed.FFMPEG_PATH,

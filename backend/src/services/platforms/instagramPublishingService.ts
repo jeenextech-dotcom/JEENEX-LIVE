@@ -100,6 +100,26 @@ function mapMetaApiErrorOutcome(
     };
   }
 
+  if (
+    status === 429 ||
+    status >= 500 ||
+    code === 1 ||
+    code === 2 ||
+    code === 4 ||
+    code === 17 ||
+    code === 32 ||
+    code === 613
+  ) {
+    return {
+      platform: 'instagram',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'INSTAGRAM_GRAPH_TEMPORARY_ERROR',
+      errorMessage: `Meta Graph API is temporarily unavailable (${message}). Safe automatic retry will run shortly.`,
+    };
+  }
+
   return {
     platform: 'instagram',
     status: 'failed',

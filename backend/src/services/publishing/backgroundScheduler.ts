@@ -1,4 +1,5 @@
 import {logger} from '../../utils/logger.js';
+import {cleanupUnusedOrDueMedia} from '../media/ephemeralMediaRelayService.js';
 import {
   runInstagramScheduledPublishTick,
   type ScheduledTickSummary,
@@ -80,6 +81,7 @@ export function startInstagramBackgroundScheduler(
       try {
         lastTickAtMs = Date.now();
         const result = await runTick();
+        await cleanupUnusedOrDueMedia().catch(() => 0);
         lastLoggedErrorMessage = null;
         if (result.scanned > 0 || result.published > 0 || result.failed > 0) {
           logger.info('Background Instagram scheduler tick processed jobs', {

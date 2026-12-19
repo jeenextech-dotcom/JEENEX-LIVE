@@ -16,9 +16,12 @@ import {AppError, NotFoundError} from '../../utils/errors.js';
 import {
   EPHEMERAL_MEDIA_TTL_MS,
   INSTAGRAM_MAX_MEDIA_BYTES,
+  POST_PUBLISH_CLEANUP_DELAY_MS,
   buildEphemeralInstagramDeliveryUrl,
   deleteEphemeralInstagramMediaForJob,
   getStagedEphemeralMediaForJob,
+  markScheduledMediaFailedRetained,
+  markScheduledMediaPublishedForDelayedCleanup,
   resolvePublicBackendHttpsOrigin,
 } from '../media/ephemeralMediaRelayService.js';
 import type {FacebookConnectionStore} from '../platforms/facebookOAuthService.js';
@@ -1249,13 +1252,46 @@ export async function publishStagedInstagramMedia(
             : {}),
         }
       );
-    } finally {
-      await deleteEphemeralInstagramMediaForJob(
-        userId,
-        jobId,
-        undefined,
-        options.ephemeralStorageDir
-      );
+      if (job.scheduleMode === 'scheduled') {
+        if (outcome.status === 'published') {
+          await markScheduledMediaPublishedForDelayedCleanup(
+            userId,
+            jobId,
+            Date.now(),
+            POST_PUBLISH_CLEANUP_DELAY_MS,
+            options.ephemeralStorageDir
+          );
+        } else {
+          await markScheduledMediaFailedRetained(
+            userId,
+            jobId,
+            options.ephemeralStorageDir
+          );
+        }
+      } else {
+        await deleteEphemeralInstagramMediaForJob(
+          userId,
+          jobId,
+          undefined,
+          options.ephemeralStorageDir
+        );
+      }
+    } catch (adapterErr) {
+      if (job.scheduleMode === 'scheduled') {
+        await markScheduledMediaFailedRetained(
+          userId,
+          jobId,
+          options.ephemeralStorageDir
+        );
+      } else {
+        await deleteEphemeralInstagramMediaForJob(
+          userId,
+          jobId,
+          undefined,
+          options.ephemeralStorageDir
+        );
+      }
+      throw adapterErr;
     }
 
     const now = new Date().toISOString();
@@ -1339,12 +1375,20 @@ export async function failInstagramClientUpload(
     throw new NotFoundError('Publishing job was not found.');
   }
 
-  await deleteEphemeralInstagramMediaForJob(
-    userId,
-    jobId,
-    undefined,
-    options.ephemeralStorageDir
-  );
+  if (job.scheduleMode === 'scheduled') {
+    await markScheduledMediaFailedRetained(
+      userId,
+      jobId,
+      options.ephemeralStorageDir
+    );
+  } else {
+    await deleteEphemeralInstagramMediaForJob(
+      userId,
+      jobId,
+      undefined,
+      options.ephemeralStorageDir
+    );
+  }
 
   if (isPlatformAlreadyCompleted(job, 'instagram')) {
     return job;

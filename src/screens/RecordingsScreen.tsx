@@ -717,14 +717,25 @@ export function RecordingsScreen({
                 ) : (
                   <div className="space-y-2.5 pt-1">
                     {canDownloadSelected && (
-                      <button
-                        type="button"
-                        onClick={() => void handleDownloadRecording(selectedRecording)}
-                        className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold uppercase tracking-wide cursor-pointer"
-                      >
-                        <Download className="h-4 w-4" aria-hidden="true" />
-                        Download (16:9)
-                      </button>
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadRecording(selectedRecording)}
+                          className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-4 text-sm font-extrabold uppercase tracking-wide cursor-pointer"
+                        >
+                          <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Download (16:9)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(selectedRecording.id)}
+                          aria-label={`Remove Video ${selectedRecording.title}`}
+                          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/15 px-4 text-sm font-extrabold uppercase tracking-wide text-rose-100 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          <span>Remove Video</span>
+                        </button>
+                      </div>
                     )}
 
                     <div className="grid grid-cols-3 gap-2">

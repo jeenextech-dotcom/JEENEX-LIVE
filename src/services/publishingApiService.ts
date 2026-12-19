@@ -577,6 +577,32 @@ export async function validateInstagramScheduleMediaUrlViaBackend(
   return json.data;
 }
 
+export async function fetchCloudStorageUsageViaBackend(
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<import('./instagramService').CloudStorageUsage | null> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) {
+    return null;
+  }
+  try {
+    const response = await fetch(`${baseUrl}/api/v1/publishing/storage/usage`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    });
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      success?: boolean;
+      data?: import('./instagramService').CloudStorageUsage;
+    };
+    return json.success && json.data ? json.data : null;
+  } catch {
+    return null;
+  }
+}
+
 function toWireInstagramContent(
   content: InstagramContentPayload
 ): Omit<
@@ -1864,7 +1890,7 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         );
       }
       try {
-        await uploadVideoFileToInstagramRelay({
+        const stagedResult = await uploadVideoFileToInstagramRelay({
           backendBaseUrl: baseUrl!,
           jobId: igJob.jobId,
           idToken: idToken!,
@@ -1872,7 +1898,15 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           fileName: videoFile.name || params.videoFileReference.fileName,
           mimeType: videoFile.type || params.videoFileReference.mimeType,
           purpose: 'schedule',
+          onProgress: params.onInstagramProgress,
         });
+
+        if (stagedResult.deliveryReady === false) {
+          throw new Error(
+            stagedResult.deliveryWarning ||
+              'Backend public HTTPS URL (BACKEND_URL / RENDER_EXTERNAL_URL) is not configured for Instagram automatic scheduling.'
+          );
+        }
 
         if (thumbnailFile) {
           try {

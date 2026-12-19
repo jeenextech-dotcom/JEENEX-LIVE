@@ -10,8 +10,12 @@ import {
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
 import {
+  buildEphemeralInstagramDeliveryUrl,
+  cleanupUnusedOrDueMedia,
   EPHEMERAL_MEDIA_TTL_MS,
+  getCloudStorageUsage,
   openEphemeralMediaForDelivery,
+  POST_PUBLISH_CLEANUP_DELAY_MS,
   stageEphemeralInstagramCoverImage,
   stageEphemeralInstagramVideoStream,
 } from '../../services/media/ephemeralMediaRelayService.js';
@@ -385,6 +389,23 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
+  router.get(
+    '/storage/usage',
+    authMiddleware,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        await cleanupUnusedOrDueMedia({storageDir: deps.ephemeralStorageDir}).catch(() => 0);
+        const usage = await getCloudStorageUsage({
+          userId: req.authUser!.uid,
+          storageDir: deps.ephemeralStorageDir,
+        });
+        sendSuccess(req, res, usage);
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
   router.post(
     '/validate',
     authMiddleware,
@@ -503,6 +524,10 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           {
             store,
             verifyMediaUrlAccessibility,
+            ephemeralStorageDir: deps.ephemeralStorageDir,
+            publicRelayOrigin: deps.publicRelayOrigin,
+            mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
           }
         );
         sendSuccess(req, res, {job}, 201);
@@ -584,6 +609,10 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           {
             store,
             verifyMediaUrlAccessibility,
+            ephemeralStorageDir: deps.ephemeralStorageDir,
+            publicRelayOrigin: deps.publicRelayOrigin,
+            mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
           }
         );
         sendSuccess(req, res, {job});
@@ -608,6 +637,10 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           {
             store,
             verifyMediaUrlAccessibility,
+            ephemeralStorageDir: deps.ephemeralStorageDir,
+            publicRelayOrigin: deps.publicRelayOrigin,
+            mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
           }
         );
         sendSuccess(req, res, {job});
@@ -1226,14 +1259,14 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           purposeParam === 'schedule' ||
           (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
         const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
-        const maxScheduleTtlMs = 14 * 24 * 60 * 60 * 1000;
+        const maxScheduleTtlMs = 30 * 24 * 60 * 60 * 1000;
         const ttlMs = isScheduleStaging
           ? Number.isFinite(scheduledMs)
             ? Math.min(
                 maxScheduleTtlMs,
                 Math.max(
                   EPHEMERAL_MEDIA_TTL_MS,
-                  scheduledMs - Date.now() + 2 * 60 * 60 * 1000
+                  scheduledMs - Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS
                 )
               )
             : maxScheduleTtlMs
@@ -1254,7 +1287,41 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           }
         );
 
-        sendSuccess(req, res, staged, 201);
+        let deliveryReady = false;
+        let deliveryWarning: string | null = null;
+        try {
+          buildEphemeralInstagramDeliveryUrl({
+            mediaId: staged.mediaId,
+            token: 'verify_origin_only',
+            publicOrigin: deps.publicRelayOrigin,
+            mediaRoutePrefix: deps.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: deps.allowInsecureRelayForTest,
+          });
+          deliveryReady = true;
+        } catch (originErr) {
+          deliveryWarning =
+            originErr instanceof Error
+              ? originErr.message
+              : 'Public HTTPS backend origin is not configured yet.';
+        }
+
+        const storageUsage = await getCloudStorageUsage({
+          userId: req.authUser!.uid,
+          storageDir: deps.ephemeralStorageDir,
+        }).catch(() => null);
+
+        sendSuccess(
+          req,
+          res,
+          {
+            ...staged,
+            deliveryReady,
+            ...(deliveryWarning ? {deliveryWarning} : {}),
+            postPublishCleanupDelayHours: 24,
+            ...(storageUsage ? {storageUsage} : {}),
+          },
+          201
+        );
       } catch (error) {
         next(error);
       }
@@ -1308,14 +1375,14 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           purposeParam === 'schedule' ||
           (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
         const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
-        const maxScheduleTtlMs = 14 * 24 * 60 * 60 * 1000;
+        const maxScheduleTtlMs = 30 * 24 * 60 * 60 * 1000;
         const ttlMs = isScheduleStaging
           ? Number.isFinite(scheduledMs)
             ? Math.min(
                 maxScheduleTtlMs,
                 Math.max(
                   EPHEMERAL_MEDIA_TTL_MS,
-                  scheduledMs - Date.now() + 2 * 60 * 60 * 1000
+                  scheduledMs - Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS
                 )
               )
             : maxScheduleTtlMs

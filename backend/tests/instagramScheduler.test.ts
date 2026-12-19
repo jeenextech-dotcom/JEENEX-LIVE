@@ -12,6 +12,9 @@ import {createPublishRouter} from '../src/routes/v1/publish.js';
 import {encryptToken} from '../src/security/tokenEncryption.js';
 import {
   cleanupOrphanedEphemeralRelayDirectory,
+  cleanupUnusedOrDueMedia,
+  getCloudStorageUsage,
+  POST_PUBLISH_CLEANUP_DELAY_MS,
   resetEphemeralMediaStoreForTests,
 } from '../src/services/media/ephemeralMediaRelayService.js';
 import {
@@ -1333,7 +1336,17 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
           body: Buffer.from('000000206674797069736f6d', 'hex'),
         }
       );
-      assert.equal(stageVidRes.status, 201);
+      const stageVidJson = (await stageVidRes.json()) as {
+        data: {
+          mediaId: string;
+          deliveryReady?: boolean;
+          postPublishCleanupDelayHours?: number;
+          storageUsage?: {usedBytes: number; fileCount: number; quotaBytes: number};
+        };
+      };
+      assert.equal(stageVidJson.data.deliveryReady, true);
+      assert.equal(stageVidJson.data.postPublishCleanupDelayHours, 24);
+      assert.ok((stageVidJson.data.storageUsage?.usedBytes ?? 0) > 0);
 
       const stageCoverRes = await fetch(
         `${relayConfig.origin}/api/v1/test-local-sched/jobs/${encodeURIComponent(jobId)}/instagram/thumbnail?purpose=schedule`,
@@ -1372,11 +1385,63 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
       assert.equal(tickJson.data.published, 1);
       assert.ok(capturedVideoUrl?.includes('/media/ig/'));
       assert.ok(capturedCoverUrl?.includes('/media/ig/'));
+
+      // Published media must be RETAINED for 24 hours after successful publish (NOT deleted immediately)
       assert.equal(
         (await fs.promises.readdir(localTempDir)).length,
-        0,
-        'Published local scheduled media must be cleaned up'
+        2,
+        'Published scheduled media (video + cover) must be retained for 24 hours before cleanup'
       );
+
+      const usageBefore24h = await getCloudStorageUsage({
+        userId: 'user-ig-1',
+        storageDir: localTempDir,
+      });
+      assert.equal(usageBefore24h.pendingCleanupCount, 2);
+      assert.ok(usageBefore24h.usedBytes > 0);
+      assert.equal(usageBefore24h.quotaBytes, 10 * 1024 * 1024 * 1024);
+
+      // Cleanup at +23 hours must NOT delete published media
+      const earlyCleanupCount = await cleanupUnusedOrDueMedia({
+        storageDir: localTempDir,
+        nowMs: Date.now() + 23 * 60 * 60 * 1000,
+      });
+      assert.equal(earlyCleanupCount, 0, 'Must NOT delete published scheduled video before 24 hours');
+      assert.equal((await fs.promises.readdir(localTempDir)).length, 2);
+
+      // Cleanup at +24 hours + 1 min MUST delete published media and update storage usage to 0
+      const dueCleanupCount = await cleanupUnusedOrDueMedia({
+        storageDir: localTempDir,
+        nowMs: Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS + 60_000,
+      });
+      assert.equal(dueCleanupCount, 2, 'Must auto-delete published media 24 hours after publishing');
+      assert.equal((await fs.promises.readdir(localTempDir)).length, 0);
+
+      const usageAfter24h = await getCloudStorageUsage({
+        userId: 'user-ig-1',
+        storageDir: localTempDir,
+      });
+      assert.equal(usageAfter24h.usedBytes, 0);
+      assert.equal(usageAfter24h.pendingCleanupCount, 0);
+
+      // 4b. GET /storage/usage endpoint must require auth and return quota summary
+      const unauthUsage = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/storage/usage`
+      );
+      assert.equal(unauthUsage.status, 401);
+      const authUsage = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/storage/usage`,
+        {headers: {Authorization: 'Bearer creator-a'}}
+      );
+      assert.equal(authUsage.status, 200);
+      const authUsageJson = (await authUsage.json()) as {
+        success: boolean;
+        data: {quotaBytes: number; postPublishCleanupDelayHours: number; usedBytes: number};
+      };
+      assert.equal(authUsageJson.success, true);
+      assert.equal(authUsageJson.data.quotaBytes, 10 * 1024 * 1024 * 1024);
+      assert.equal(authUsageJson.data.postPublishCleanupDelayHours, 24);
+      assert.equal(authUsageJson.data.usedBytes, 0);
 
       // 5. Missing staged files on tick fail fast with INSTAGRAM_STAGED_MEDIA_MISSING
       const missingJob = await createInstagramScheduledJob(
@@ -1415,6 +1480,76 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
       assert.equal(missingTick.failed, 1);
       assert.equal(missingTick.outcomes[0]?.errorCode, 'INSTAGRAM_STAGED_MEDIA_MISSING');
       assert.equal(missingTick.retried, 0);
+
+      // 6. Terminal failure on a staged scheduled video MUST retain the file for retry
+      const failJob = await createInstagramScheduledJob(
+        {
+          ...buildSampleInstagramJobInput({
+            scheduledAt: futureAt,
+            temporaryMediaUrl: null,
+            instagramScheduleFallback: 'auto',
+            idempotencyKey: 'local-sched-fail-retain',
+          }),
+          videoFileReference: {
+            fileName: 'retain_on_fail.mp4',
+            mimeType: 'video/mp4',
+            fileSizeBytes: 12,
+            durationSeconds: 15,
+            width: 1080,
+            height: 1920,
+            aspectRatio: '9:16',
+            storageProvider: 'local_device_reference',
+            deviceMediaId: 'dev_vid_fail_retain',
+            temporaryMediaUrl: null,
+          },
+        },
+        {store: localStore}
+      );
+      const stageFailRes = await fetch(
+        `${relayConfig.origin}/api/v1/test-local-sched/jobs/${encodeURIComponent(failJob.jobId)}/instagram/media?purpose=schedule`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer creator-a',
+            'Content-Type': 'video/mp4',
+            'X-File-Name': 'retain_on_fail.mp4',
+          },
+          body: Buffer.from('000000206674797069736f6d', 'hex'),
+        }
+      );
+      assert.equal(stageFailRes.status, 201);
+      failJob.scheduledAt = new Date(Date.now() - 10_000).toISOString();
+      await localStore.saveJob(failJob);
+
+      const failTick = await runInstagramScheduledPublishTick({
+        store: localStore,
+        ephemeralStorageDir: localTempDir,
+        publicRelayOrigin: relayConfig.origin,
+        mediaRelayRoutePrefix: '/api/v1/test-local-sched',
+        allowInsecureRelayForTest: true,
+        instagramAdapter: async () => ({
+          platform: 'instagram',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'INSTAGRAM_OAUTH_TOKEN_EXPIRED',
+          errorMessage: 'Simulated expired token',
+        }),
+      });
+      assert.equal(failTick.failed, 1);
+
+      // Even 48 hours later, failed retained video MUST NOT be auto-deleted
+      const sweptAfter48h = await cleanupUnusedOrDueMedia({
+        storageDir: localTempDir,
+        nowMs: Date.now() + 48 * 60 * 60 * 1000,
+      });
+      assert.equal(sweptAfter48h, 0, 'Failed scheduled video must be retained for retry');
+      const retainUsage = await getCloudStorageUsage({
+        userId: 'user-ig-1',
+        storageDir: localTempDir,
+      });
+      assert.equal(retainUsage.failedRetainedCount, 1);
+      assert.ok(retainUsage.usedBytes > 0);
     } finally {
       resetEphemeralMediaStoreForTests();
       await fs.promises.rm(localTempDir, {recursive: true, force: true});

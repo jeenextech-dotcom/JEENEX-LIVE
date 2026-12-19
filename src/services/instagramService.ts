@@ -37,11 +37,30 @@ export interface InstagramUploadProgress {
   message: string;
 }
 
+export interface CloudStorageUsage {
+  usedBytes: number;
+  userUsedBytes: number;
+  quotaBytes: number;
+  remainingBytes: number;
+  fileCount: number;
+  userFileCount: number;
+  stagedScheduledCount: number;
+  pendingCleanupCount: number;
+  failedRetainedCount: number;
+  postPublishCleanupDelayHours: number;
+  storageBackend: 'configured_dir' | 'local_relay_disk';
+  configuredDir: boolean;
+}
+
 export interface InstagramMediaUploadResult {
   status: number;
   mediaId?: string;
   mimeType?: string;
   fileSizeBytes?: number;
+  deliveryReady?: boolean;
+  deliveryWarning?: string;
+  postPublishCleanupDelayHours?: number;
+  storageUsage?: CloudStorageUsage;
   errorMessage?: string;
 }
 
@@ -100,6 +119,10 @@ export function createInstagramBrowserXhrTransport(
                   mediaId?: string;
                   mimeType?: string;
                   fileSizeBytes?: number;
+                  deliveryReady?: boolean;
+                  deliveryWarning?: string;
+                  postPublishCleanupDelayHours?: number;
+                  storageUsage?: CloudStorageUsage;
                 };
               };
               resolve({
@@ -107,6 +130,10 @@ export function createInstagramBrowserXhrTransport(
                 mediaId: json.data?.mediaId,
                 mimeType: json.data?.mimeType,
                 fileSizeBytes: json.data?.fileSizeBytes,
+                deliveryReady: json.data?.deliveryReady,
+                deliveryWarning: json.data?.deliveryWarning,
+                postPublishCleanupDelayHours: json.data?.postPublishCleanupDelayHours,
+                storageUsage: json.data?.storageUsage,
               });
               return;
             } catch {
@@ -145,7 +172,14 @@ export async function uploadVideoFileToInstagramRelay(params: {
   onProgress?: (progress: InstagramUploadProgress) => void;
   transport?: InstagramUploadTransport;
   retryDelayMs?: number;
-}): Promise<{mediaId: string; totalBytes: number}> {
+}): Promise<{
+  mediaId: string;
+  totalBytes: number;
+  deliveryReady?: boolean;
+  deliveryWarning?: string;
+  postPublishCleanupDelayHours?: number;
+  storageUsage?: CloudStorageUsage;
+}> {
   const totalBytes = params.file.size;
   if (totalBytes <= 0) {
     throw new Error('Selected video file is empty (0 bytes) and cannot be published to Instagram.');
@@ -210,9 +244,20 @@ export async function uploadVideoFileToInstagramRelay(params: {
           percent: 100,
           bytesUploaded: totalBytes,
           totalBytes,
-          message: 'Ready for Instagram Reel publishing...',
+          message:
+            response.deliveryReady === false
+              ? response.deliveryWarning ||
+                'Video staged, waiting for backend public HTTPS origin.'
+              : 'Ready for Instagram Reel auto-publishing...',
         });
-        return {mediaId: response.mediaId, totalBytes};
+        return {
+          mediaId: response.mediaId,
+          totalBytes,
+          deliveryReady: response.deliveryReady,
+          deliveryWarning: response.deliveryWarning,
+          postPublishCleanupDelayHours: response.postPublishCleanupDelayHours,
+          storageUsage: response.storageUsage,
+        };
       }
 
       if (
