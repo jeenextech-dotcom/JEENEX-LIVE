@@ -2437,7 +2437,7 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 right-5 z-50 rounded-xl border border-cyan-400/35 bg-[#071330]/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-md"
+            className="fixed bottom-5 right-5 z-50 rounded-xl border border-[#FF6A00]/60 bg-[#0A162E] px-4 py-2.5 text-xs font-semibold text-white shadow-2xl"
           >
             {toastMessage}
           </div>
@@ -2705,7 +2705,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-16 right-4 z-50 rounded-xl border border-cyan-400/35 bg-[#071330]/95 px-4 py-2.5 text-xs font-semibold text-white shadow-2xl backdrop-blur-md lg:bottom-5 lg:right-6"
+          className="fixed bottom-16 right-4 z-50 rounded-xl border border-[#FF6A00]/60 bg-[#0A162E] px-4 py-2.5 text-xs font-semibold text-white shadow-2xl lg:bottom-5 lg:right-6"
         >
           {toastMessage}
         </div>

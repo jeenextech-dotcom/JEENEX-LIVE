@@ -10,6 +10,7 @@ import {
 } from '../../middleware/firebaseAuth.js';
 import {validateRequest} from '../../middleware/validateRequest.js';
 import {
+  assertPersistentStorageReadyForSchedule,
   buildEphemeralInstagramDeliveryUrl,
   cleanupUnusedOrDueMedia,
   EPHEMERAL_MEDIA_TTL_MS,
@@ -507,6 +508,15 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     async (req: Request, res: Response, next: NextFunction) => {
       try {
         const body = req.body as z.infer<typeof scheduleJobPayloadSchema>;
+        const needsPersistentUpload =
+          body.instagramScheduleFallback !== 'reminder' &&
+          !body.videoFileReference.temporaryMediaUrl?.trim() &&
+          body.videoFileReference.storageProvider === 'local_device_reference';
+        if (needsPersistentUpload) {
+          assertPersistentStorageReadyForSchedule({
+            storageDir: deps.ephemeralStorageDir,
+          });
+        }
         const job = await createInstagramScheduledJob(
           {
             userId: req.authUser!.uid,
@@ -1510,7 +1520,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           return;
         }
 
-        const stream = opened.createStream();
+        const stream = await opened.createStream();
         const cleanup = () => {
           stream.destroy();
         };

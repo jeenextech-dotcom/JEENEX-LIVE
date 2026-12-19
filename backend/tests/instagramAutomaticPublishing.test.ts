@@ -103,6 +103,21 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
 
   let mockConnection: PlatformConnectionDoc;
 
+  const listMediaFiles = async (dir: string): Promise<string[]> => {
+    const entries = await fs.promises.readdir(dir, {withFileTypes: true});
+    return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+  };
+
+  const listSidecarFiles = async (dir: string): Promise<string[]> => {
+    const metaDir = path.join(dir, '.meta');
+    try {
+      const entries = await fs.promises.readdir(metaDir, {withFileTypes: true});
+      return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
+    } catch {
+      return [];
+    }
+  };
+
   before(async () => {
     tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'jeenex-ig-test-'));
     process.env.NODE_ENV = 'test';
@@ -410,9 +425,10 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     );
     assert.equal(unauthorizedPublish.status, 404);
 
-    // Temp file must exist before publish runs
-    const stagedFilesBefore = await fs.promises.readdir(tempDir);
+    // Temp file and sidecar metadata must exist before publish runs
+    const stagedFilesBefore = await listMediaFiles(tempDir);
     assert.equal(stagedFilesBefore.length, 1);
+    assert.equal((await listSidecarFiles(tempDir)).length, 1);
 
     // 3. Trigger Meta Reels publish -> verify HEAD/Range/GET delivery -> verify immediate deletion
     const pubRes = await fetch(
@@ -452,9 +468,10 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     assert.equal(metaFetchedByteLength, SAMPLE_VIDEO_BYTES.length);
     assert.ok(capturedVideoUrlSentToMeta.includes('/api/v1/test-ig/media/ig/igm_'));
 
-    // Temp file MUST be deleted immediately after publish
-    const stagedFilesAfter = await fs.promises.readdir(tempDir);
+    // Temp file and sidecar metadata MUST be deleted immediately after publish
+    const stagedFilesAfter = await listMediaFiles(tempDir);
     assert.equal(stagedFilesAfter.length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
 
     // Subsequent fetch to previously used signed URL must fail cleanly (404)
     const afterFetch = await fetch(capturedVideoUrlSentToMeta);
@@ -556,8 +573,9 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
       )
     );
 
-    // Temp file MUST be deleted immediately even on failure
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    // Temp file and sidecar metadata MUST be deleted immediately even on failure
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
 
     // Retry cleanly and succeed
     nextMetaScenario = 'success';
@@ -603,7 +621,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
       data: {job: {platformStatuses: {instagram: string}}};
     };
     assert.equal(retryPubJson.data.job.platformStatuses.instagram, 'published');
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
   });
 
   it('rejects wrong capability tokens (403), invalid byte ranges (416), and expires stale relay files automatically', async () => {
@@ -669,7 +688,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
       ttlMs: 35_000,
     });
     assert.equal(removed, 1);
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
   });
 
   it('resolves BACKEND_URL or RENDER_EXTERNAL_URL strictly as HTTPS in production and cleans up orphaned files on restart', async () => {
@@ -714,10 +734,11 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
       },
       {storageDir: tempDir}
     );
-    assert.equal((await fs.promises.readdir(tempDir)).length, 1);
+    assert.equal((await listMediaFiles(tempDir)).length, 1);
     const cleaned = await cleanupOrphanedEphemeralRelayDirectory(tempDir);
     assert.equal(cleaned, 1);
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
   });
 
   it('handles concurrent Instagram uploads across distinct jobs and blocks duplicate concurrent publish on the same job (409)', async () => {
@@ -787,7 +808,7 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     };
 
     const [jobA, jobB] = await Promise.all([makeJob('concurrent_a'), makeJob('concurrent_b')]);
-    assert.equal((await fs.promises.readdir(tempDir)).length, 2);
+    assert.equal((await listMediaFiles(tempDir)).length, 2);
 
     // Concurrent publish of two distinct jobs both succeed cleanly
     const [resA, resB] = await Promise.all([
@@ -806,7 +827,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     const jsonB = (await resB.json()) as {data: {job: {platformStatuses: {instagram: string}}}};
     assert.equal(jsonA.data.job.platformStatuses.instagram, 'published');
     assert.equal(jsonB.data.job.platformStatuses.instagram, 'published');
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
 
     // Duplicate concurrent publish on the exact same job returns 409 conflict without double posting
     const jobC = await makeJob('concurrent_dup');
@@ -822,7 +844,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     ]);
     const statuses = [firstC.status, secondC.status].sort((a, b) => a - b);
     assert.deepEqual(statuses, [200, 409]);
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
   });
 
   it('stages Instagram JPEG cover via /instagram/thumbnail, forwards cover_url to Meta, and cleans up both video and cover', async () => {
@@ -911,7 +934,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
       }
     );
     assert.equal(uploadCoverRes.status, 201);
-    assert.equal((await fs.promises.readdir(tempDir)).length, 2);
+    assert.equal((await listMediaFiles(tempDir)).length, 2);
+    assert.equal((await listSidecarFiles(tempDir)).length, 2);
 
     const pubRes = await fetch(
       `${baseUrl}/api/v1/test-ig/jobs/${encodeURIComponent(jobId)}/instagram/publish`,
@@ -922,7 +946,8 @@ describe('Automatic Ephemeral Instagram Reels Upload & HTTPS Relay', () => {
     );
     assert.equal(pubRes.status, 200);
     assert.ok(capturedCoverUrlSentToMeta?.includes('/media/ig/'));
-    assert.equal((await fs.promises.readdir(tempDir)).length, 0);
+    assert.equal((await listMediaFiles(tempDir)).length, 0);
+    assert.equal((await listSidecarFiles(tempDir)).length, 0);
   });
 
   it('honestly skips Facebook Reel custom thumbnails and catches HTTP 200 {success: false} on Facebook thumbnail uploads', async () => {

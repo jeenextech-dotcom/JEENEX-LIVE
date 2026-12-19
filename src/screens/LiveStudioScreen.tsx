@@ -261,15 +261,50 @@ export function LiveStudioScreen({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Compact Glowing Live Studio Banner */}
+      <section className="studio-hero-banner rounded-[22px] p-4 sm:px-5 sm:py-4">
+        <img
+          src="/src/assets/images/broadcast_talk_desk_1796795143829.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-26 mix-blend-screen"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 right-8 h-24 w-44 rounded-full bg-[#FF6A00]/42 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF3B30] to-[#FF6A00] text-white shadow-[0_0_20px_rgba(255,75,30,0.5)]">
+              <Radio className="h-5.5 w-5.5" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-lg font-extrabold text-white sm:text-xl">
+                Live <span className="text-[#FFB020]">Studio</span>
+              </h2>
+              <p className="text-xs text-slate-200/85">
+                Multi-platform live broadcast setup
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <PlatformIcon platform="youtube" size="sm" />
+            <PlatformIcon platform="facebook" size="sm" />
+            <PlatformIcon platform="instagram" size="sm" />
+          </div>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
         {/* Left/Top: Real Camera Preview & Hardware Controls */}
         <div className="space-y-4 lg:col-span-7">
           <div className="studio-glass overflow-hidden rounded-2xl">
             {/* Top Preview Bar */}
-            <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-3 text-white">
+            <div className="flex items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#0A162E] px-4 py-3 text-white">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935]/90 px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-white">
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-white">
                   <Radio className="h-3 w-3" aria-hidden="true" />
                   Studio Standby
                 </span>
@@ -281,14 +316,14 @@ export function LiveStudioScreen({
                       cameraFacing: config.cameraFacing === 'front' ? 'back' : 'front',
                     })
                   }
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3 text-xs font-semibold text-white hover:bg-white/20 cursor-pointer"
                 >
-                  <RefreshCw className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                  <RefreshCw className="h-3.5 w-3.5 text-[#FF8A00]" aria-hidden="true" />
                   {config.cameraFacing === 'front' ? 'Front Lens' : 'Rear Lens'}
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 font-mono text-xs text-cyan-300 tabular-nums">
+              <div className="flex items-center gap-2 font-mono text-xs text-slate-200 tabular-nums">
                 <span>{config.aspectRatio}</span>
                 <span aria-hidden="true">·</span>
                 <span>{config.resolution}</span>
@@ -416,7 +451,7 @@ export function LiveStudioScreen({
             </div>
 
             {/* Hardware Controls Bar */}
-            <div className="grid grid-cols-2 gap-2.5 border-t border-white/10 bg-[#050D22]/85 p-4 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 border-t border-[#E2E8F0] bg-[#F8FAFC] p-4 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() =>
@@ -424,13 +459,13 @@ export function LiveStudioScreen({
                 }
                 className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                   config.micEnabled
-                    ? 'border-cyan-400/30 bg-white/5 text-white hover:bg-white/10'
-                    : 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                    ? 'border-[#CBD5E1] bg-white text-[#0A162E] hover:bg-slate-50'
+                    : 'border-rose-300 bg-rose-50 text-rose-700'
                 }`}
               >
                 {config.micEnabled ? (
                   <>
-                    <Mic className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                    <Mic className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                     Mic ON
                   </>
                 ) : (
@@ -448,13 +483,13 @@ export function LiveStudioScreen({
                 }
                 className={`flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                   config.cameraEnabled
-                    ? 'border-cyan-400/30 bg-white/5 text-white hover:bg-white/10'
-                    : 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                    ? 'border-[#CBD5E1] bg-white text-[#0A162E] hover:bg-slate-50'
+                    : 'border-rose-300 bg-rose-50 text-rose-700'
                 }`}
               >
                 {config.cameraEnabled ? (
                   <>
-                    <Camera className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                    <Camera className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                     Cam ON
                   </>
                 ) : (
@@ -473,9 +508,9 @@ export function LiveStudioScreen({
                     cameraFacing: config.cameraFacing === 'front' ? 'back' : 'front',
                   })
                 }
-                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-semibold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
               >
-                <Video className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                <Video className="h-4 w-4 text-[#0A162E]" aria-hidden="true" />
                 {config.cameraFacing === 'front' ? 'Front' : 'Back'}
               </button>
 
@@ -503,8 +538,8 @@ export function LiveStudioScreen({
           <div className="studio-glass rounded-2xl p-4 space-y-4">
             <div>
               <div className="mb-2 flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-white">Live Aspect Ratio</p>
-                <span className="text-[11px] text-slate-400">
+                <p className="text-xs font-bold text-[#0A162E]">Live Aspect Ratio</p>
+                <span className="text-[11px] text-[#64748B]">
                   {config.aspectRatio === '9:16' ? 'Vertical mobile feed' : 'Widescreen HD feed'}
                 </span>
               </div>
@@ -523,8 +558,8 @@ export function LiveStudioScreen({
                       onClick={() => onUpdateConfig({...config, aspectRatio: opt.value})}
                       className={`min-h-[42px] rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                         active
-                          ? 'border-[#FF6A00] bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white'
-                          : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                          ? 'border-[#FF6A00] bg-[#FF6A00] text-white shadow-sm'
+                          : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] hover:bg-slate-100 hover:text-[#0A162E]'
                       }`}
                     >
                       {opt.label}
@@ -535,7 +570,7 @@ export function LiveStudioScreen({
             </div>
 
             <div>
-              <p className="mb-2 text-xs font-bold text-white">Video Quality</p>
+              <p className="mb-2 text-xs font-bold text-[#0A162E]">Video Quality</p>
               <div className="grid grid-cols-3 gap-2">
                 {(
                   ['Standard (SD)', 'High (HD)', 'Ultra (Full HD)'] as VideoQualityOption[]
@@ -548,8 +583,8 @@ export function LiveStudioScreen({
                       onClick={() => onUpdateConfig({...config, quality: q})}
                       className={`min-h-[42px] rounded-xl border px-2 text-xs font-semibold transition-colors cursor-pointer ${
                         active
-                          ? 'border-cyan-400 bg-gradient-to-r from-[#0D6EFD] to-[#0099FF] text-white'
-                          : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                          ? 'border-[#0A162E] bg-[#0A162E] text-white shadow-sm'
+                          : 'border-[#CBD5E1] bg-[#F8FAFC] text-[#475569] hover:bg-slate-100 hover:text-[#0A162E]'
                       }`}
                     >
                       {q}
@@ -564,25 +599,25 @@ export function LiveStudioScreen({
           <div
             className={`studio-glass rounded-2xl p-4 space-y-3.5 transition-colors ${
               dualConfig.enabled
-                ? 'border-amber-400/80 shadow-[0_0_24px_rgba(255,152,0,0.18)]'
-                : 'border-white/10'
+                ? 'border-[#FF6A00] ring-1 ring-[#FF6A00]/25'
+                : 'border-[#E2E8F0]'
             }`}
           >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-start gap-3 min-w-0">
-                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FF6A00]/12 text-[#FF6A00]">
                   <Video className="h-5 w-5" aria-hidden="true" />
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-bold text-white">
+                    <h3 className="text-sm font-bold text-[#0A162E]">
                       Dual Format Recording (16:9)
                     </h3>
-                    <span className="text-[11px] font-semibold text-cyan-300">
+                    <span className="text-[11px] font-semibold text-[#FF6A00]">
                       Optional
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-300">
+                  <p className="mt-0.5 text-xs text-[#64748B]">
                     Live {config.aspectRatio} के साथ Full 16:9 Video भी रिकॉर्ड करें
                   </p>
                 </div>
@@ -596,13 +631,13 @@ export function LiveStudioScreen({
                 onClick={() => updateDualConfig({enabled: !dualConfig.enabled})}
                 className={`relative inline-flex h-8 w-16 shrink-0 items-center rounded-full border transition-colors cursor-pointer px-1 ${
                   dualConfig.enabled
-                    ? 'border-emerald-300/60 bg-emerald-500 justify-end'
-                    : 'border-white/20 bg-slate-800 justify-start'
+                    ? 'border-emerald-600 bg-emerald-600 justify-end'
+                    : 'border-slate-300 bg-slate-300 justify-start'
                 }`}
               >
                 <span
-                  className={`px-1 text-[10px] font-extrabold text-white ${
-                    dualConfig.enabled ? 'order-1 mr-auto' : 'order-2 ml-auto text-slate-400'
+                  className={`px-1 text-[10px] font-extrabold ${
+                    dualConfig.enabled ? 'order-1 mr-auto text-white' : 'order-2 ml-auto text-[#0A162E]'
                   }`}
                 >
                   {dualConfig.enabled ? 'ON' : 'OFF'}
@@ -616,11 +651,11 @@ export function LiveStudioScreen({
             </div>
 
             {dualConfig.enabled && (
-              <div className="space-y-3 border-t border-white/10 pt-3">
+              <div className="space-y-3 border-t border-[#E2E8F0] pt-3">
                 {isPortraitOrientationWarning && (
                   <div
                     role="alert"
-                    className="flex items-center gap-3 rounded-xl border border-rose-400/60 bg-gradient-to-r from-[#8B1A1A] to-[#B71C1C] px-3.5 py-2.5 text-white shadow-md"
+                    className="flex items-center gap-3 rounded-xl border border-rose-300 bg-[#B71C1C] px-3.5 py-2.5 text-white shadow-sm"
                   >
                     <Video className="h-5 w-5 shrink-0 text-amber-200" aria-hidden="true" />
                     <p className="text-xs font-bold sm:text-sm">
@@ -632,7 +667,7 @@ export function LiveStudioScreen({
                 {!dualCapability.supported && (
                   <div
                     role="alert"
-                    className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 py-2 text-xs text-amber-200"
+                    className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800"
                   >
                     {dualCapability.reason ||
                       'Simultaneous 16:9 recording is unsupported on this browser; live stream will continue unaffected.'}
@@ -640,15 +675,15 @@ export function LiveStudioScreen({
                 )}
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-xs">
-                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-300">Recording Format</span>
-                    <span className="font-bold text-white">16:9 (Landscape)</span>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#64748B]">Recording Format</span>
+                    <span className="font-bold text-[#0A162E]">16:9 (Landscape)</span>
                   </div>
 
-                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-1.5 flex items-center justify-between gap-2">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 flex items-center justify-between gap-2">
                     <label
                       htmlFor="dual-rec-quality"
-                      className="font-semibold text-slate-300"
+                      className="font-semibold text-[#64748B]"
                     >
                       Recording Quality
                     </label>
@@ -660,33 +695,29 @@ export function LiveStudioScreen({
                           quality: e.target.value as DualFormatRecordingQuality,
                         })
                       }
-                      className="bg-transparent font-bold text-cyan-200 focus:outline-none cursor-pointer"
+                      className="bg-transparent font-bold text-[#0A162E] focus:outline-none cursor-pointer"
                     >
-                      <option value="1080p" className="bg-[#071330]">
-                        1080p (FHD)
-                      </option>
-                      <option value="720p" className="bg-[#071330]">
-                        720p (HD)
-                      </option>
+                      <option value="1080p">1080p (FHD)</option>
+                      <option value="720p">720p (HD)</option>
                     </select>
                   </div>
 
-                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-300">Frame Rate (FPS)</span>
-                    <span className="font-bold text-white tabular-nums">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#64748B]">Frame Rate (FPS)</span>
+                    <span className="font-bold text-[#0A162E] tabular-nums">
                       {dualCapability.targetFps} FPS (Min)
                     </span>
                   </div>
 
-                  <div className="rounded-xl border border-white/10 bg-[#040B1D]/80 px-3 py-2 flex items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-300">Save Location</span>
-                    <span className="font-bold text-emerald-300">JEENEX LIVE (App)</span>
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-semibold text-[#64748B]">Save Location</span>
+                    <span className="font-bold text-emerald-700">JEENEX LIVE (App)</span>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-cyan-400/20 bg-[#040B1D]/65 px-3.5 py-2.5 text-[11px] text-slate-200 space-y-1">
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-[#334155] space-y-1">
                   <p className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
                     <span>
                       Live will stream in{' '}
                       {config.aspectRatio === '9:16'
@@ -696,15 +727,15 @@ export function LiveStudioScreen({
                     </span>
                   </p>
                   <p className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
                     <span>Full video will record in 16:9 (Landscape).</span>
                   </p>
                   <p className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
                     <span>Video will be saved automatically in the app.</span>
                   </p>
                   <p className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#FF6A00] shrink-0" aria-hidden="true" />
                     <span>You can download it from Recordings.</span>
                   </p>
                 </div>
@@ -719,10 +750,10 @@ export function LiveStudioScreen({
           <div className="studio-glass rounded-2xl p-5">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h2 className="font-display text-base font-bold text-white">
+                <h2 className="font-display text-base font-bold text-[#0A162E]">
                   Go Live On
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-400">
+                <p className="mt-0.5 text-xs text-[#64748B]">
                   Real multi-platform live streaming from your camera via authenticated relay
                 </p>
               </div>
@@ -731,7 +762,7 @@ export function LiveStudioScreen({
                   type="button"
                   onClick={onRefreshEligibility}
                   disabled={isCheckingEligibility}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-cyan-400/25 bg-white/5 px-2.5 text-[11px] font-semibold text-cyan-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer shrink-0"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 text-[11px] font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer shrink-0"
                 >
                   <RefreshCw
                     className={`h-3 w-3 ${isCheckingEligibility ? 'animate-spin' : ''}`}
@@ -745,9 +776,9 @@ export function LiveStudioScreen({
             {eligibility && !eligibility.relay.available && (
               <div
                 role="alert"
-                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3 py-2.5 text-xs text-rose-200"
+                className="mt-3 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-700"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" aria-hidden="true" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
                 <div>
                   <p className="font-bold">Live Relay Not Available on Host</p>
                   <p className="mt-0.5">{eligibility.relay.reason}</p>
@@ -755,7 +786,7 @@ export function LiveStudioScreen({
               </div>
             )}
 
-            <div className="mt-4 divide-y divide-white/10">
+            <div className="mt-4 divide-y divide-[#E2E8F0]">
               {PLATFORM_IDS.map((id) => {
                 const p = platforms[id];
                 const isConnected = p.status === 'connected';
@@ -775,20 +806,20 @@ export function LiveStudioScreen({
                   : 'Not Connected';
                 let statusColorClass = isConnected
                   ? fbPerms && !fbPerms.canStreamLive
-                    ? 'text-amber-300'
-                    : 'text-emerald-300'
-                  : 'text-slate-400';
+                    ? 'text-amber-700'
+                    : 'text-emerald-700'
+                  : 'text-[#64748B]';
 
                 if (isConnected && platformEligibility) {
                   if (platformEligibility.eligible) {
                     statusLine = `${p.accountHandle} · Live Ready`;
-                    statusColorClass = 'text-emerald-300';
+                    statusColorClass = 'text-emerald-700';
                   } else if (id === 'instagram') {
                     statusLine = platformEligibility.message;
-                    statusColorClass = 'text-amber-200';
+                    statusColorClass = 'text-amber-700';
                   } else {
                     statusLine = platformEligibility.message;
-                    statusColorClass = 'text-rose-200';
+                    statusColorClass = 'text-rose-700';
                   }
                 }
 
@@ -802,12 +833,12 @@ export function LiveStudioScreen({
                         <PlatformIcon platform={id} size="sm" />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white">{p.name}</p>
+                        <p className="text-sm font-semibold text-[#0A162E]">{p.name}</p>
                         <p className={`text-xs font-medium ${statusColorClass}`}>
                           {statusLine}
                         </p>
                         {id === 'instagram' && isIgUnavailable && (
-                          <p className="mt-0.5 text-[11px] text-slate-400">
+                          <p className="mt-0.5 text-[11px] text-[#64748B]">
                             Reels publishing remains unaffected in Shorts / Reels.
                           </p>
                         )}
@@ -827,7 +858,7 @@ export function LiveStudioScreen({
                       <button
                         type="button"
                         onClick={() => onOpenConnectFlow(p)}
-                        className="btn-studio-blue h-9 rounded-lg px-3 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                        className="btn-studio-navy h-9 rounded-lg px-3 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         Connect
                       </button>
@@ -841,7 +872,7 @@ export function LiveStudioScreen({
           {/* Live Title & Description */}
           <div className="studio-glass rounded-2xl p-5 space-y-4">
             <div>
-              <label htmlFor="live-title" className="block text-xs font-bold text-white">
+              <label htmlFor="live-title" className="block text-xs font-bold text-[#0A162E]">
                 Live Title
               </label>
               <input
@@ -858,7 +889,7 @@ export function LiveStudioScreen({
             <div>
               <label
                 htmlFor="live-description"
-                className="block text-xs font-bold text-white"
+                className="block text-xs font-bold text-[#0A162E]"
               >
                 Live Description
               </label>
@@ -876,15 +907,15 @@ export function LiveStudioScreen({
             </div>
 
             {/* Live Stream Thumbnail Upload & Preview */}
-            <div className="rounded-xl border border-white/10 bg-[#040B1D]/75 p-3 space-y-2.5">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
               <div className="flex items-center justify-between gap-2.5">
                 <div className="min-w-0">
-                  <p className="text-xs font-bold text-white">Live Stream Thumbnail</p>
-                  <p className="truncate text-[11px] text-slate-400">
+                  <p className="text-xs font-bold text-[#0A162E]">Live Stream Thumbnail</p>
+                  <p className="truncate text-[11px] text-[#64748B]">
                     Applied on YouTube Live &amp; Facebook Live when supported
                   </p>
                 </div>
-                <label className="btn-studio-blue inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold">
+                <label className="btn-studio-navy inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-3 text-xs font-semibold">
                   <ImagePlus className="h-3.5 w-3.5" aria-hidden="true" />
                   {config.liveThumbnail ? 'Change' : 'Upload Thumbnail'}
                   <input
@@ -897,20 +928,20 @@ export function LiveStudioScreen({
               </div>
 
               {config.liveThumbnail && (
-                <div className="flex items-center justify-between gap-2.5 rounded-lg bg-[#071330]/90 p-2">
+                <div className="flex items-center justify-between gap-2.5 rounded-lg border border-[#E2E8F0] bg-white p-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <img
                       src={config.liveThumbnail.previewObjectUrl}
                       alt="Selected live stream thumbnail preview"
-                      className={`rounded-md bg-[#040B1D] object-cover shrink-0 ${
+                      className={`rounded-md bg-slate-100 object-cover shrink-0 ${
                         isPortrait ? 'h-14 w-9' : 'h-12 w-20'
                       }`}
                     />
                     <div className="min-w-0 text-xs">
-                      <p className="truncate font-semibold text-white">
+                      <p className="truncate font-semibold text-[#0A162E]">
                         {config.liveThumbnail.reference.fileName}
                       </p>
-                      <p className="text-[11px] text-slate-400 tabular-nums">
+                      <p className="text-[11px] text-[#64748B] tabular-nums">
                         {config.liveThumbnail.reference.width && config.liveThumbnail.reference.height
                           ? `${config.liveThumbnail.reference.width}x${config.liveThumbnail.reference.height}px`
                           : config.liveThumbnail.reference.mimeType}
@@ -921,7 +952,7 @@ export function LiveStudioScreen({
                     type="button"
                     onClick={handleRemoveLiveThumbnail}
                     aria-label="Remove live thumbnail"
-                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/15 hover:text-rose-200 cursor-pointer"
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#64748B] hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -929,7 +960,7 @@ export function LiveStudioScreen({
               )}
 
               {config.liveThumbnail && config.selectedPlatforms.instagram && !isInstagramLiveBlocked && (
-                <p className="text-[11px] text-amber-200">
+                <p className="text-[11px] text-amber-700">
                   Note: Instagram Live API does not support custom live thumbnail uploads.
                 </p>
               )}
@@ -938,7 +969,7 @@ export function LiveStudioScreen({
             {validationError && (
               <div
                 role="alert"
-                className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
+                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
               >
                 {validationError}
               </div>
@@ -959,21 +990,21 @@ export function LiveStudioScreen({
       {/* Confirmation Modal Before Starting Real Broadcast */}
       {confirmOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="start-live-modal-title"
         >
-          <div className="studio-glass w-full max-w-md rounded-t-3xl p-6 text-slate-100 shadow-2xl sm:rounded-2xl">
+          <div className="studio-glass w-full max-w-md rounded-t-3xl p-6 text-[#0F172A] shadow-2xl sm:rounded-2xl">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2
                   id="start-live-modal-title"
-                  className="font-display text-lg font-bold text-white"
+                  className="font-display text-lg font-bold text-[#0A162E]"
                 >
                   Confirm Live Broadcast
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-400">
+                <p className="mt-0.5 text-xs text-[#64748B]">
                   Real broadcasts will be created on selected connected platforms
                 </p>
               </div>
@@ -982,19 +1013,19 @@ export function LiveStudioScreen({
                 disabled={isStarting}
                 onClick={() => setConfirmOpen(false)}
                 aria-label="Cancel broadcast start"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#64748B] hover:bg-slate-100 hover:text-[#0A162E] disabled:opacity-50 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="mt-4 space-y-2.5 rounded-xl border border-white/10 bg-[#050D22]/80 p-4 text-xs text-slate-300">
+            <div className="mt-4 space-y-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#475569]">
               <p>
-                <span className="font-semibold text-white">Title:</span>{' '}
+                <span className="font-semibold text-[#0A162E]">Title:</span>{' '}
                 {config.title}
               </p>
               <p>
-                <span className="font-semibold text-white">Stream Setup:</span>{' '}
+                <span className="font-semibold text-[#0A162E]">Stream Setup:</span>{' '}
                 {config.aspectRatio === '9:16' ? '9:16 Portrait' : '16:9 Landscape'} ·{' '}
                 {config.resolution} · {config.quality} ·{' '}
                 {config.micEnabled ? 'Mic ON' : 'Mic OFF'} ·{' '}
@@ -1005,25 +1036,25 @@ export function LiveStudioScreen({
                   <img
                     src={config.liveThumbnail.previewObjectUrl}
                     alt="Live broadcast thumbnail preview"
-                    className="h-10 w-16 rounded-md object-cover bg-[#040B1D] shrink-0"
+                    className="h-10 w-16 rounded-md object-cover bg-slate-200 shrink-0"
                   />
                   <div className="min-w-0">
-                    <p className="font-semibold text-white">Live Thumbnail Ready</p>
-                    <p className="truncate text-[11px] text-slate-400">
+                    <p className="font-semibold text-[#0A162E]">Live Thumbnail Ready</p>
+                    <p className="truncate text-[11px] text-[#64748B]">
                       {config.liveThumbnail.reference.fileName}
                     </p>
                   </div>
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="font-semibold text-white">Targets:</span>
+                <span className="font-semibold text-[#0A162E]">Targets:</span>
                 {PLATFORM_IDS.filter(
                   (id) =>
                     config.selectedPlatforms[id] &&
                     platforms[id].status === 'connected' &&
                     !(id === 'instagram' && isInstagramLiveBlocked)
                 ).map((id) => (
-                  <span key={id} className="inline-flex items-center gap-1 font-medium text-emerald-300">
+                  <span key={id} className="inline-flex items-center gap-1 font-medium text-emerald-700">
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     {platforms[id].name}
                   </span>
@@ -1034,7 +1065,7 @@ export function LiveStudioScreen({
             {startError && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
+                className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
               >
                 {startError}
               </div>
@@ -1045,7 +1076,7 @@ export function LiveStudioScreen({
                 type="button"
                 disabled={isStarting}
                 onClick={() => setConfirmOpen(false)}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Review Setup
               </button>
@@ -1053,7 +1084,7 @@ export function LiveStudioScreen({
                 type="button"
                 disabled={isStarting}
                 onClick={() => void handleConfirmGoLive()}
-                className="h-11 flex-1 rounded-xl bg-gradient-to-r from-[#E53935] to-[#FF4B47] text-sm font-bold text-white shadow-[0_6px_20px_rgba(229,57,53,0.4)] hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl bg-gradient-to-r from-[#E53935] to-[#FF4B47] text-sm font-bold text-white shadow-md hover:brightness-110 disabled:opacity-60 cursor-pointer"
               >
                 {isStarting ? 'Starting Live...' : 'Confirm & Go Live'}
               </button>

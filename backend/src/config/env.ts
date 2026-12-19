@@ -370,6 +370,46 @@ const rawEnvSchema = z.object({
     .int()
     .min(1024)
     .optional(),
+  FIREBASE_STORAGE_BUCKET: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  S3_ENDPOINT: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)?.replace(/\/+$/, '') || undefined)
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      },
+      {message: 'S3_ENDPOINT must be a valid http:// or https:// URL.'}
+    ),
+  S3_REGION: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  S3_BUCKET: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  S3_ACCESS_KEY_ID: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  S3_SECRET_ACCESS_KEY: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  S3_FORCE_PATH_STYLE: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((val) => (val === undefined ? undefined : val === 'true')),
   SCHEDULER_CRON_SECRET: z
     .string()
     .optional()
@@ -419,6 +459,13 @@ export interface AppEnv {
   MEDIA_STORAGE_PROVIDER: 'none' | 'external_url';
   MEDIA_STORAGE_DIR?: string;
   MEDIA_STORAGE_QUOTA_BYTES?: number;
+  FIREBASE_STORAGE_BUCKET?: string;
+  S3_ENDPOINT?: string;
+  S3_REGION?: string;
+  S3_BUCKET?: string;
+  S3_ACCESS_KEY_ID?: string;
+  S3_SECRET_ACCESS_KEY?: string;
+  S3_FORCE_PATH_STYLE?: boolean;
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   FFMPEG_PATH?: string;
@@ -479,6 +526,13 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     MEDIA_STORAGE_PROVIDER: parsed.MEDIA_STORAGE_PROVIDER,
     MEDIA_STORAGE_DIR: parsed.MEDIA_STORAGE_DIR,
     MEDIA_STORAGE_QUOTA_BYTES: parsed.MEDIA_STORAGE_QUOTA_BYTES,
+    FIREBASE_STORAGE_BUCKET: parsed.FIREBASE_STORAGE_BUCKET,
+    S3_ENDPOINT: parsed.S3_ENDPOINT,
+    S3_REGION: parsed.S3_REGION,
+    S3_BUCKET: parsed.S3_BUCKET,
+    S3_ACCESS_KEY_ID: parsed.S3_ACCESS_KEY_ID,
+    S3_SECRET_ACCESS_KEY: parsed.S3_SECRET_ACCESS_KEY,
+    S3_FORCE_PATH_STYLE: parsed.S3_FORCE_PATH_STYLE,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
     FFMPEG_PATH: parsed.FFMPEG_PATH,

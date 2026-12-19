@@ -48,7 +48,12 @@ export interface CloudStorageUsage {
   pendingCleanupCount: number;
   failedRetainedCount: number;
   postPublishCleanupDelayHours: number;
-  storageBackend: 'configured_dir' | 'local_relay_disk';
+  storageBackend:
+    | 's3'
+    | 'firebase_storage'
+    | 'persistent_disk'
+    | 'configured_dir'
+    | 'local_relay_disk';
   configuredDir: boolean;
 }
 
@@ -60,6 +65,8 @@ export interface InstagramMediaUploadResult {
   deliveryReady?: boolean;
   deliveryWarning?: string;
   postPublishCleanupDelayHours?: number;
+  storageBackend?: CloudStorageUsage['storageBackend'];
+  verified?: boolean;
   storageUsage?: CloudStorageUsage;
   errorMessage?: string;
 }
@@ -122,6 +129,8 @@ export function createInstagramBrowserXhrTransport(
                   deliveryReady?: boolean;
                   deliveryWarning?: string;
                   postPublishCleanupDelayHours?: number;
+                  storageBackend?: CloudStorageUsage['storageBackend'];
+                  verified?: boolean;
                   storageUsage?: CloudStorageUsage;
                 };
               };
@@ -133,6 +142,8 @@ export function createInstagramBrowserXhrTransport(
                 deliveryReady: json.data?.deliveryReady,
                 deliveryWarning: json.data?.deliveryWarning,
                 postPublishCleanupDelayHours: json.data?.postPublishCleanupDelayHours,
+                storageBackend: json.data?.storageBackend,
+                verified: json.data?.verified,
                 storageUsage: json.data?.storageUsage,
               });
               return;
@@ -178,6 +189,8 @@ export async function uploadVideoFileToInstagramRelay(params: {
   deliveryReady?: boolean;
   deliveryWarning?: string;
   postPublishCleanupDelayHours?: number;
+  storageBackend?: CloudStorageUsage['storageBackend'];
+  verified?: boolean;
   storageUsage?: CloudStorageUsage;
 }> {
   const totalBytes = params.file.size;
@@ -256,6 +269,8 @@ export async function uploadVideoFileToInstagramRelay(params: {
           deliveryReady: response.deliveryReady,
           deliveryWarning: response.deliveryWarning,
           postPublishCleanupDelayHours: response.postPublishCleanupDelayHours,
+          storageBackend: response.storageBackend,
+          verified: response.verified,
           storageUsage: response.storageUsage,
         };
       }

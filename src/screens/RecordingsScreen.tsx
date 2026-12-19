@@ -292,43 +292,55 @@ export function RecordingsScreen({
 
   return (
     <div className="space-y-5">
-      {/* Header Row matching Reference Photo 02 */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-400/30 bg-[#0A1A40] text-cyan-300">
-            <Film className="h-5 w-5" aria-hidden="true" />
-          </span>
-          <div>
-            <h2 className="font-display text-xl font-bold text-white">
-              Recordings
-            </h2>
-            <p className="text-xs text-slate-400">
-              Private JEENEX LIVE Recordings Library · Never auto-published
-            </p>
-          </div>
-        </div>
-
-        <div className="min-w-[220px] rounded-xl border border-white/10 bg-[#071330]/90 px-3.5 py-2">
-          <div className="flex items-center justify-between gap-3 text-xs font-semibold text-slate-200 tabular-nums">
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <HardDrive className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-              Storage Used:
+      {/* Glowing Recordings Hero Banner */}
+      <section className="studio-hero-banner rounded-[22px] p-5">
+        <img
+          src="/src/assets/images/cinema_grading_suite_1796795141617.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-28 mix-blend-screen"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 right-8 h-28 w-44 rounded-full bg-[#FF6A00]/42 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shadow-[0_0_22px_rgba(255,106,0,0.48)] ring-1 ring-white/25">
+              <Film className="h-6 w-6" aria-hidden="true" />
             </span>
-            <span className="text-white">
+            <div>
+              <h2 className="font-display text-xl font-extrabold text-white">
+                Recordings
+              </h2>
+              <p className="text-xs text-slate-200/85">
+                Private JEENEX LIVE Recordings Library · Never auto-published
+              </p>
+            </div>
+          </div>
+
+          <div className="min-w-[220px] rounded-xl border border-white/20 bg-white px-3.5 py-2.5 shadow-lg">
+            <div className="flex items-center justify-between gap-3 text-xs font-semibold text-[#475569] tabular-nums">
+              <span className="inline-flex items-center gap-1.5 text-[#475569]">
+                <HardDrive className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
+                Storage Used:
+            </span>
+            <span className="text-[#0A162E]">
               {formatFileSize(usedBytes)}
               {quotaBytes ? ` / ${formatFileSize(quotaBytes)}` : ''}
             </span>
           </div>
-          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
+          <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all"
+              className="h-full rounded-full bg-[#FF6A00] transition-all"
               style={{width: `${storagePercent}%`}}
             />
           </div>
         </div>
-      </div>
+        </div>
+      </section>
 
-      {/* Filter Tabs matching Reference Photo 02 */}
+      {/* Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2">
         {(
           [
@@ -343,10 +355,10 @@ export function RecordingsScreen({
               key={tab.id}
               type="button"
               onClick={() => setActiveTab(tab.id)}
-              className={`h-10 rounded-xl px-4 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`h-10 rounded-full px-4 text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                 active
-                  ? 'bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white shadow-[0_6px_18px_rgba(255,106,0,0.35)]'
-                  : 'border border-cyan-400/25 bg-[#071330]/85 text-slate-200 hover:bg-white/10'
+                  ? 'bg-gradient-to-r from-[#FF7B00] to-[#FF4D00] text-white shadow-[0_6px_16px_rgba(255,106,0,0.4)]'
+                  : 'border border-white/20 bg-[#0D1C3D]/85 text-slate-100 hover:border-[#FF8533]/60 hover:text-white'
               }`}
             >
               {tab.label}
@@ -361,17 +373,17 @@ export function RecordingsScreen({
         <div className="space-y-3 lg:col-span-7">
           {activeTab === 'full_16_9' && (
             <div className="flex items-center justify-between px-1">
-              <h3 className="font-display text-sm font-bold text-cyan-200">
+              <h3 className="font-display text-sm font-bold text-[#0A162E]">
                 Full Videos (16:9)
               </h3>
-              <span className="text-xs text-slate-400 tabular-nums">
+              <span className="text-xs text-[#64748B] tabular-nums">
                 {fullVideos169.length} saved
               </span>
             </div>
           )}
 
           {isLoading ? (
-            <div className="studio-glass rounded-2xl p-8 text-center text-xs text-slate-300">
+            <div className="studio-glass rounded-2xl p-8 text-center text-xs text-[#64748B]">
               Loading JEENEX LIVE recordings...
             </div>
           ) : visibleRecordings.length === 0 &&
@@ -379,12 +391,12 @@ export function RecordingsScreen({
             <div className="studio-glass rounded-2xl p-8 text-center space-y-3">
               <Film className="mx-auto h-10 w-10 text-[#FF6A00]" aria-hidden="true" />
               <div>
-                <p className="font-display text-base font-bold text-white">
+                <p className="font-display text-base font-bold text-[#0A162E]">
                   {activeTab === 'live_9_16'
                     ? 'No 9:16 Live Recordings Found'
                     : 'No Full 16:9 Videos Saved Yet'}
                 </p>
-                <p className="mt-1 text-xs text-slate-400 max-w-md mx-auto">
+                <p className="mt-1 text-xs text-[#64748B] max-w-md mx-auto">
                   {activeTab === 'live_9_16'
                     ? 'Go live in 9:16 Portrait to view your broadcast logs, or enable Dual Format Recording (16:9) in Live Setup.'
                     : 'Enable Dual Format Recording (16:9) in Live Setup before starting a live stream to automatically save full uncropped 16:9 videos here.'}
@@ -406,17 +418,17 @@ export function RecordingsScreen({
                 return (
                   <div
                     key={rec.id}
-                    className={`relative rounded-2xl border p-3 transition-all ${
+                    className={`relative rounded-2xl border p-3 transition-all shadow-sm ${
                       isSelected
-                        ? 'border-[#FF6A00] bg-[#0B1C47]/95 shadow-[0_0_22px_rgba(255,106,0,0.22)]'
-                        : 'border-cyan-400/20 bg-[#071330]/90 hover:border-cyan-400/45'
+                        ? 'border-[#FF6A00] bg-orange-50/40 ring-1 ring-[#FF6A00]/25'
+                        : 'border-[#E2E8F0] bg-white hover:border-[#0A162E]/35'
                     }`}
                   >
                     <div className="flex items-start gap-3.5">
                       <button
                         type="button"
                         onClick={() => setSelectedId(rec.id)}
-                        className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-xl bg-[#040B1D] cursor-pointer sm:w-40"
+                        className="relative aspect-video w-32 shrink-0 overflow-hidden rounded-xl bg-[#0A162E] cursor-pointer sm:w-40"
                         aria-label={`Preview ${rec.title}`}
                       >
                         {rec.thumbnailDataUrl ? (
@@ -426,7 +438,7 @@ export function RecordingsScreen({
                             className="h-full w-full object-cover"
                           />
                         ) : (
-                          <div className="flex h-full w-full items-center justify-center bg-[#06112B] text-slate-400">
+                          <div className="flex h-full w-full items-center justify-center bg-[#0A162E] text-slate-300">
                             <Film className="h-7 w-7 text-[#FF6A00]" aria-hidden="true" />
                           </div>
                         )}
@@ -447,7 +459,7 @@ export function RecordingsScreen({
                             onClick={() => setSelectedId(rec.id)}
                             className="min-w-0 text-left cursor-pointer"
                           >
-                            <h4 className="truncate font-display text-sm font-bold text-white sm:text-base">
+                            <h4 className="truncate font-display text-sm font-bold text-[#0A162E] sm:text-base">
                               {rec.title}
                             </h4>
                           </button>
@@ -461,22 +473,22 @@ export function RecordingsScreen({
                                 )
                               }
                               aria-label={`Actions for ${rec.title}`}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#64748B] hover:bg-slate-100 hover:text-[#0A162E] cursor-pointer"
                             >
                               <MoreVertical className="h-4 w-4" aria-hidden="true" />
                             </button>
 
                             {openMenuId === rec.id && (
-                              <div className="absolute right-0 top-9 z-20 w-44 rounded-xl border border-cyan-400/30 bg-[#050C20] p-1.5 shadow-2xl text-xs">
+                              <div className="absolute right-0 top-9 z-20 w-44 rounded-xl border border-[#CBD5E1] bg-white p-1.5 shadow-xl text-xs">
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setSelectedId(rec.id);
                                     setOpenMenuId(null);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-white hover:bg-white/10 cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-[#0A162E] hover:bg-slate-100 cursor-pointer"
                                 >
-                                  <Play className="h-3.5 w-3.5 text-cyan-300" />
+                                  <Play className="h-3.5 w-3.5 text-[#FF6A00]" />
                                   Preview
                                 </button>
                                 {rec.status === 'saved' && (
@@ -486,7 +498,7 @@ export function RecordingsScreen({
                                       setOpenMenuId(null);
                                       void handleDownloadRecording(rec);
                                     }}
-                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-emerald-300 hover:bg-white/10 cursor-pointer"
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                     Download (16:9)
@@ -495,9 +507,9 @@ export function RecordingsScreen({
                                 <button
                                   type="button"
                                   onClick={() => handleStartRename(rec)}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-[#0A162E] hover:bg-slate-100 cursor-pointer"
                                 >
-                                  <Edit3 className="h-3.5 w-3.5 text-amber-300" />
+                                  <Edit3 className="h-3.5 w-3.5 text-amber-600" />
                                   Rename
                                 </button>
                                 <button
@@ -506,9 +518,9 @@ export function RecordingsScreen({
                                     setOpenMenuId(null);
                                     void handleShareRecording(rec);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-[#0A162E] hover:bg-slate-100 cursor-pointer"
                                 >
-                                  <Share2 className="h-3.5 w-3.5 text-sky-300" />
+                                  <Share2 className="h-3.5 w-3.5 text-[#0A162E]" />
                                   Share
                                 </button>
                                 <button
@@ -517,7 +529,7 @@ export function RecordingsScreen({
                                     setOpenMenuId(null);
                                     setConfirmDeleteId(rec.id);
                                   }}
-                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                   Delete
@@ -527,21 +539,19 @@ export function RecordingsScreen({
                           </div>
                         </div>
 
-                        <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-300 tabular-nums">
-                          <Calendar className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                        <p className="mt-1 flex items-center gap-1.5 text-xs text-[#64748B] tabular-nums">
+                          <Calendar className="h-3.5 w-3.5 text-[#64748B] shrink-0" aria-hidden="true" />
                           <span>{formatRecordingDate(rec.createdAt)}</span>
                         </p>
 
-                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
-                          <span className="font-bold text-cyan-200">
+                        <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums">
+                          <span className="rounded bg-[#0A162E] px-2 py-0.5 text-[11px] font-bold text-white">
                             {rec.format} Full Video
                           </span>
-                          <span aria-hidden="true" className="text-slate-500">·</span>
-                          <span className="font-semibold text-amber-200">
+                          <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                             {rec.resolutionLabel} | {rec.fps} FPS
                           </span>
-                          <span aria-hidden="true" className="text-slate-500">·</span>
-                          <span className="font-semibold text-slate-200">
+                          <span className="font-semibold text-[#475569]">
                             {formatFileSize(rec.fileSizeBytes)}
                           </span>
                         </div>
@@ -556,13 +566,13 @@ export function RecordingsScreen({
                 liveSessions916.map((session) => (
                   <div
                     key={session.id}
-                    className="rounded-2xl border border-cyan-400/20 bg-[#071330]/90 p-3.5 flex items-center justify-between gap-3"
+                    className="rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-sm flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <p className="truncate font-display text-sm font-bold text-white">
+                      <p className="truncate font-display text-sm font-bold text-[#0A162E]">
                         {session.title}
                       </p>
-                      <p className="mt-1 text-xs text-slate-300 tabular-nums">
+                      <p className="mt-1 text-xs text-[#64748B] tabular-nums">
                         {session.date} · {session.startTime} · Duration{' '}
                         {session.duration} · {session.aspectRatio ?? '9:16'}
                       </p>
@@ -570,7 +580,7 @@ export function RecordingsScreen({
                     <button
                       type="button"
                       onClick={() => onNavigate('history')}
-                      className="h-9 shrink-0 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-cyan-200 hover:bg-white/10 cursor-pointer"
+                      className="h-9 shrink-0 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
                     >
                       View Log
                     </button>
@@ -579,29 +589,29 @@ export function RecordingsScreen({
             </div>
           )}
 
-          {/* Bottom Dual Format Recording Summary Strip matching Reference Photo 02 */}
-          <div className="rounded-2xl border border-emerald-400/35 bg-[#061529]/95 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          {/* Bottom Dual Format Recording Summary Strip */}
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
             <div className="flex items-center gap-2.5">
-              <Info className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
-              <span className="font-bold text-white">Dual Format Recording</span>
+              <Info className="h-4 w-4 text-emerald-700 shrink-0" aria-hidden="true" />
+              <span className="font-bold text-[#0A162E]">Dual Format Recording</span>
               <span
                 className={`rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
                   dualFormatEnabled
-                    ? 'bg-emerald-500 text-white'
-                    : 'bg-slate-700 text-slate-300'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-200 text-[#475569]'
                 }`}
               >
                 {dualFormatEnabled ? 'ON' : 'OFF'}
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-200">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[#334155]">
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                 Live Streamed: 9:16 (Portrait)
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
                 Full Video Saved: 16:9 (Landscape)
               </span>
             </div>
@@ -613,7 +623,7 @@ export function RecordingsScreen({
           <div className="studio-glass rounded-2xl p-4 space-y-4 sticky top-20">
             {selectedRecording ? (
               <>
-                <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#040B1D] border border-white/10">
+                <div className="relative aspect-video w-full overflow-hidden rounded-xl bg-[#0A162E] border border-[#E2E8F0]">
                   {isLoadingBlob ? (
                     <div className="flex h-full w-full items-center justify-center text-xs text-slate-300">
                       Loading 16:9 preview...
@@ -628,7 +638,7 @@ export function RecordingsScreen({
                       className="h-full w-full bg-black object-contain"
                     />
                   ) : (
-                    <div className="flex h-full w-full flex-col items-center justify-center p-4 text-center text-xs text-slate-400">
+                    <div className="flex h-full w-full flex-col items-center justify-center p-4 text-center text-xs text-slate-300">
                       <Film className="mb-2 h-8 w-8 text-[#FF6A00]" aria-hidden="true" />
                       <p>
                         {selectedRecording.status === 'saved'
@@ -659,30 +669,30 @@ export function RecordingsScreen({
                     <button
                       type="button"
                       onClick={() => setRenamingId(null)}
-                      className="inline-flex h-10 items-center justify-center rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-300 cursor-pointer"
+                      className="inline-flex h-10 items-center justify-center rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#475569] hover:bg-slate-50 cursor-pointer"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
                 ) : (
                   <div>
-                    <h3 className="font-display text-lg font-bold text-white">
+                    <h3 className="font-display text-lg font-bold text-[#0A162E]">
                       {selectedRecording.title}
                     </h3>
-                    <div className="mt-2 space-y-1.5 text-xs text-slate-300 tabular-nums">
+                    <div className="mt-2 space-y-1.5 text-xs text-[#475569] tabular-nums">
                       <p className="flex items-center gap-2">
-                        <Calendar className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                        <Calendar className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
                         <span>{formatRecordingDate(selectedRecording.createdAt)}</span>
                       </p>
                       <p className="flex items-center gap-2">
-                        <Film className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                        <Film className="h-3.5 w-3.5 text-[#0A162E]" aria-hidden="true" />
                         <span>
                           Full Video ({selectedRecording.format}) · Duration{' '}
                           {formatDurationLabel(selectedRecording.durationSeconds)}
                         </span>
                       </p>
                       <p className="flex items-center gap-2">
-                        <HardDrive className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        <HardDrive className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
                         <span>
                           {selectedRecording.resolutionLabel} | {selectedRecording.fps} FPS ·{' '}
                           {formatFileSize(selectedRecording.fileSizeBytes)}
@@ -693,15 +703,15 @@ export function RecordingsScreen({
                 )}
 
                 {confirmDeleteId === selectedRecording.id ? (
-                  <div className="rounded-xl border border-rose-400/50 bg-rose-500/15 p-3 space-y-2.5 text-xs">
-                    <p className="font-semibold text-rose-100">
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 space-y-2.5 text-xs">
+                    <p className="font-semibold text-rose-800">
                       Delete "{selectedRecording.title}" permanently from JEENEX LIVE storage?
                     </p>
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="h-9 flex-1 rounded-lg border border-white/15 bg-white/5 font-semibold text-slate-200 cursor-pointer"
+                        className="h-9 flex-1 rounded-lg border border-[#CBD5E1] bg-white font-semibold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -730,7 +740,7 @@ export function RecordingsScreen({
                           type="button"
                           onClick={() => setConfirmDeleteId(selectedRecording.id)}
                           aria-label={`Remove Video ${selectedRecording.title}`}
-                          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-rose-400/50 bg-rose-500/15 px-4 text-sm font-extrabold uppercase tracking-wide text-rose-100 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                          className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 text-sm font-extrabold uppercase tracking-wide text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
                         >
                           <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                           <span>Remove Video</span>
@@ -742,23 +752,23 @@ export function RecordingsScreen({
                       <button
                         type="button"
                         onClick={() => void handleShareRecording(selectedRecording)}
-                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-cyan-400/30 bg-white/5 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
+                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
                       >
-                        <Share2 className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                        <Share2 className="h-3.5 w-3.5 text-[#0A162E]" aria-hidden="true" />
                         Share
                       </button>
                       <button
                         type="button"
                         onClick={() => handleStartRename(selectedRecording)}
-                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-cyan-400/30 bg-white/5 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
+                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
                       >
-                        <Edit3 className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                        <Edit3 className="h-3.5 w-3.5 text-amber-600" aria-hidden="true" />
                         Rename
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(selectedRecording.id)}
-                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/10 text-xs font-bold text-rose-200 hover:bg-rose-500/20 cursor-pointer"
+                        className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                       >
                         <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                         Delete
@@ -769,11 +779,11 @@ export function RecordingsScreen({
               </>
             ) : (
               <div className="flex min-h-[260px] flex-col items-center justify-center text-center p-4">
-                <Film className="mb-3 h-9 w-9 text-slate-500" aria-hidden="true" />
-                <p className="font-display text-sm font-bold text-white">
+                <Film className="mb-3 h-9 w-9 text-[#94A3B8]" aria-hidden="true" />
+                <p className="font-display text-sm font-bold text-[#0A162E]">
                   Select a Recording to Preview
                 </p>
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-xs text-[#64748B]">
                   Your saved 16:9 videos can be previewed, renamed, shared, and downloaded in original quality here.
                 </p>
               </div>

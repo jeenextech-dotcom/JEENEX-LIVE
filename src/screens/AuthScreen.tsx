@@ -169,7 +169,7 @@ export function AuthScreen({
   };
 
   return (
-    <div className="fixed inset-0 z-10 flex h-dvh w-full items-center justify-center overflow-hidden bg-[#EAF2FF] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5">
+    <div className="fixed inset-0 z-10 flex h-dvh w-full items-center justify-center overflow-hidden bg-[#060D21] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:p-5">
       {/* IMAGE 2: Approved Creator Studio Background with Camera, Ring Light, Phone, Laptop & Orange-Blue Waves */}
       <img
         src="/assets/aistudio/Studio_Streaming_Setup_with_Curved_Waves_f9114b35.png"
@@ -181,7 +181,7 @@ export function AuthScreen({
       {/* IMAGE 1: Approved White Orange-Bordered Login Card */}
       <main
         aria-label="JEENEX LIVE Login"
-        className="relative z-10 flex max-h-full w-full max-w-[min(92vw,358px)] flex-col overflow-y-auto overscroll-contain rounded-[24px] border-2 border-[#FF6A00] bg-white/95 px-4 py-[clamp(12px,2.1dvh,20px)] text-[#082454] shadow-[0_18px_48px_rgba(8,36,84,0.18)] backdrop-blur-sm sm:max-w-[404px] sm:rounded-[28px] sm:px-6 sm:py-5"
+        className="relative z-10 flex max-h-full w-full max-w-[min(92vw,358px)] flex-col overflow-y-auto overscroll-contain rounded-[24px] border-2 border-[#FF6A00] bg-white/96 px-4 py-[clamp(12px,2.1dvh,20px)] text-[#0A162E] shadow-[0_24px_64px_rgba(2,6,23,0.62),0_0_32px_rgba(255,106,0,0.22)] backdrop-blur-sm sm:max-w-[404px] sm:rounded-[28px] sm:px-6 sm:py-5"
       >
         {/* Top Centered Brand Icon, Wordmark & Tagline Banner */}
         <div className="flex flex-col items-center text-center">
@@ -193,7 +193,7 @@ export function AuthScreen({
 
           <div className="mt-[clamp(4px,0.7dvh,8px)] flex items-center justify-center gap-1.5">
             <h1 className="font-display text-[clamp(23px,3.4dvh,30px)] font-bold italic leading-none tracking-tight">
-              <span className="text-[#082454]">JEENEX </span>
+              <span className="text-[#0A162E]">JEENEX </span>
               <span className="text-[#EE2B16]">LIVE</span>
             </h1>
             <LiveBroadcastCamIcon />
@@ -201,7 +201,7 @@ export function AuthScreen({
 
           <div className="mt-[clamp(4px,0.7dvh,7px)] flex w-full items-center justify-center gap-2">
             <span className="h-[1.5px] max-w-[28px] flex-1 bg-[#FF6A00] sm:max-w-[36px]" aria-hidden="true" />
-            <p className="whitespace-nowrap text-[11px] font-bold tracking-tight text-[#082454] sm:text-[13px]">
+            <p className="whitespace-nowrap text-[11px] font-bold tracking-tight text-[#0A162E] sm:text-[13px]">
               {activeTab === 'signup'
                 ? 'Create Your Creator Studio Account'
                 : activeTab === 'reset'
@@ -211,7 +211,7 @@ export function AuthScreen({
             <span className="h-[1.5px] max-w-[28px] flex-1 bg-[#FF6A00] sm:max-w-[36px]" aria-hidden="true" />
           </div>
 
-          <div className="mt-[clamp(6px,1dvh,10px)] inline-flex -skew-x-12 items-center justify-center rounded-[5px] border-x-[3px] border-[#FF6A00] bg-gradient-to-r from-[#042352] via-[#08377A] to-[#042352] px-4 py-[clamp(4px,0.7dvh,6px)] shadow-sm sm:px-6">
+          <div className="mt-[clamp(6px,1dvh,10px)] inline-flex -skew-x-12 items-center justify-center rounded-[5px] border-x-[3px] border-[#FF6A00] bg-gradient-to-r from-[#0A162E] via-[#132548] to-[#0A162E] px-4 py-[clamp(4px,0.7dvh,6px)] shadow-sm sm:px-6">
             <span className="skew-x-12 whitespace-nowrap font-display text-[13.5px] font-bold tracking-tight sm:text-[16px]">
               <span className="text-white">One App. </span>
               <span className="italic text-[#FFC107]">Live Everywhere.</span>
@@ -237,7 +237,7 @@ export function AuthScreen({
               type="button"
               onClick={() => void handleContinueWithGoogle()}
               disabled={isChecking}
-              className="mt-[clamp(9px,1.5dvh,14px)] flex h-[clamp(38px,5.3dvh,44px)] w-full cursor-pointer items-center justify-center gap-2.5 rounded-full border border-slate-200 bg-white px-4 text-[13.5px] font-bold text-[#0F172A] shadow-[0_3px_10px_rgba(15,23,42,0.08)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0066FF] disabled:opacity-60 sm:text-[15px]"
+              className="mt-[clamp(9px,1.5dvh,14px)] flex h-[clamp(38px,5.3dvh,44px)] w-full cursor-pointer items-center justify-center gap-2.5 rounded-full border border-slate-200 bg-white px-4 text-[13.5px] font-bold text-[#0F172A] shadow-[0_3px_10px_rgba(15,23,42,0.08)] transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF6A00] disabled:opacity-60 sm:text-[15px]"
             >
               <GoogleGLogo />
               <span>Continue with Google</span>
@@ -245,7 +245,7 @@ export function AuthScreen({
 
             <div className="my-[clamp(6px,1.1dvh,11px)] flex items-center gap-2.5">
               <div className="h-px flex-1 bg-slate-300" />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#082454]">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[#0A162E]">
                 OR
               </span>
               <div className="h-px flex-1 bg-slate-300" />
@@ -281,7 +281,7 @@ export function AuthScreen({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Full Name or Creator Brand"
-                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
+                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#FF6A00] focus:outline-none focus:ring-2 focus:ring-[#FF6A00]/20 sm:text-sm"
                 />
               </div>
             </div>
@@ -304,7 +304,7 @@ export function AuthScreen({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="Email Address"
-                className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
+                className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-3 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#FF6A00] focus:outline-none focus:ring-2 focus:ring-[#FF6A00]/20 sm:text-sm"
               />
             </div>
           </div>
@@ -328,7 +328,7 @@ export function AuthScreen({
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Password"
-                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-10 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#0066FF] focus:outline-none focus:ring-2 focus:ring-[#0066FF]/20 sm:text-sm"
+                  className="h-[clamp(38px,5.2dvh,43px)] w-full rounded-xl border border-slate-300 bg-white pl-9.5 pr-10 text-[13.5px] font-medium text-[#0F172A] placeholder:text-slate-600 focus:border-[#FF6A00] focus:outline-none focus:ring-2 focus:ring-[#FF6A00]/20 sm:text-sm"
                 />
                 <button
                   type="button"
@@ -370,7 +370,7 @@ export function AuthScreen({
                 <button
                   type="button"
                   onClick={() => switchTab('reset')}
-                  className="cursor-pointer whitespace-nowrap py-0.5 font-bold text-[#0066FF] hover:text-[#0052CC] hover:underline"
+                  className="cursor-pointer whitespace-nowrap py-0.5 font-bold text-[#0A162E] hover:text-[#FF6A00] hover:underline"
                 >
                   Forgot Password?
                 </button>
@@ -405,12 +405,12 @@ export function AuthScreen({
             <button
               type="button"
               onClick={() => switchTab('login')}
-              className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#082454] hover:bg-slate-100"
+              className="flex h-10 w-full cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold text-[#0A162E] hover:bg-slate-100"
             >
               Back to Login
             </button>
           ) : (
-            <p className="text-center text-[12px] font-semibold text-[#082454] sm:text-[13px]">
+            <p className="text-center text-[12px] font-semibold text-[#0A162E] sm:text-[13px]">
               {activeTab === 'login' ? (
                 <>
                   New to JEENEX LIVE?{' '}
@@ -510,15 +510,15 @@ export function AuthScreen({
         <footer className="mt-[clamp(8px,1.5dvh,14px)] border-t border-slate-200 pt-[clamp(6px,1.2dvh,10px)] text-center">
           <div className="flex items-center justify-center gap-2">
             <span className="h-[1.5px] w-6 bg-[#FF6A00] sm:w-9" aria-hidden="true" />
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#082454] sm:text-xs">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#0A162E] sm:text-xs">
               <span>Create by</span>
-              <span className="inline-flex -skew-x-12 items-center rounded-[4px] bg-[#052555] px-2 py-0.5 text-white">
+              <span className="inline-flex -skew-x-12 items-center rounded-[4px] bg-[#0A162E] px-2 py-0.5 text-white">
                 <span className="skew-x-12 font-bold italic tracking-wide">JEENEX.TECH</span>
               </span>
             </div>
             <span className="h-[1.5px] w-6 bg-[#FF6A00] sm:w-9" aria-hidden="true" />
           </div>
-          <p className="mt-0.5 text-[11px] font-bold text-[#082454] sm:mt-1 sm:text-[13px]">
+          <p className="mt-0.5 text-[11px] font-bold text-[#0A162E] sm:mt-1 sm:text-[13px]">
             Develop by Jitendra Govind Goar
           </p>
         </footer>

@@ -6,6 +6,7 @@ import {
   Film,
   HardDrive,
   Loader2,
+  MoreVertical,
   Radio,
   RefreshCw,
   UploadCloud,
@@ -47,12 +48,12 @@ import {
 
 type ContentFilter =
   | 'all'
-  | 'live_recording'
+  | 'published'
+  | 'scheduled'
   | 'video'
   | 'short'
-  | 'scheduled'
+  | 'live_recording'
   | 'draft'
-  | 'published'
   | 'failed';
 
 interface PublishingHistoryScreenProps {
@@ -67,14 +68,40 @@ interface PublishingHistoryScreenProps {
 
 const FILTER_TABS: Array<{id: ContentFilter; label: string}> = [
   {id: 'all', label: 'All'},
+  {id: 'published', label: 'Published'},
+  {id: 'scheduled', label: 'Scheduled'},
   {id: 'video', label: 'Videos'},
   {id: 'short', label: 'Shorts / Reels'},
-  {id: 'scheduled', label: 'Scheduled'},
-  {id: 'published', label: 'Published'},
   {id: 'live_recording', label: 'Live Replays'},
   {id: 'draft', label: 'Drafts'},
   {id: 'failed', label: 'Attention'},
 ];
+
+function matchesFilter(job: PublishingJobRecord, filter: ContentFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'live_recording' || filter === 'video' || filter === 'short') {
+    return job.sourceType === filter;
+  }
+  if (filter === 'draft') return job.overallStatus === 'draft';
+  if (filter === 'scheduled') {
+    return (
+      job.overallStatus === 'scheduled' ||
+      job.overallStatus === 'reminder_pending' ||
+      Object.values(job.platformStatuses).some(
+        (st) => st === 'scheduled' || st === 'reminder_pending'
+      )
+    );
+  }
+  if (filter === 'published') return job.overallStatus === 'published';
+  if (filter === 'failed') {
+    return (
+      job.overallStatus === 'failed' ||
+      job.overallStatus === 'partial_failed' ||
+      job.overallStatus === 'integration_pending'
+    );
+  }
+  return true;
+}
 
 export function PublishingHistoryScreen({
   jobs,
@@ -137,33 +164,29 @@ export function PublishingHistoryScreen({
     };
   }, [selectedJob]);
 
-  const filteredJobs = useMemo(() => {
-    return jobs.filter((job) => {
-      if (filter === 'all') return true;
-      if (filter === 'live_recording' || filter === 'video' || filter === 'short') {
-        return job.sourceType === filter;
+  const filterCounts = useMemo(() => {
+    const counts: Record<ContentFilter, number> = {
+      all: jobs.length,
+      published: 0,
+      scheduled: 0,
+      video: 0,
+      short: 0,
+      live_recording: 0,
+      draft: 0,
+      failed: 0,
+    };
+    for (const tab of FILTER_TABS) {
+      if (tab.id !== 'all') {
+        counts[tab.id] = jobs.filter((job) => matchesFilter(job, tab.id)).length;
       }
-      if (filter === 'draft') return job.overallStatus === 'draft';
-      if (filter === 'scheduled') {
-        return (
-          job.overallStatus === 'scheduled' ||
-          job.overallStatus === 'reminder_pending' ||
-          Object.values(job.platformStatuses).some(
-            (st) => st === 'scheduled' || st === 'reminder_pending'
-          )
-        );
-      }
-      if (filter === 'published') return job.overallStatus === 'published';
-      if (filter === 'failed') {
-        return (
-          job.overallStatus === 'failed' ||
-          job.overallStatus === 'partial_failed' ||
-          job.overallStatus === 'integration_pending'
-        );
-      }
-      return true;
-    });
-  }, [filter, jobs]);
+    }
+    return counts;
+  }, [jobs]);
+
+  const filteredJobs = useMemo(
+    () => jobs.filter((job) => matchesFilter(job, filter)),
+    [filter, jobs]
+  );
 
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
   const [rescheduleTarget, setRescheduleTarget] = useState<PublishingJobRecord | null>(null);
@@ -296,21 +319,15 @@ export function PublishingHistoryScreen({
     platform: PlatformId
   ) => {
     setRetryingPlatform(platform);
-    if (platform === 'youtube') {
-      setYoutubeProgress(null);
-    }
-    if (platform === 'facebook') {
-      setFacebookProgress(null);
-    }
-    if (platform === 'instagram') {
-      setInstagramProgress(null);
-    }
+    if (platform === 'youtube') setYoutubeProgress(null);
+    if (platform === 'facebook') setFacebookProgress(null);
+    if (platform === 'instagram') setInstagramProgress(null);
     try {
       const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
         onYouTubeProgress: setYoutubeProgress,
         onYouTubeThumbnailWarning: onNotify,
         onFacebookProgress: setFacebookProgress,
-        onFacebookThumbnailWarning: onNotify,
+        onFacebookThumbnailWarning: () => undefined,
         onInstagramProgress: setInstagramProgress,
         onInstagramThumbnailWarning: onNotify,
       });
@@ -373,39 +390,56 @@ export function PublishingHistoryScreen({
   };
 
   return (
-    <div className="space-y-6">
-      {/* Header & Quick Create Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="font-display text-lg font-bold text-white">
-            My Content &amp; Publishing History
-          </h2>
-          <p className="text-xs text-slate-400">
-            Track published Videos, Shorts/Reels, drafts, live replays, and retry failed platforms
-          </p>
-        </div>
+    <div className="space-y-5">
+      {/* Glowing Hero Header & Quick Create Actions */}
+      <section className="studio-hero-banner-blue rounded-[22px] p-5">
+        <img
+          src="/src/assets/images/cinema_grading_suite_1796795141617.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-28 mix-blend-screen"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 right-8 h-28 w-44 rounded-full bg-[#FF6A00]/38 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-sky-400/15 text-white ring-1 ring-sky-200/30 shadow-[0_0_20px_rgba(56,189,248,0.42)]">
+              <Film className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-xl font-extrabold text-white">
+                Publishing <span className="text-[#FFB020]">History</span>
+              </h2>
+              <p className="text-xs text-slate-200/85">
+                Videos, Shorts/Reels, scheduled posts &amp; drafts
+              </p>
+            </div>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => onNavigate('upload_video')}
-            className="btn-studio-blue inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
-          >
-            <UploadCloud className="h-3.5 w-3.5" />
-            New Video
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('upload_shorts')}
-            className="btn-studio-orange inline-flex h-10 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold whitespace-nowrap cursor-pointer"
-          >
-            <Clapperboard className="h-3.5 w-3.5" />
-            New Short / Reel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('upload_video')}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-4 text-xs font-bold text-white backdrop-blur-xs hover:bg-white/20 whitespace-nowrap cursor-pointer"
+            >
+              <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
+              New Video
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('upload_shorts')}
+              className="btn-studio-orange inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold whitespace-nowrap cursor-pointer"
+            >
+              <Clapperboard className="h-3.5 w-3.5" aria-hidden="true" />
+              New Short / Reel
+            </button>
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Filter Tabs matching mockup */}
+      {/* Filter Pills */}
       <div className="flex flex-wrap gap-2">
         {FILTER_TABS.map((tab) => {
           const active = filter === tab.id;
@@ -414,31 +448,31 @@ export function PublishingHistoryScreen({
               key={tab.id}
               type="button"
               onClick={() => setFilter(tab.id)}
-              className={`h-9 rounded-xl px-3.5 text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
+              className={`h-9 rounded-full px-3.5 text-xs font-bold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
                 active
-                  ? 'bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white shadow-[0_4px_14px_rgba(255,106,0,0.35)]'
-                  : 'border border-white/15 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                  ? 'bg-gradient-to-r from-[#FF7B00] to-[#FF4D00] text-white shadow-[0_6px_16px_rgba(255,106,0,0.4)]'
+                  : 'border border-white/20 bg-[#0D1C3D]/85 text-slate-100 hover:border-[#FF8533]/60 hover:text-white'
               }`}
             >
-              {tab.label}
+              {tab.label} ({filterCounts[tab.id]})
             </button>
           );
         })}
       </div>
 
-      {/* Publishing Jobs Grid */}
+      {/* Publishing Jobs List — Crisp White Mockup Cards */}
       {filteredJobs.length === 0 ? (
-        <div className="studio-glass rounded-2xl border-dashed p-8 text-center">
-          <Film className="mx-auto mb-3 h-10 w-10 text-cyan-300" />
-          <p className="font-display text-sm font-bold text-white">
+        <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white p-8 text-center">
+          <Film className="mx-auto mb-3 h-10 w-10 text-[#FF6A00]" aria-hidden="true" />
+          <p className="font-display text-sm font-bold text-[#0A162E]">
             No items match &ldquo;{FILTER_TABS.find((t) => t.id === filter)?.label}&rdquo;
           </p>
-          <p className="mt-1 text-xs text-slate-400">
-            Upload a video, create a Short/Reel, or finish a Live session to manage multi-platform publishing here.
+          <p className="mt-1 text-xs text-[#64748B]">
+            Upload a video, create a Short/Reel, or finish a Live session to track publishing here.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
           {filteredJobs.map((job) => {
             const displayTitle =
               job.youtubeContent.title ||
@@ -446,63 +480,131 @@ export function PublishingHistoryScreen({
               job.instagramContent.caption.slice(0, 50) ||
               job.videoFileReference.fileName;
 
-            const displayCaption =
-              job.instagramContent.caption.trim() ||
-              job.facebookContent.caption.trim() ||
-              job.youtubeContent.description.trim();
-            const displayDateIso = job.completedAt ?? job.createdAt;
+            const displayDateIso = job.scheduledAt ?? job.completedAt ?? job.createdAt;
             const hasDeviceStorageRef = Boolean(job.videoFileReference.deviceMediaId);
+
+            const statusBadgeClass =
+              job.overallStatus === 'published'
+                ? 'bg-[#16A34A] text-white'
+                : job.overallStatus === 'scheduled'
+                  ? 'bg-[#2563EB] text-white'
+                  : job.overallStatus === 'reminder_pending'
+                    ? 'bg-[#0284C7] text-white'
+                    : job.overallStatus === 'failed' ||
+                        job.overallStatus === 'partial_failed'
+                      ? 'bg-[#DC2626] text-white'
+                      : job.overallStatus === 'integration_pending'
+                        ? 'bg-[#D97706] text-white'
+                        : 'bg-[#E2E8F0] text-[#0A162E]';
 
             return (
               <article
                 key={job.jobId}
-                className="studio-glass flex flex-col justify-between rounded-2xl p-5 space-y-4"
+                className="flex flex-col justify-between rounded-2xl border border-[#E2E8F0] bg-white p-4 shadow-[0_2px_10px_rgba(10,22,46,0.05)] transition hover:border-[#FF6A00]/45 space-y-3"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#050C22]">
-                      <DeviceThumbnailImg
-                        mediaId={job.thumbnailReference?.deviceMediaId}
-                        userId={job.userId}
-                        alt={displayTitle}
-                        className="h-full w-full object-cover"
-                        fallbackIconClassName="h-4 w-4 text-cyan-300"
-                      />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-md bg-cyan-500/20 px-2 py-0.5 text-[11px] font-bold uppercase text-cyan-200">
-                          {job.sourceType.replace('_', ' ')}
-                        </span>
-                        <span className="text-[11px] text-slate-400 font-mono tabular-nums">
-                          {formatDurationLabel(job.videoFileReference.durationSeconds)} ·{' '}
-                          {new Date(displayDateIso).toLocaleDateString()}
-                        </span>
-                      </div>
-                      <h3 className="mt-1.5 truncate font-display text-base font-bold text-white">
+                <div className="flex items-start gap-3">
+                  {/* Thumbnail + Duration badge */}
+                  <button
+                    type="button"
+                    onClick={() => setSelectedJob(job)}
+                    className="relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#0A162E] cursor-pointer"
+                    aria-label={`Inspect ${displayTitle}`}
+                  >
+                    <DeviceThumbnailImg
+                      mediaId={job.thumbnailReference?.deviceMediaId}
+                      userId={job.userId}
+                      alt={displayTitle}
+                      className="h-full w-full object-cover"
+                      fallbackIconClassName="h-5 w-5 text-orange-300"
+                    />
+                    <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white tabular-nums">
+                      {formatDurationLabel(job.videoFileReference.durationSeconds)}
+                    </span>
+                  </button>
+
+                  {/* Main Details */}
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="truncate font-display text-sm font-bold text-[#0A162E] sm:text-[15px]">
                         {displayTitle}
                       </h3>
-                    {displayCaption && (
-                      <p className="mt-0.5 line-clamp-2 text-xs text-slate-300">
-                        {displayCaption}
-                      </p>
-                    )}
-                    <p className="mt-0.5 truncate text-[11px] text-slate-400">
-                      File: {job.videoFileReference.fileName}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedJob(job)}
+                        aria-label={`Details for ${displayTitle}`}
+                        className="rounded-lg p-1 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] shrink-0 cursor-pointer"
+                      >
+                        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {/* Platform Icon Cluster + Colored Status Badge */}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex items-center gap-1">
+                        {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map(
+                          (pid) => {
+                            const st = job.platformStatuses[pid];
+                            if (st === 'not_selected') return null;
+                            const url = job.publishedUrls[pid];
+                            return url ? (
+                              <a
+                                key={pid}
+                                href={url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Open ${pid}`}
+                                className="inline-flex items-center rounded-md hover:opacity-80"
+                              >
+                                <PlatformIcon platform={pid} size="sm" />
+                              </a>
+                            ) : (
+                              <span
+                                key={pid}
+                                title={`${pid}: ${st.replace('_', ' ')}`}
+                                className="inline-flex scale-90"
+                              >
+                                <PlatformIcon platform={pid} size="sm" />
+                              </span>
+                            );
+                          }
+                        )}
+                      </div>
+
+                      <span
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize ${statusBadgeClass}`}
+                      >
+                        {job.overallStatus.replace('_', ' ')}
+                      </span>
+                    </div>
+
+                    <p className="truncate text-[11px] font-medium text-[#64748B] tabular-nums">
+                      {job.sourceType.replace('_', ' ')} ·{' '}
+                      {new Date(displayDateIso).toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                      {' · '}
+                      {new Date(displayDateIso).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
                     </p>
+
                     {hasDeviceStorageRef && (
-                      <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300">
-                        <HardDrive className="h-3 w-3" aria-hidden="true" />
-                        Device browser storage reference
+                      <p className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#475569]">
+                        <HardDrive className="h-3 w-3 text-[#FF6A00]" aria-hidden="true" />
+                        Saved on device storage
                       </p>
                     )}
+
                     {job.scheduledAt &&
                       (job.overallStatus === 'scheduled' ||
                         job.overallStatus === 'reminder_pending' ||
                         job.platformStatuses.instagram === 'scheduled' ||
                         job.platformStatuses.instagram === 'reminder_pending') && (
-                        <p className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-orange-200">
-                          <CalendarClock className="h-3 w-3 text-[#FF6A00]" aria-hidden="true" />
+                        <p className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2563EB]">
+                          <CalendarClock className="h-3 w-3" aria-hidden="true" />
                           {job.overallStatus === 'reminder_pending' ? 'Reminder: ' : 'Scheduled: '}
                           {formatScheduledDateTime(
                             job.scheduledAt,
@@ -510,69 +612,36 @@ export function PublishingHistoryScreen({
                           )}
                         </p>
                       )}
-                      </div>
                   </div>
-
-                  <span
-                    className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold capitalize ${
-                      job.overallStatus === 'published'
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
-                        : job.overallStatus === 'scheduled'
-                          ? 'bg-[#FF6A00]/20 text-orange-200 border border-[#FF6A00]/35'
-                          : job.overallStatus === 'reminder_pending'
-                            ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/35'
-                            : job.overallStatus === 'failed' ||
-                                job.overallStatus === 'partial_failed'
-                              ? 'bg-[#E53935] text-white'
-                              : job.overallStatus === 'integration_pending'
-                                ? 'bg-amber-500/20 text-amber-200 border border-amber-400/35'
-                                : 'bg-white/10 text-slate-200'
-                    }`}
-                  >
-                    {job.overallStatus.replace('_', ' ')}
-                  </span>
                 </div>
 
-                {/* Per-platform quick badges */}
-                <div className="grid grid-cols-3 gap-2 text-[11px]">
-                  {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map((pid) => {
-                    const st = job.platformStatuses[pid];
-                    const url = job.publishedUrls[pid];
-                    return (
-                      <div
-                        key={pid}
-                        className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#050D22]/80 px-2.5 py-2"
-                      >
-                        <PlatformIcon platform={pid} size="sm" />
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold capitalize text-white">
-                            {pid}
-                          </p>
-                          {url ? (
-                            <a
-                              href={url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-0.5 font-semibold text-cyan-300 hover:underline"
-                            >
-                              Live <ExternalLink className="h-2.5 w-2.5" />
-                            </a>
-                          ) : (
-                            <p className="truncate text-slate-400 capitalize">
-                              {st.replace('_', ' ')}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                {/* Live links strip when published */}
+                {Object.values(job.publishedUrls).some(Boolean) && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[#F1F5F9] pt-2.5 text-[11px]">
+                    {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map((pid) => {
+                      const url = job.publishedUrls[pid];
+                      if (!url) return null;
+                      return (
+                        <a
+                          key={pid}
+                          href={url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#F8FAFC] border border-[#E2E8F0] px-2 py-0.5 font-bold capitalize text-[#0A162E] hover:border-[#FF6A00]/60"
+                        >
+                          {pid} <ExternalLink className="h-2.5 w-2.5 text-[#FF6A00]" />
+                        </a>
+                      );
+                    })}
+                  </div>
+                )}
 
-                <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
+                {/* Action Row */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-[#E2E8F0] pt-3">
                   <button
                     type="button"
                     onClick={() => setSelectedJob(job)}
-                    className="h-9 flex-1 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
+                    className="h-9 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] cursor-pointer"
                   >
                     Inspect Status
                   </button>
@@ -585,7 +654,7 @@ export function PublishingHistoryScreen({
                       <button
                         type="button"
                         onClick={() => openRescheduleModal(job)}
-                        className="btn-studio-blue inline-flex h-9 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold cursor-pointer"
+                        className="btn-studio-navy inline-flex h-9 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold cursor-pointer"
                       >
                         <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
                         Reschedule
@@ -608,9 +677,9 @@ export function PublishingHistoryScreen({
                     <button
                       type="button"
                       onClick={() => setSelectedJob(job)}
-                      className="btn-studio-blue inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold cursor-pointer"
+                      className="btn-studio-orange inline-flex h-9 flex-1 items-center justify-center gap-1 rounded-xl px-3 text-xs font-bold cursor-pointer"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       Retry Platforms
                     </button>
                   )}
@@ -622,7 +691,7 @@ export function PublishingHistoryScreen({
                       type="button"
                       disabled={cancellingJobId === job.jobId}
                       onClick={() => handleCancelJob(job)}
-                      className="h-9 rounded-xl border border-rose-400/35 bg-rose-500/10 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                      className="h-9 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                     >
                       {cancellingJobId === job.jobId ? 'Cancelling...' : 'Cancel'}
                     </button>
@@ -634,18 +703,18 @@ export function PublishingHistoryScreen({
         </div>
       )}
 
-      {/* Existing Live Stream Logs section */}
+      {/* Past Live Broadcast Logs */}
       {(filter === 'all' || filter === 'live_recording') && liveHistory.length > 0 && (
         <section className="space-y-3 pt-2">
           <div className="flex items-center justify-between">
-            <h3 className="flex items-center gap-2 font-display text-sm font-bold text-white">
+            <h3 className="flex items-center gap-2 font-display text-sm font-bold text-[#0A162E]">
               <Radio className="h-4 w-4 text-[#E53935]" aria-hidden="true" />
               Past Live Broadcast Logs
             </h3>
             <button
               type="button"
               onClick={() => onNavigate('history')}
-              className="text-xs font-semibold text-cyan-300 hover:underline cursor-pointer"
+              className="text-xs font-bold text-[#FF6A00] hover:underline cursor-pointer"
             >
               Open Full Broadcast Logs
             </button>
@@ -654,10 +723,10 @@ export function PublishingHistoryScreen({
             {liveHistory.slice(0, 3).map((item) => (
               <div
                 key={item.id}
-                className="studio-glass flex items-center gap-3 rounded-2xl p-3.5"
+                className="flex items-center gap-3 rounded-2xl border border-[#E2E8F0] bg-white p-3.5 shadow-[0_2px_8px_rgba(10,22,46,0.04)]"
               >
                 {item.thumbnailDeviceMediaId || item.thumbnailUrl ? (
-                  <div className="h-14 w-20 shrink-0 overflow-hidden rounded-xl bg-[#040B1D]">
+                  <div className="h-14 w-20 shrink-0 overflow-hidden rounded-xl bg-[#0A162E]">
                     <DeviceThumbnailImg
                       mediaId={item.thumbnailDeviceMediaId}
                       fallbackUrl={item.thumbnailUrl}
@@ -667,13 +736,13 @@ export function PublishingHistoryScreen({
                     />
                   </div>
                 ) : (
-                  <span className="flex h-14 w-20 items-center justify-center rounded-xl bg-[#040B1D] text-[#FF6A00] shrink-0">
+                  <span className="flex h-14 w-20 items-center justify-center rounded-xl bg-[#0A162E] text-[#FF6A00] shrink-0">
                     <Radio className="h-5 w-5" aria-hidden="true" />
                   </span>
                 )}
                 <div className="min-w-0 text-xs">
-                  <p className="truncate font-bold text-white">{item.title}</p>
-                  <p className="text-slate-400 font-mono tabular-nums">
+                  <p className="truncate font-bold text-[#0A162E]">{item.title}</p>
+                  <p className="text-[#64748B] font-mono tabular-nums">
                     {item.date} · {item.duration}
                   </p>
                 </div>
@@ -686,23 +755,23 @@ export function PublishingHistoryScreen({
       {/* Inspect / Retry Job Detail Modal */}
       {selectedJob && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="job-detail-modal-title"
         >
-          <div className="studio-glass max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl p-6 text-slate-100 shadow-2xl sm:rounded-2xl space-y-5">
+          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-6 text-[#0F172A] shadow-2xl sm:rounded-2xl space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2
                   id="job-detail-modal-title"
-                  className="font-display text-lg font-bold text-white"
+                  className="font-display text-lg font-extrabold text-[#0A162E]"
                 >
                   {selectedJob.youtubeContent.title ||
                     selectedJob.facebookContent.title ||
                     selectedJob.videoFileReference.fileName}
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-[#64748B]">
                   {selectedJob.sourceType.replace('_', ' ')} ·{' '}
                   {selectedJob.videoFileReference.fileName}
                 </p>
@@ -712,16 +781,16 @@ export function PublishingHistoryScreen({
                 type="button"
                 onClick={() => setSelectedJob(null)}
                 aria-label="Close publishing detail modal"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
             {deviceMediaState === 'found' && devicePreviewUrl ? (
-              <div className="rounded-2xl border border-white/10 bg-[#050D22]/80 p-3 space-y-2">
-                <p className="flex items-center gap-1.5 text-[11px] font-bold text-cyan-300">
-                  <HardDrive className="h-3.5 w-3.5" aria-hidden="true" />
+              <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+                <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#0A162E]">
+                  <HardDrive className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
                   Stored on this device (Browser IndexedDB)
                 </p>
                 <video
@@ -732,7 +801,7 @@ export function PublishingHistoryScreen({
                 />
               </div>
             ) : deviceMediaState === 'missing' ? (
-              <p className="rounded-xl border border-white/10 bg-[#050D22]/80 px-3.5 py-2.5 text-[11px] text-slate-400">
+              <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-[#64748B]">
                 Video binary is stored on device only. Publishing history and post links remain preserved.
               </p>
             ) : null}
@@ -757,7 +826,7 @@ export function PublishingHistoryScreen({
                   <button
                     type="button"
                     onClick={() => openRescheduleModal(selectedJob)}
-                    className="btn-studio-blue inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                    className="btn-studio-navy inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
                   >
                     <CalendarClock className="h-4 w-4" aria-hidden="true" />
                     Reschedule Instagram Reel
@@ -771,21 +840,21 @@ export function PublishingHistoryScreen({
       {/* Reschedule Instagram Reel Modal */}
       {rescheduleTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="reschedule-ig-modal-title"
         >
-          <div className="studio-glass max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-5 text-slate-100 shadow-2xl sm:rounded-2xl space-y-4">
+          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 text-[#0F172A] shadow-2xl sm:rounded-2xl space-y-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2
                   id="reschedule-ig-modal-title"
-                  className="font-display text-base font-bold text-white"
+                  className="font-display text-base font-extrabold text-[#0A162E]"
                 >
                   Reschedule Instagram Reel
                 </h2>
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-[#64748B]">
                   Update Date, Time (IST default), or HTTPS video URL
                 </p>
               </div>
@@ -793,7 +862,7 @@ export function PublishingHistoryScreen({
                 type="button"
                 onClick={() => setRescheduleTarget(null)}
                 aria-label="Close reschedule modal"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -801,7 +870,7 @@ export function PublishingHistoryScreen({
 
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Date
                 </label>
                 <input
@@ -812,7 +881,7 @@ export function PublishingHistoryScreen({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Time
                 </label>
                 <input
@@ -823,7 +892,7 @@ export function PublishingHistoryScreen({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Time Zone
                 </label>
                 <select
@@ -840,14 +909,14 @@ export function PublishingHistoryScreen({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#030714] p-1">
+            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0A162E] p-1">
               <button
                 type="button"
                 onClick={() => setRescheduleMode('auto')}
                 className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
                   rescheduleMode === 'auto'
-                    ? 'bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white'
-                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    ? 'bg-[#FF6A00] text-white'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
                 Auto Publish
@@ -857,8 +926,8 @@ export function PublishingHistoryScreen({
                 onClick={() => setRescheduleMode('reminder')}
                 className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
                   rescheduleMode === 'reminder'
-                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                    : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                    ? 'bg-white text-[#0A162E]'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
                 Scheduled Reminder
@@ -867,7 +936,7 @@ export function PublishingHistoryScreen({
 
             {rescheduleMode === 'auto' && (
               <div>
-                <label className="block text-[11px] font-semibold text-slate-300">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Optional Public HTTPS MP4/MOV Video URL
                 </label>
                 <input
@@ -881,7 +950,7 @@ export function PublishingHistoryScreen({
             )}
 
             {rescheduleError && (
-              <p role="alert" className="text-xs font-semibold text-rose-300">
+              <p role="alert" className="text-xs font-semibold text-rose-600">
                 {rescheduleError}
               </p>
             )}
@@ -891,7 +960,7 @@ export function PublishingHistoryScreen({
                 type="button"
                 disabled={isRescheduling}
                 onClick={() => setRescheduleTarget(null)}
-                className="h-10 flex-1 rounded-xl border border-white/15 bg-white/5 px-3 text-xs font-bold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-10 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
               >
                 Cancel
               </button>

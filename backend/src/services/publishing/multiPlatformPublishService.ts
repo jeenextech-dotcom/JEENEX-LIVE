@@ -19,10 +19,10 @@ import {
   POST_PUBLISH_CLEANUP_DELAY_MS,
   buildEphemeralInstagramDeliveryUrl,
   deleteEphemeralInstagramMediaForJob,
-  getStagedEphemeralMediaForJob,
   markScheduledMediaFailedRetained,
   markScheduledMediaPublishedForDelayedCleanup,
   resolvePublicBackendHttpsOrigin,
+  resolveStagedEphemeralMediaForJob,
 } from '../media/ephemeralMediaRelayService.js';
 import type {FacebookConnectionStore} from '../platforms/facebookOAuthService.js';
 import {
@@ -1195,7 +1195,7 @@ export async function publishStagedInstagramMedia(
       );
     }
 
-    const staged = getStagedEphemeralMediaForJob(
+    const staged = await resolveStagedEphemeralMediaForJob(
       userId,
       jobId,
       Date.now(),
@@ -1221,7 +1221,7 @@ export async function publishStagedInstagramMedia(
       allowHttpForLocalTest: options.allowInsecureRelayForTest,
     });
 
-    const stagedCover = getStagedEphemeralMediaForJob(
+    const stagedCover = await resolveStagedEphemeralMediaForJob(
       userId,
       jobId,
       Date.now(),

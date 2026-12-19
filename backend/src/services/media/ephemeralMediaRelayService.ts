@@ -7,6 +7,13 @@ import {getEnv} from '../../config/env.js';
 import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 import {isBlockedHostOrIp} from './mediaStorageService.js';
+import {
+  getConfiguredCloudStorageClient,
+  isProductionEnvironment,
+  resolveActiveMediaStorageBackend,
+  type PersistentMediaBackendType,
+  type PersistentObjectStorageClient,
+} from './persistentMediaStorage.js';
 
 export const INSTAGRAM_MAX_MEDIA_BYTES = 1024 * 1024 * 1024; // 1 GB Meta Reels limit
 export const INSTAGRAM_MAX_COVER_BYTES = 8 * 1024 * 1024; // 8 MB Meta IG cover image limit
@@ -14,6 +21,7 @@ export const EPHEMERAL_MEDIA_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const POST_PUBLISH_CLEANUP_DELAY_MS = 24 * 60 * 60 * 1000; // 24 hours after successful publish
 export const DEFAULT_CLOUD_STORAGE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB storage quota
 export const DEFAULT_EPHEMERAL_MEDIA_DIR = path.join(os.tmpdir(), 'jeenex-ig-relay');
+export const CLOUD_SCHEDULED_PREFIX = 'ig-scheduled/';
 
 const MEDIA_ID_REGEX = /^igm_[a-f0-9]{24,48}$/;
 
@@ -31,6 +39,9 @@ export interface EphemeralInstagramMediaRecord {
   kind: EphemeralInstagramMediaKind;
   purpose: EphemeralInstagramMediaPurpose;
   lifecycleStatus?: EphemeralMediaLifecycleStatus;
+  storageBackend?: PersistentMediaBackendType;
+  objectKey?: string | null;
+  metaObjectKey?: string | null;
   fileName: string;
   filePath: string;
   storageDir: string;
@@ -41,6 +52,7 @@ export interface EphemeralInstagramMediaRecord {
   expiresAtMs: number;
   publishedAtMs?: number | null;
   deleteAfterMs?: number | null;
+  verifiedAtMs?: number | null;
 }
 
 export interface CloudStorageUsageSummary {
@@ -54,7 +66,7 @@ export interface CloudStorageUsageSummary {
   pendingCleanupCount: number;
   failedRetainedCount: number;
   postPublishCleanupDelayHours: number;
-  storageBackend: 'configured_dir' | 'local_relay_disk';
+  storageBackend: PersistentMediaBackendType | 'configured_dir' | 'local_relay_disk';
   configuredDir: boolean;
 }
 
@@ -65,6 +77,15 @@ export interface EphemeralMediaRelayOptions {
   quotaBytes?: number;
   nowMs?: number;
   purpose?: EphemeralInstagramMediaPurpose;
+}
+
+export interface StagedMediaResult {
+  mediaId: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  expiresAt: string;
+  storageBackend: PersistentMediaBackendType;
+  verified: boolean;
 }
 
 export function resolveConfiguredMediaStorageDir(explicitDir?: string): string {
@@ -83,7 +104,11 @@ export function resolveConfiguredMediaStorageDir(explicitDir?: string): string {
 }
 
 export function resolveConfiguredMediaQuotaBytes(explicitQuotaBytes?: number): number {
-  if (typeof explicitQuotaBytes === 'number' && Number.isFinite(explicitQuotaBytes) && explicitQuotaBytes > 0) {
+  if (
+    typeof explicitQuotaBytes === 'number' &&
+    Number.isFinite(explicitQuotaBytes) &&
+    explicitQuotaBytes > 0
+  ) {
     return Math.floor(explicitQuotaBytes);
   }
   try {
@@ -95,6 +120,30 @@ export function resolveConfiguredMediaQuotaBytes(explicitQuotaBytes?: number): n
     // Fall back safely to default 10 GB quota
   }
   return DEFAULT_CLOUD_STORAGE_QUOTA_BYTES;
+}
+
+export function assertPersistentStorageReadyForSchedule(options?: {
+  storageDir?: string;
+}): PersistentMediaBackendType {
+  const activeBackend = resolveActiveMediaStorageBackend(options?.storageDir);
+  if (activeBackend === 'ephemeral_local' && isProductionEnvironment()) {
+    throw new AppError(
+      'Persistent media storage is required for scheduled Instagram publishing in production (temporary /tmp storage is wiped on Render restarts). Configure Cloudflare R2/S3 (S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_ENDPOINT), FIREBASE_STORAGE_BUCKET, or a mounted Render disk via MEDIA_STORAGE_DIR.',
+      {
+        statusCode: 503,
+        code: 'PERSISTENT_MEDIA_STORAGE_NOT_CONFIGURED',
+        details: {
+          requiredOptions: [
+            'S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY (+ S3_ENDPOINT for Cloudflare R2)',
+            'FIREBASE_STORAGE_BUCKET (uses existing Firebase Admin credentials)',
+            'MEDIA_STORAGE_DIR pointing to a mounted persistent disk outside /tmp',
+          ],
+        },
+        expose: true,
+      }
+    );
+  }
+  return activeBackend;
 }
 
 export interface ParsedByteRange {
@@ -112,7 +161,7 @@ export type OpenEphemeralDeliveryResult =
       end: number;
       contentLength: number;
       isPartial: boolean;
-      createStream: () => fs.ReadStream;
+      createStream: () => Readable | Promise<Readable>;
     }
   | {status: 'unauthorized'}
   | {status: 'not_found'}
@@ -122,7 +171,37 @@ export type OpenEphemeralDeliveryResult =
 const ephemeralStore = new Map<string, EphemeralInstagramMediaRecord>();
 let cleanupTimerStarted = false;
 
+function sanitizeObjectKeySegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'unknown';
+  }
+  return cleaned.slice(0, 128);
+}
+
+function buildCloudObjectKeys(
+  userId: string,
+  jobId: string,
+  mediaId: string,
+  ext: string
+): {objectKey: string; metaObjectKey: string; jobPrefix: string} {
+  const safeUser = sanitizeObjectKeySegment(userId);
+  const safeJob = sanitizeObjectKeySegment(jobId);
+  const jobPrefix = `${CLOUD_SCHEDULED_PREFIX}${safeUser}/${safeJob}/`;
+  return {
+    jobPrefix,
+    objectKey: `${jobPrefix}${mediaId}${ext}`,
+    metaObjectKey: `${jobPrefix}${mediaId}.meta.json`,
+  };
+}
+
+// Primary sidecar directory sits INSIDE storageDir so mounted persistent disks keep videos AND metadata together.
 function getSidecarDir(storageDir: string): string {
+  return path.join(path.resolve(storageDir), '.meta');
+}
+
+// Legacy sibling directory kept read-only for backward compatibility with older staged files.
+function getLegacySidecarDir(storageDir: string): string {
   return path.resolve(`${path.resolve(storageDir)}.meta`);
 }
 
@@ -133,11 +212,59 @@ function getSidecarFilePath(storageDir: string, mediaId: string): string | null 
   return path.join(getSidecarDir(storageDir), `${mediaId}.json`);
 }
 
+function getLegacySidecarFilePath(storageDir: string, mediaId: string): string | null {
+  if (!MEDIA_ID_REGEX.test(mediaId)) {
+    return null;
+  }
+  return path.join(getLegacySidecarDir(storageDir), `${mediaId}.json`);
+}
+
+async function writeFileAtomicAndSync(filePath: string, data: string | Buffer): Promise<void> {
+  await fs.promises.mkdir(path.dirname(filePath), {recursive: true});
+  const tmpPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  const handle = await fs.promises.open(tmpPath, 'w');
+  try {
+    await handle.writeFile(data);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await fs.promises.rename(tmpPath, filePath);
+}
+
+async function syncFileToDisk(filePath: string): Promise<void> {
+  const handle = await fs.promises.open(filePath, 'r+');
+  try {
+    await handle.sync();
+  } catch {
+    // Some filesystems do not support fsync on read-write handles
+  } finally {
+    await handle.close();
+  }
+}
+
 async function writeSidecarRecord(record: EphemeralInstagramMediaRecord): Promise<void> {
+  const jsonPayload = JSON.stringify(record);
+  const isCloudRecord =
+    (record.storageBackend === 's3' || record.storageBackend === 'firebase_storage') &&
+    Boolean(record.metaObjectKey);
+
+  if (isCloudRecord) {
+    const cloud = getConfiguredCloudStorageClient();
+    if (cloud && record.metaObjectKey) {
+      await cloud.putObject({
+        key: record.metaObjectKey,
+        body: jsonPayload,
+        contentType: 'application/json',
+        sizeBytes: Buffer.byteLength(jsonPayload, 'utf8'),
+      });
+    }
+    return;
+  }
+
   const sidecarPath = getSidecarFilePath(record.storageDir, record.mediaId);
   if (!sidecarPath) return;
-  await fs.promises.mkdir(path.dirname(sidecarPath), {recursive: true});
-  await fs.promises.writeFile(sidecarPath, JSON.stringify(record), 'utf8');
+  await writeFileAtomicAndSync(sidecarPath, jsonPayload);
 }
 
 function parseSidecarJson(
@@ -155,10 +282,6 @@ function parseSidecarJson(
       !parsed.userId ||
       typeof parsed.jobId !== 'string' ||
       !parsed.jobId ||
-      typeof parsed.filePath !== 'string' ||
-      !parsed.filePath ||
-      typeof parsed.storageDir !== 'string' ||
-      !parsed.storageDir ||
       typeof parsed.mimeType !== 'string' ||
       !parsed.mimeType ||
       typeof parsed.token !== 'string' ||
@@ -169,11 +292,45 @@ function parseSidecarJson(
       return null;
     }
 
-    // Ensure binary file path stays strictly inside its declared storageDir
-    const resolvedDir = path.resolve(parsed.storageDir);
-    const resolvedFile = path.resolve(parsed.filePath);
-    if (!resolvedFile.startsWith(`${resolvedDir}${path.sep}`)) {
-      return null;
+    const storageBackend: PersistentMediaBackendType =
+      parsed.storageBackend === 's3' ||
+      parsed.storageBackend === 'firebase_storage' ||
+      parsed.storageBackend === 'persistent_disk'
+        ? parsed.storageBackend
+        : 'ephemeral_local';
+
+    const isCloud =
+      storageBackend === 's3' || storageBackend === 'firebase_storage';
+
+    let resolvedDir = '';
+    let resolvedFile = '';
+    if (isCloud) {
+      if (
+        typeof parsed.objectKey !== 'string' ||
+        !parsed.objectKey.startsWith(CLOUD_SCHEDULED_PREFIX) ||
+        parsed.objectKey.includes('..') ||
+        typeof parsed.metaObjectKey !== 'string' ||
+        !parsed.metaObjectKey.startsWith(CLOUD_SCHEDULED_PREFIX) ||
+        parsed.metaObjectKey.includes('..')
+      ) {
+        return null;
+      }
+      resolvedDir = typeof parsed.storageDir === 'string' ? parsed.storageDir : '';
+      resolvedFile = parsed.objectKey;
+    } else {
+      if (
+        typeof parsed.filePath !== 'string' ||
+        !parsed.filePath ||
+        typeof parsed.storageDir !== 'string' ||
+        !parsed.storageDir
+      ) {
+        return null;
+      }
+      resolvedDir = path.resolve(parsed.storageDir);
+      resolvedFile = path.resolve(parsed.filePath);
+      if (!resolvedFile.startsWith(`${resolvedDir}${path.sep}`)) {
+        return null;
+      }
     }
 
     const lifecycleStatus: EphemeralMediaLifecycleStatus =
@@ -189,6 +346,9 @@ function parseSidecarJson(
       kind: parsed.kind === 'cover' ? 'cover' : 'video',
       purpose: parsed.purpose === 'schedule' ? 'schedule' : 'immediate',
       lifecycleStatus,
+      storageBackend,
+      objectKey: typeof parsed.objectKey === 'string' ? parsed.objectKey : null,
+      metaObjectKey: typeof parsed.metaObjectKey === 'string' ? parsed.metaObjectKey : null,
       fileName: typeof parsed.fileName === 'string' ? parsed.fileName : 'media',
       filePath: resolvedFile,
       storageDir: resolvedDir,
@@ -199,10 +359,18 @@ function parseSidecarJson(
       expiresAtMs: parsed.expiresAtMs,
       publishedAtMs: typeof parsed.publishedAtMs === 'number' ? parsed.publishedAtMs : null,
       deleteAfterMs: typeof parsed.deleteAfterMs === 'number' ? parsed.deleteAfterMs : null,
+      verifiedAtMs: typeof parsed.verifiedAtMs === 'number' ? parsed.verifiedAtMs : null,
     };
   } catch {
     return null;
   }
+}
+
+function isCloudStoredRecord(rec: EphemeralInstagramMediaRecord): boolean {
+  return (
+    (rec.storageBackend === 's3' || rec.storageBackend === 'firebase_storage') &&
+    Boolean(rec.objectKey && rec.metaObjectKey)
+  );
 }
 
 function isRecordDueForCleanup(
@@ -232,35 +400,76 @@ function hydrateFromSidecarSync(
   targetMediaId?: string
 ): EphemeralInstagramMediaRecord | null {
   const resolvedStorageDir = resolveConfiguredMediaStorageDir(storageDir);
-  const sidecarDir = getSidecarDir(resolvedStorageDir);
+  const dirsToCheck = [
+    getSidecarDir(resolvedStorageDir),
+    getLegacySidecarDir(resolvedStorageDir),
+  ];
+
   try {
     if (targetMediaId) {
-      const sidecarPath = getSidecarFilePath(resolvedStorageDir, targetMediaId);
-      if (!sidecarPath || !fs.existsSync(sidecarPath)) return null;
-      const raw = fs.readFileSync(sidecarPath, 'utf8');
-      const rec = parseSidecarJson(raw, targetMediaId);
-      if (!rec || isRecordDueForCleanup(rec, nowMs)) return null;
-      if (!fs.existsSync(rec.filePath)) return null;
-      ephemeralStore.set(rec.mediaId, rec);
-      return rec;
+      const candidatePaths = [
+        getSidecarFilePath(resolvedStorageDir, targetMediaId),
+        getLegacySidecarFilePath(resolvedStorageDir, targetMediaId),
+      ].filter((p): p is string => Boolean(p));
+
+      for (const sidecarPath of candidatePaths) {
+        if (!fs.existsSync(sidecarPath)) continue;
+        const raw = fs.readFileSync(sidecarPath, 'utf8');
+        const rec = parseSidecarJson(raw, targetMediaId);
+        if (!rec || isRecordDueForCleanup(rec, nowMs)) continue;
+        if (!fs.existsSync(rec.filePath)) continue;
+        ephemeralStore.set(rec.mediaId, rec);
+        return rec;
+      }
+      return null;
     }
 
-    if (!fs.existsSync(sidecarDir)) return null;
-    const files = fs.readdirSync(sidecarDir, {withFileTypes: true});
-    for (const entry of files) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
-      const raw = fs.readFileSync(path.join(sidecarDir, entry.name), 'utf8');
-      const rec = parseSidecarJson(raw);
-      if (!rec || isRecordDueForCleanup(rec, nowMs)) continue;
-      if (!fs.existsSync(rec.filePath)) continue;
-      if (!ephemeralStore.has(rec.mediaId)) {
-        ephemeralStore.set(rec.mediaId, rec);
+    for (const sidecarDir of dirsToCheck) {
+      if (!fs.existsSync(sidecarDir)) continue;
+      const files = fs.readdirSync(sidecarDir, {withFileTypes: true});
+      for (const entry of files) {
+        if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+        const raw = fs.readFileSync(path.join(sidecarDir, entry.name), 'utf8');
+        const rec = parseSidecarJson(raw);
+        if (!rec || isRecordDueForCleanup(rec, nowMs)) continue;
+        if (!fs.existsSync(rec.filePath)) continue;
+        if (!ephemeralStore.has(rec.mediaId)) {
+          ephemeralStore.set(rec.mediaId, rec);
+        }
       }
     }
   } catch {
     // Ignore missing or unreadable sidecar directories
   }
   return null;
+}
+
+async function hydrateCloudRecords(
+  cloud: PersistentObjectStorageClient,
+  prefix: string,
+  nowMs: number
+): Promise<EphemeralInstagramMediaRecord[]> {
+  const loaded: EphemeralInstagramMediaRecord[] = [];
+  const listed = await cloud.listObjects(prefix);
+  const metaKeys = listed
+    .map((item) => item.key)
+    .filter((key) => key.endsWith('.meta.json'));
+
+  for (const metaKey of metaKeys) {
+    try {
+      const buf = await cloud.getObjectBuffer(metaKey);
+      if (!buf) continue;
+      const rec = parseSidecarJson(buf.toString('utf8'));
+      if (!rec) continue;
+      if (isRecordDueForCleanup(rec, nowMs)) continue;
+      ephemeralStore.set(rec.mediaId, rec);
+      loaded.push(rec);
+    } catch {
+      // Ignore individual unreadable metadata files during scan
+    }
+  }
+
+  return loaded;
 }
 
 function ensureCleanupTimer(): void {
@@ -400,7 +609,6 @@ export function parseHttpRangeHeader(
     return {hasRange: true, valid: false};
   }
   const spec = trimmed.slice(6).trim();
-  // Reject multi-range specs or empty specs
   if (!spec || spec.includes(',')) {
     return {hasRange: true, valid: false};
   }
@@ -416,7 +624,6 @@ export function parseHttpRangeHeader(
     return {hasRange: true, valid: false};
   }
 
-  // Suffix byte range: bytes=-N
   if (!startStr) {
     if (!/^\d+$/.test(endStr)) {
       return {hasRange: true, valid: false};
@@ -470,10 +677,170 @@ async function unlinkSafe(filePath: string): Promise<void> {
 }
 
 async function removeRecordFiles(entry: EphemeralInstagramMediaRecord): Promise<void> {
+  if (isCloudStoredRecord(entry)) {
+    const cloud = getConfiguredCloudStorageClient();
+    if (cloud) {
+      if (entry.objectKey) {
+        await cloud.deleteObject(entry.objectKey).catch(() => false);
+      }
+      if (entry.metaObjectKey) {
+        await cloud.deleteObject(entry.metaObjectKey).catch(() => false);
+      }
+    }
+    return;
+  }
+
   await unlinkSafe(entry.filePath);
   const sidecarPath = getSidecarFilePath(entry.storageDir, entry.mediaId);
   if (sidecarPath) {
     await unlinkSafe(sidecarPath);
+  }
+  const legacyPath = getLegacySidecarFilePath(entry.storageDir, entry.mediaId);
+  if (legacyPath) {
+    await unlinkSafe(legacyPath);
+  }
+}
+
+async function readFirstByteFromStream(stream: Readable): Promise<number> {
+  return new Promise<number>((resolve, reject) => {
+    let bytesRead = 0;
+    const onData = (chunk: Buffer | string) => {
+      bytesRead += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(chunk);
+      if (bytesRead >= 1) {
+        cleanup();
+        stream.destroy();
+        resolve(bytesRead);
+      }
+    };
+    const onEnd = () => {
+      cleanup();
+      resolve(bytesRead);
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const cleanup = () => {
+      stream.off('data', onData);
+      stream.off('end', onEnd);
+      stream.off('error', onError);
+    };
+    stream.on('data', onData);
+    stream.on('end', onEnd);
+    stream.on('error', onError);
+  });
+}
+
+async function verifyPersistedMediaRecord(
+  record: EphemeralInstagramMediaRecord,
+  cloud: PersistentObjectStorageClient | null
+): Promise<void> {
+  if (isCloudStoredRecord(record)) {
+    if (!cloud || !record.objectKey || !record.metaObjectKey) {
+      throw new AppError(
+        'Cloud storage backend became unavailable before verifying the uploaded media.',
+        {
+          statusCode: 503,
+          code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+          expose: true,
+        }
+      );
+    }
+
+    const head = await cloud.headObject(record.objectKey);
+    if (!head.exists || head.sizeBytes !== record.fileSizeBytes || head.sizeBytes <= 0) {
+      throw new AppError(
+        'Uploaded scheduled media could not be verified in cloud storage (size mismatch or missing object).',
+        {
+          statusCode: 502,
+          code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+          expose: true,
+        }
+      );
+    }
+
+    const readCheck = await cloud.getObjectStream(record.objectKey, {start: 0, end: 0});
+    const firstBytes = await readFirstByteFromStream(readCheck.stream);
+    if (firstBytes < 1) {
+      throw new AppError(
+        'Uploaded scheduled media object is not readable from cloud storage.',
+        {
+          statusCode: 502,
+          code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+          expose: true,
+        }
+      );
+    }
+
+    const metaBuf = await cloud.getObjectBuffer(record.metaObjectKey);
+    const parsedMeta = metaBuf ? parseSidecarJson(metaBuf.toString('utf8'), record.mediaId) : null;
+    if (
+      !parsedMeta ||
+      parsedMeta.userId !== record.userId ||
+      parsedMeta.jobId !== record.jobId ||
+      parsedMeta.fileSizeBytes !== record.fileSizeBytes
+    ) {
+      throw new AppError(
+        'Uploaded scheduled media metadata could not be verified in cloud storage.',
+        {
+          statusCode: 502,
+          code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+          expose: true,
+        }
+      );
+    }
+    return;
+  }
+
+  const stat = await fs.promises.stat(record.filePath).catch(() => null);
+  if (!stat || !stat.isFile() || stat.size !== record.fileSizeBytes || stat.size <= 0) {
+    throw new AppError(
+      'Uploaded scheduled media file could not be verified on disk (size mismatch or missing file).',
+      {
+        statusCode: 502,
+        code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+        expose: true,
+      }
+    );
+  }
+
+  const handle = await fs.promises.open(record.filePath, 'r');
+  try {
+    const probe = Buffer.alloc(1);
+    const {bytesRead} = await handle.read(probe, 0, 1, 0);
+    if (bytesRead < 1) {
+      throw new AppError(
+        'Uploaded scheduled media file is not readable on disk.',
+        {
+          statusCode: 502,
+          code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+          expose: true,
+        }
+      );
+    }
+  } finally {
+    await handle.close();
+  }
+
+  const sidecarPath = getSidecarFilePath(record.storageDir, record.mediaId);
+  const rawSidecar = sidecarPath
+    ? await fs.promises.readFile(sidecarPath, 'utf8').catch(() => '')
+    : '';
+  const parsedSidecar = rawSidecar ? parseSidecarJson(rawSidecar, record.mediaId) : null;
+  if (
+    !parsedSidecar ||
+    parsedSidecar.userId !== record.userId ||
+    parsedSidecar.jobId !== record.jobId ||
+    parsedSidecar.fileSizeBytes !== record.fileSizeBytes
+  ) {
+    throw new AppError(
+      'Uploaded scheduled media metadata could not be verified on disk.',
+      {
+        statusCode: 502,
+        code: 'MEDIA_PERSISTENCE_VERIFICATION_FAILED',
+        expose: true,
+      }
+    );
   }
 }
 
@@ -485,10 +852,44 @@ export async function cleanupExpiredEphemeralMedia(
   const storageDir = resolveConfiguredMediaStorageDir(options.storageDir);
   let removed = 0;
 
-  // Hydrate all active/retained/pending-cleanup records before sweeping disk
+  // Hydrate active/retained/pending-cleanup records from local sidecars first
   hydrateFromSidecarSync(storageDir, 0);
 
+  // Clean due records in cloud storage (published 24h ago or expired immediate)
+  const cloud = getConfiguredCloudStorageClient();
+  if (cloud) {
+    try {
+      const listed = await cloud.listObjects(CLOUD_SCHEDULED_PREFIX);
+      const metaKeys = listed
+        .map((item) => item.key)
+        .filter((key) => key.endsWith('.meta.json'));
+
+      for (const metaKey of metaKeys) {
+        const buf = await cloud.getObjectBuffer(metaKey).catch(() => null);
+        const rec = buf ? parseSidecarJson(buf.toString('utf8')) : null;
+        if (rec && isRecordDueForCleanup(rec, nowMs)) {
+          ephemeralStore.delete(rec.mediaId);
+          await removeRecordFiles(rec);
+          removed += 1;
+        }
+      }
+    } catch (error) {
+      logger.warn('Failed sweeping expired cloud Instagram scheduled media', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  // Clean due records from in-memory map (matching local dir or cloud)
   for (const [mediaId, entry] of ephemeralStore.entries()) {
+    if (isCloudStoredRecord(entry)) {
+      if (isRecordDueForCleanup(entry, nowMs)) {
+        ephemeralStore.delete(mediaId);
+        await removeRecordFiles(entry);
+        removed += 1;
+      }
+      continue;
+    }
     if (path.resolve(entry.storageDir) !== storageDir) continue;
     if (isRecordDueForCleanup(entry, nowMs)) {
       ephemeralStore.delete(mediaId);
@@ -497,36 +898,37 @@ export async function cleanupExpiredEphemeralMedia(
     }
   }
 
-  // Clean expired or corrupted sidecars (never remove active/failed/unexpired 24h records)
-  const sidecarDir = getSidecarDir(storageDir);
-  try {
-    const sidecarEntries = await fs.promises.readdir(sidecarDir, {withFileTypes: true});
-    for (const sEntry of sidecarEntries) {
-      if (!sEntry.isFile() || !sEntry.name.endsWith('.json')) continue;
-      const sidecarPath = path.join(sidecarDir, sEntry.name);
-      const raw = await fs.promises.readFile(sidecarPath, 'utf8').catch(() => '');
-      const rec = parseSidecarJson(raw);
-      if (!rec || isRecordDueForCleanup(rec, nowMs)) {
-        if (rec) {
-          ephemeralStore.delete(rec.mediaId);
-          await unlinkSafe(rec.filePath);
-          removed += 1;
+  // Clean expired or corrupted local sidecars (both primary .meta and legacy sibling .meta)
+  for (const sidecarDir of [getSidecarDir(storageDir), getLegacySidecarDir(storageDir)]) {
+    try {
+      const sidecarEntries = await fs.promises.readdir(sidecarDir, {withFileTypes: true});
+      for (const sEntry of sidecarEntries) {
+        if (!sEntry.isFile() || !sEntry.name.endsWith('.json')) continue;
+        const sidecarPath = path.join(sidecarDir, sEntry.name);
+        const raw = await fs.promises.readFile(sidecarPath, 'utf8').catch(() => '');
+        const rec = parseSidecarJson(raw);
+        if (!rec || isRecordDueForCleanup(rec, nowMs)) {
+          if (rec) {
+            ephemeralStore.delete(rec.mediaId);
+            await unlinkSafe(rec.filePath);
+            removed += 1;
+          }
+          await unlinkSafe(sidecarPath);
         }
-        await unlinkSafe(sidecarPath);
       }
+    } catch {
+      // Sidecar directory may not exist
     }
-  } catch {
-    // Sidecar directory may not exist
   }
 
-  // Clean ONLY untracked orphan files older than orphanTtlMs
+  // Clean ONLY untracked orphan local files older than orphanTtlMs
   try {
     const entries = await fs.promises.readdir(storageDir, {withFileTypes: true});
     for (const dirEntry of entries) {
       if (!dirEntry.isFile()) continue;
       const fullPath = path.resolve(path.join(storageDir, dirEntry.name));
       const tracked = Array.from(ephemeralStore.values()).some(
-        (item) => path.resolve(item.filePath) === fullPath
+        (item) => !isCloudStoredRecord(item) && path.resolve(item.filePath) === fullPath
       );
       if (tracked) continue;
       const stat = await fs.promises.stat(fullPath).catch(() => null);
@@ -561,6 +963,13 @@ export async function markScheduledMediaPublishedForDelayedCleanup(
 ): Promise<{updatedCount: number; deleteAfterIso: string | null}> {
   const resolvedDir = resolveConfiguredMediaStorageDir(storageDir);
   hydrateFromSidecarSync(resolvedDir, 0);
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (cloud) {
+    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
+    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+  }
+
   const safeDelayMs = Math.max(60_000, delayMs);
   const deleteAfterMs = nowMs + safeDelayMs;
   let updatedCount = 0;
@@ -592,6 +1001,13 @@ export async function markScheduledMediaFailedRetained(
 ): Promise<number> {
   const resolvedDir = resolveConfiguredMediaStorageDir(storageDir);
   hydrateFromSidecarSync(resolvedDir, 0);
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (cloud) {
+    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
+    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+  }
+
   let updatedCount = 0;
 
   for (const [mediaId, entry] of ephemeralStore.entries()) {
@@ -617,6 +1033,11 @@ export async function getCloudStorageUsage(
   const quotaBytes = resolveConfiguredMediaQuotaBytes(options.quotaBytes);
   hydrateFromSidecarSync(resolvedDir, 0);
 
+  const cloud = getConfiguredCloudStorageClient();
+  if (cloud) {
+    await hydrateCloudRecords(cloud, CLOUD_SCHEDULED_PREFIX, 0).catch(() => []);
+  }
+
   let usedBytes = 0;
   let userUsedBytes = 0;
   let fileCount = 0;
@@ -626,10 +1047,22 @@ export async function getCloudStorageUsage(
   let failedRetainedCount = 0;
 
   for (const entry of ephemeralStore.values()) {
-    if (path.resolve(entry.storageDir) !== resolvedDir) continue;
-    const stat = await fs.promises.stat(entry.filePath).catch(() => null);
-    if (!stat || !stat.isFile()) continue;
-    const size = stat.size > 0 ? stat.size : entry.fileSizeBytes;
+    let size = 0;
+    if (isCloudStoredRecord(entry)) {
+      if (!cloud || !entry.objectKey) continue;
+      size = entry.fileSizeBytes;
+      if (size <= 0) {
+        const head = await cloud.headObject(entry.objectKey).catch(() => null);
+        if (!head?.exists) continue;
+        size = head.sizeBytes;
+      }
+    } else {
+      if (path.resolve(entry.storageDir) !== resolvedDir) continue;
+      const stat = await fs.promises.stat(entry.filePath).catch(() => null);
+      if (!stat || !stat.isFile()) continue;
+      size = stat.size > 0 ? stat.size : entry.fileSizeBytes;
+    }
+
     usedBytes += size;
     fileCount += 1;
 
@@ -648,13 +1081,16 @@ export async function getCloudStorageUsage(
     }
   }
 
+  const activeBackend = resolveActiveMediaStorageBackend(options.storageDir);
   let envHasCustomDir = false;
   try {
     envHasCustomDir = Boolean(getEnv().MEDIA_STORAGE_DIR?.trim());
   } catch {
     envHasCustomDir = false;
   }
-  const configuredDir = Boolean(options.storageDir?.trim() || envHasCustomDir);
+  const configuredDir = Boolean(
+    activeBackend !== 'ephemeral_local' || options.storageDir?.trim() || envHasCustomDir
+  );
 
   return {
     usedBytes,
@@ -667,7 +1103,12 @@ export async function getCloudStorageUsage(
     pendingCleanupCount,
     failedRetainedCount,
     postPublishCleanupDelayHours: Math.round(POST_PUBLISH_CLEANUP_DELAY_MS / (60 * 60 * 1000)),
-    storageBackend: configuredDir ? 'configured_dir' : 'local_relay_disk',
+    storageBackend:
+      activeBackend === 's3' || activeBackend === 'firebase_storage' || activeBackend === 'persistent_disk'
+        ? activeBackend
+        : configuredDir
+          ? 'configured_dir'
+          : 'local_relay_disk',
     configuredDir,
   };
 }
@@ -690,6 +1131,13 @@ export async function deleteEphemeralInstagramMediaForJob(
 ): Promise<number> {
   const resolvedDir = resolveConfiguredMediaStorageDir(storageDir);
   hydrateFromSidecarSync(resolvedDir, 0);
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (cloud) {
+    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
+    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+  }
+
   let deletedCount = 0;
   for (const [mediaId, entry] of ephemeralStore.entries()) {
     if (
@@ -736,6 +1184,151 @@ export function getStagedEphemeralMediaForJob(
   return latest ? {...latest} : null;
 }
 
+export async function resolveStagedEphemeralMediaForJob(
+  userId: string,
+  jobId: string,
+  nowMs: number = Date.now(),
+  kind: EphemeralInstagramMediaKind = 'video',
+  storageDir?: string
+): Promise<EphemeralInstagramMediaRecord | null> {
+  const localMatch = getStagedEphemeralMediaForJob(userId, jobId, nowMs, kind, storageDir);
+  if (localMatch) {
+    return localMatch;
+  }
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (!cloud) {
+    return null;
+  }
+
+  const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
+  const records = await hydrateCloudRecords(cloud, jobPrefix, nowMs);
+  let latest: EphemeralInstagramMediaRecord | null = null;
+  for (const entry of records) {
+    if (entry.userId !== userId || entry.jobId !== jobId) continue;
+    if ((entry.kind ?? 'video') !== kind) continue;
+    if (isRecordDueForCleanup(entry, nowMs)) continue;
+    if (!latest || entry.createdAtMs > latest.createdAtMs) {
+      latest = entry;
+    }
+  }
+  return latest ? {...latest} : null;
+}
+
+async function writeSourceToFile(
+  filePath: string,
+  sourceStream: Readable | Buffer | Uint8Array,
+  allowedByQuota: number,
+  maxBytes: number
+): Promise<number> {
+  let writtenBytes = 0;
+
+  if (Buffer.isBuffer(sourceStream) || sourceStream instanceof Uint8Array) {
+    const buf = Buffer.isBuffer(sourceStream)
+      ? sourceStream
+      : Buffer.from(sourceStream);
+    if (buf.length === 0) {
+      throw new AppError('Uploaded video file is empty (0 bytes).', {
+        statusCode: 400,
+        code: 'INSTAGRAM_EMPTY_VIDEO_FILE',
+        expose: true,
+      });
+    }
+    if (buf.length > allowedByQuota) {
+      const isQuotaErr = buf.length <= maxBytes;
+      throw new AppError(
+        isQuotaErr
+          ? 'Insufficient space remaining in the 10 GB cloud scheduling storage quota.'
+          : 'Video exceeds Instagram Reels 1 GB maximum file size limit.',
+        {
+          statusCode: isQuotaErr ? 507 : 413,
+          code: isQuotaErr ? 'STORAGE_QUOTA_EXCEEDED' : 'INSTAGRAM_VIDEO_TOO_LARGE',
+          expose: true,
+        }
+      );
+    }
+    await fs.promises.writeFile(filePath, buf);
+    await syncFileToDisk(filePath);
+    return buf.length;
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    const readable = sourceStream as Readable;
+    const writer = fs.createWriteStream(filePath, {flags: 'wx'});
+    let settled = false;
+
+    const fail = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      readable.destroy();
+      writer.destroy();
+      reject(err);
+    };
+
+    readable.on('data', (chunk: Buffer | string) => {
+      const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      writtenBytes += bufChunk.length;
+      if (writtenBytes > allowedByQuota) {
+        const isQuotaErr = writtenBytes <= maxBytes;
+        fail(
+          new AppError(
+            isQuotaErr
+              ? 'Insufficient space remaining in the 10 GB cloud scheduling storage quota.'
+              : 'Video exceeds Instagram Reels 1 GB maximum file size limit.',
+            {
+              statusCode: isQuotaErr ? 507 : 413,
+              code: isQuotaErr ? 'STORAGE_QUOTA_EXCEEDED' : 'INSTAGRAM_VIDEO_TOO_LARGE',
+              expose: true,
+            }
+          )
+        );
+        return;
+      }
+      if (!writer.write(bufChunk)) {
+        readable.pause();
+      }
+    });
+
+    writer.on('drain', () => {
+      readable.resume();
+    });
+
+    readable.on('end', () => {
+      writer.end();
+    });
+
+    readable.on('aborted', () => {
+      fail(
+        new AppError('Video upload connection was interrupted before completion.', {
+          statusCode: 400,
+          code: 'INSTAGRAM_UPLOAD_ABORTED',
+          expose: true,
+        })
+      );
+    });
+
+    readable.on('error', (err) => fail(err));
+    writer.on('error', (err) => fail(err));
+    writer.on('finish', () => {
+      if (!settled) {
+        settled = true;
+        resolve();
+      }
+    });
+  });
+
+  if (writtenBytes <= 0) {
+    throw new AppError('Uploaded video file is empty (0 bytes).', {
+      statusCode: 400,
+      code: 'INSTAGRAM_EMPTY_VIDEO_FILE',
+      expose: true,
+    });
+  }
+
+  await syncFileToDisk(filePath);
+  return writtenBytes;
+}
+
 export async function stageEphemeralInstagramVideoStream(
   params: {
     userId: string;
@@ -745,13 +1338,16 @@ export async function stageEphemeralInstagramVideoStream(
     sourceStream: Readable | Buffer | Uint8Array;
   },
   options: EphemeralMediaRelayOptions = {}
-): Promise<{
-  mediaId: string;
-  mimeType: string;
-  fileSizeBytes: number;
-  expiresAt: string;
-}> {
+): Promise<StagedMediaResult> {
   ensureCleanupTimer();
+
+  const purpose: EphemeralInstagramMediaPurpose =
+    options.purpose === 'schedule' ? 'schedule' : 'immediate';
+
+  const activeBackend =
+    purpose === 'schedule'
+      ? assertPersistentStorageReadyForSchedule({storageDir: options.storageDir})
+      : resolveActiveMediaStorageBackend(options.storageDir);
 
   const normalizedMime = normalizeInstagramVideoMimeType(
     params.mimeType,
@@ -773,8 +1369,10 @@ export async function stageEphemeralInstagramVideoStream(
   const maxBytes = Math.max(1024, options.maxBytes ?? INSTAGRAM_MAX_MEDIA_BYTES);
   const quotaBytes = resolveConfiguredMediaQuotaBytes(options.quotaBytes);
   const storageDir = resolveConfiguredMediaStorageDir(options.storageDir);
-  const purpose: EphemeralInstagramMediaPurpose =
-    options.purpose === 'schedule' ? 'schedule' : 'immediate';
+  const cloud =
+    activeBackend === 's3' || activeBackend === 'firebase_storage'
+      ? getConfiguredCloudStorageClient()
+      : null;
 
   // Run safe cleanup of only expired immediate / 24h-elapsed published / orphan files first
   await cleanupExpiredEphemeralMedia({storageDir, nowMs, ttlMs: EPHEMERAL_MEDIA_TTL_MS});
@@ -798,156 +1396,137 @@ export async function stageEphemeralInstagramVideoStream(
     );
   }
 
-  await fs.promises.mkdir(storageDir, {recursive: true});
-
   const mediaId = `igm_${crypto.randomBytes(16).toString('hex')}`;
   const ext = normalizedMime === 'video/quicktime' ? '.mov' : '.mp4';
-  const filePath = path.join(storageDir, `${mediaId}${ext}`);
   const token = crypto.randomBytes(32).toString('base64url');
 
-  let writtenBytes = 0;
+  let record: EphemeralInstagramMediaRecord;
 
-  try {
-    if (Buffer.isBuffer(params.sourceStream) || params.sourceStream instanceof Uint8Array) {
-      const buf = Buffer.isBuffer(params.sourceStream)
-        ? params.sourceStream
-        : Buffer.from(params.sourceStream);
-      if (buf.length === 0) {
-        throw new AppError('Uploaded video file is empty (0 bytes).', {
-          statusCode: 400,
-          code: 'INSTAGRAM_EMPTY_VIDEO_FILE',
-          expose: true,
-        });
-      }
-      if (buf.length > allowedByQuota) {
-        const isQuotaErr = buf.length <= maxBytes;
-        throw new AppError(
-          isQuotaErr
-            ? 'Insufficient space remaining in the 10 GB cloud scheduling storage quota.'
-            : 'Video exceeds Instagram Reels 1 GB maximum file size limit.',
-          {
-            statusCode: isQuotaErr ? 507 : 413,
-            code: isQuotaErr ? 'STORAGE_QUOTA_EXCEEDED' : 'INSTAGRAM_VIDEO_TOO_LARGE',
-            expose: true,
-          }
-        );
-      }
-      await fs.promises.writeFile(filePath, buf);
-      writtenBytes = buf.length;
-    } else {
-      await new Promise<void>((resolve, reject) => {
-        const readable = params.sourceStream as Readable;
-        const writer = fs.createWriteStream(filePath, {flags: 'wx'});
-        let settled = false;
+  if (cloud) {
+    const spoolPath = path.join(os.tmpdir(), `jeenex-upload-${mediaId}${ext}`);
+    const {objectKey, metaObjectKey} = buildCloudObjectKeys(
+      params.userId,
+      params.jobId,
+      mediaId,
+      ext
+    );
+    let writtenBytes = 0;
 
-        const fail = (err: unknown) => {
-          if (settled) return;
-          settled = true;
-          readable.destroy();
-          writer.destroy();
-          reject(err);
-        };
+    try {
+      writtenBytes = await writeSourceToFile(
+        spoolPath,
+        params.sourceStream,
+        allowedByQuota,
+        maxBytes
+      );
 
-        readable.on('data', (chunk: Buffer | string) => {
-          const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          writtenBytes += bufChunk.length;
-          if (writtenBytes > allowedByQuota) {
-            const isQuotaErr = writtenBytes <= maxBytes;
-            fail(
-              new AppError(
-                isQuotaErr
-                  ? 'Insufficient space remaining in the 10 GB cloud scheduling storage quota.'
-                  : 'Video exceeds Instagram Reels 1 GB maximum file size limit.',
-                {
-                  statusCode: isQuotaErr ? 507 : 413,
-                  code: isQuotaErr ? 'STORAGE_QUOTA_EXCEEDED' : 'INSTAGRAM_VIDEO_TOO_LARGE',
-                  expose: true,
-                }
-              )
-            );
-            return;
-          }
-          if (!writer.write(bufChunk)) {
-            readable.pause();
-          }
-        });
-
-        writer.on('drain', () => {
-          readable.resume();
-        });
-
-        readable.on('end', () => {
-          writer.end();
-        });
-
-        readable.on('aborted', () => {
-          fail(
-            new AppError('Video upload connection was interrupted before completion.', {
-              statusCode: 400,
-              code: 'INSTAGRAM_UPLOAD_ABORTED',
-              expose: true,
-            })
-          );
-        });
-
-        readable.on('error', (err) => fail(err));
-        writer.on('error', (err) => fail(err));
-        writer.on('finish', () => {
-          if (!settled) {
-            settled = true;
-            resolve();
-          }
-        });
+      await cloud.putObject({
+        key: objectKey,
+        body: '',
+        filePath: spoolPath,
+        contentType: normalizedMime,
+        sizeBytes: writtenBytes,
       });
 
-      if (writtenBytes <= 0) {
-        throw new AppError('Uploaded video file is empty (0 bytes).', {
-          statusCode: 400,
-          code: 'INSTAGRAM_EMPTY_VIDEO_FILE',
-          expose: true,
-        });
-      }
+      record = {
+        mediaId,
+        userId: params.userId,
+        jobId: params.jobId,
+        kind: 'video',
+        purpose,
+        lifecycleStatus: 'staged',
+        storageBackend: cloud.backend,
+        objectKey,
+        metaObjectKey,
+        fileName: params.fileName,
+        filePath: objectKey,
+        storageDir: '',
+        mimeType: normalizedMime,
+        fileSizeBytes: writtenBytes,
+        token,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + ttlMs,
+        publishedAtMs: null,
+        deleteAfterMs: null,
+        verifiedAtMs: nowMs,
+      };
+
+      await writeSidecarRecord(record);
+      await verifyPersistedMediaRecord(record, cloud);
+      ephemeralStore.set(mediaId, record);
+    } catch (error) {
+      await cloud.deleteObject(objectKey).catch(() => false);
+      await cloud.deleteObject(metaObjectKey).catch(() => false);
+      throw error;
+    } finally {
+      await unlinkSafe(spoolPath);
     }
-  } catch (error) {
-    await unlinkSafe(filePath);
-    throw error;
+  } else {
+    await fs.promises.mkdir(storageDir, {recursive: true});
+    const filePath = path.join(storageDir, `${mediaId}${ext}`);
+    const sidecarPath = getSidecarFilePath(storageDir, mediaId);
+
+    try {
+      const writtenBytes = await writeSourceToFile(
+        filePath,
+        params.sourceStream,
+        allowedByQuota,
+        maxBytes
+      );
+
+      record = {
+        mediaId,
+        userId: params.userId,
+        jobId: params.jobId,
+        kind: 'video',
+        purpose,
+        lifecycleStatus: 'staged',
+        storageBackend: activeBackend,
+        objectKey: null,
+        metaObjectKey: null,
+        fileName: params.fileName,
+        filePath,
+        storageDir,
+        mimeType: normalizedMime,
+        fileSizeBytes: writtenBytes,
+        token,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + ttlMs,
+        publishedAtMs: null,
+        deleteAfterMs: null,
+        verifiedAtMs: nowMs,
+      };
+
+      await writeSidecarRecord(record);
+      await verifyPersistedMediaRecord(record, null);
+      ephemeralStore.set(mediaId, record);
+    } catch (error) {
+      await unlinkSafe(filePath);
+      if (sidecarPath) {
+        await unlinkSafe(sidecarPath);
+      }
+      throw error;
+    }
   }
 
-  const record: EphemeralInstagramMediaRecord = {
-    mediaId,
-    userId: params.userId,
-    jobId: params.jobId,
-    kind: 'video',
-    purpose,
-    lifecycleStatus: 'staged',
-    fileName: params.fileName,
-    filePath,
-    storageDir,
-    mimeType: normalizedMime,
-    fileSizeBytes: writtenBytes,
-    token,
-    createdAtMs: nowMs,
-    expiresAtMs: nowMs + ttlMs,
-    publishedAtMs: null,
-    deleteAfterMs: null,
-  };
-  ephemeralStore.set(mediaId, record);
-  await writeSidecarRecord(record);
-
-  logger.info('Staged ephemeral Instagram media for automatic Reel delivery', {
+  logger.info('Staged and verified Instagram media for automatic Reel delivery', {
     userId: params.userId,
     jobId: params.jobId,
     mediaId,
     purpose,
+    storageBackend: record.storageBackend,
     mimeType: normalizedMime,
-    fileSizeBytes: writtenBytes,
+    fileSizeBytes: record.fileSizeBytes,
+    verified: true,
   });
 
   return {
     mediaId,
     mimeType: normalizedMime,
-    fileSizeBytes: writtenBytes,
+    fileSizeBytes: record.fileSizeBytes,
     expiresAt: new Date(record.expiresAtMs).toISOString(),
+    storageBackend: record.storageBackend ?? activeBackend,
+    verified: true,
   };
 }
 
@@ -960,13 +1539,16 @@ export async function stageEphemeralInstagramCoverImage(
     imageBuffer: Buffer | Uint8Array;
   },
   options: EphemeralMediaRelayOptions = {}
-): Promise<{
-  mediaId: string;
-  mimeType: string;
-  fileSizeBytes: number;
-  expiresAt: string;
-}> {
+): Promise<StagedMediaResult> {
   ensureCleanupTimer();
+
+  const purpose: EphemeralInstagramMediaPurpose =
+    options.purpose === 'schedule' ? 'schedule' : 'immediate';
+
+  const activeBackend =
+    purpose === 'schedule'
+      ? assertPersistentStorageReadyForSchedule({storageDir: options.storageDir})
+      : resolveActiveMediaStorageBackend(options.storageDir);
 
   const rawMime = (params.mimeType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
   if (rawMime !== 'image/jpeg' && rawMime !== 'image/jpg') {
@@ -1005,48 +1587,116 @@ export async function stageEphemeralInstagramCoverImage(
   const nowMs = options.nowMs ?? Date.now();
   const ttlMs = Math.max(30_000, options.ttlMs ?? EPHEMERAL_MEDIA_TTL_MS);
   const storageDir = resolveConfiguredMediaStorageDir(options.storageDir);
-  const purpose: EphemeralInstagramMediaPurpose =
-    options.purpose === 'schedule' ? 'schedule' : 'immediate';
+  const cloud =
+    activeBackend === 's3' || activeBackend === 'firebase_storage'
+      ? getConfiguredCloudStorageClient()
+      : null;
 
   await cleanupExpiredEphemeralMedia({storageDir, nowMs, ttlMs: EPHEMERAL_MEDIA_TTL_MS});
-  // Replace only prior cover image for this job
   await deleteEphemeralInstagramMediaForJob(params.userId, params.jobId, 'cover', storageDir);
 
-  await fs.promises.mkdir(storageDir, {recursive: true});
-
   const mediaId = `igm_${crypto.randomBytes(16).toString('hex')}`;
-  const filePath = path.join(storageDir, `${mediaId}.jpg`);
   const token = crypto.randomBytes(32).toString('base64url');
+  let record: EphemeralInstagramMediaRecord;
 
-  await fs.promises.writeFile(filePath, buf);
+  if (cloud) {
+    const {objectKey, metaObjectKey} = buildCloudObjectKeys(
+      params.userId,
+      params.jobId,
+      mediaId,
+      '.jpg'
+    );
+    try {
+      await cloud.putObject({
+        key: objectKey,
+        body: buf,
+        contentType: 'image/jpeg',
+        sizeBytes: buf.length,
+      });
 
-  const record: EphemeralInstagramMediaRecord = {
-    mediaId,
+      record = {
+        mediaId,
+        userId: params.userId,
+        jobId: params.jobId,
+        kind: 'cover',
+        purpose,
+        lifecycleStatus: 'staged',
+        storageBackend: cloud.backend,
+        objectKey,
+        metaObjectKey,
+        fileName: params.fileName || 'cover.jpg',
+        filePath: objectKey,
+        storageDir: '',
+        mimeType: 'image/jpeg',
+        fileSizeBytes: buf.length,
+        token,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + ttlMs,
+        publishedAtMs: null,
+        deleteAfterMs: null,
+        verifiedAtMs: nowMs,
+      };
+
+      await writeSidecarRecord(record);
+      await verifyPersistedMediaRecord(record, cloud);
+      ephemeralStore.set(mediaId, record);
+    } catch (error) {
+      await cloud.deleteObject(objectKey).catch(() => false);
+      await cloud.deleteObject(metaObjectKey).catch(() => false);
+      throw error;
+    }
+  } else {
+    await fs.promises.mkdir(storageDir, {recursive: true});
+    const filePath = path.join(storageDir, `${mediaId}.jpg`);
+    const sidecarPath = getSidecarFilePath(storageDir, mediaId);
+
+    try {
+      await fs.promises.writeFile(filePath, buf);
+      await syncFileToDisk(filePath);
+
+      record = {
+        mediaId,
+        userId: params.userId,
+        jobId: params.jobId,
+        kind: 'cover',
+        purpose,
+        lifecycleStatus: 'staged',
+        storageBackend: activeBackend,
+        objectKey: null,
+        metaObjectKey: null,
+        fileName: params.fileName || 'cover.jpg',
+        filePath,
+        storageDir,
+        mimeType: 'image/jpeg',
+        fileSizeBytes: buf.length,
+        token,
+        createdAtMs: nowMs,
+        expiresAtMs: nowMs + ttlMs,
+        publishedAtMs: null,
+        deleteAfterMs: null,
+        verifiedAtMs: nowMs,
+      };
+
+      await writeSidecarRecord(record);
+      await verifyPersistedMediaRecord(record, null);
+      ephemeralStore.set(mediaId, record);
+    } catch (error) {
+      await unlinkSafe(filePath);
+      if (sidecarPath) {
+        await unlinkSafe(sidecarPath);
+      }
+      throw error;
+    }
+  }
+
+  logger.info('Staged and verified Instagram cover image for Reel delivery', {
     userId: params.userId,
     jobId: params.jobId,
-    kind: 'cover',
-    purpose,
-    lifecycleStatus: 'staged',
-    fileName: params.fileName || 'cover.jpg',
-    filePath,
-    storageDir,
-    mimeType: 'image/jpeg',
-    fileSizeBytes: buf.length,
-    token,
-    createdAtMs: nowMs,
-    expiresAtMs: nowMs + ttlMs,
-    publishedAtMs: null,
-    deleteAfterMs: null,
-  };
-  ephemeralStore.set(mediaId, record);
-  await writeSidecarRecord(record);
-
-  logger.info('Staged ephemeral Instagram cover image for Reel delivery', {
-    userId: params.userId,
-    jobId: params.jobId,
     mediaId,
     purpose,
+    storageBackend: record.storageBackend,
     fileSizeBytes: buf.length,
+    verified: true,
   });
 
   return {
@@ -1054,6 +1704,8 @@ export async function stageEphemeralInstagramCoverImage(
     mimeType: 'image/jpeg',
     fileSizeBytes: buf.length,
     expiresAt: new Date(record.expiresAtMs).toISOString(),
+    storageBackend: record.storageBackend ?? activeBackend,
+    verified: true,
   };
 }
 
@@ -1068,9 +1720,18 @@ export async function openEphemeralMediaForDelivery(
     return {status: 'not_found'};
   }
   const resolvedDir = resolveConfiguredMediaStorageDir(storageDir);
-  const entry =
+  let entry =
     ephemeralStore.get(mediaId) ??
     hydrateFromSidecarSync(resolvedDir, nowMs, mediaId);
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (!entry && cloud) {
+    const records = await hydrateCloudRecords(cloud, CLOUD_SCHEDULED_PREFIX, nowMs).catch(
+      () => []
+    );
+    entry = records.find((r) => r.mediaId === mediaId) ?? null;
+  }
+
   if (!entry) {
     return {status: 'not_found'};
   }
@@ -1081,6 +1742,45 @@ export async function openEphemeralMediaForDelivery(
     ephemeralStore.delete(mediaId);
     await removeRecordFiles(entry);
     return {status: 'expired'};
+  }
+
+  if (isCloudStoredRecord(entry)) {
+    if (!cloud || !entry.objectKey) {
+      return {status: 'not_found'};
+    }
+    const head = await cloud.headObject(entry.objectKey).catch(() => null);
+    if (!head || !head.exists || head.sizeBytes <= 0) {
+      ephemeralStore.delete(mediaId);
+      return {status: 'not_found'};
+    }
+    const totalBytes = head.sizeBytes;
+    const parsedRange = parseHttpRangeHeader(rangeHeader, totalBytes);
+    if (parsedRange.hasRange && !parsedRange.valid) {
+      return {status: 'range_not_satisfiable', totalBytes};
+    }
+    const isPartial = parsedRange.hasRange;
+    const start = parsedRange.hasRange ? parsedRange.start : 0;
+    const end = parsedRange.hasRange ? parsedRange.end : totalBytes - 1;
+    const contentLength = end - start + 1;
+    const objectKey = entry.objectKey;
+
+    return {
+      status: 'ok',
+      mediaId: entry.mediaId,
+      mimeType: entry.mimeType,
+      totalBytes,
+      start,
+      end,
+      contentLength,
+      isPartial,
+      createStream: async () => {
+        const res = await cloud.getObjectStream(
+          objectKey,
+          isPartial ? {start, end} : undefined
+        );
+        return res.stream;
+      },
+    };
   }
 
   const stat = await fs.promises.stat(entry.filePath).catch(() => null);
@@ -1119,37 +1819,41 @@ export async function cleanupOrphanedEphemeralRelayDirectory(
 ): Promise<number> {
   ephemeralStore.clear();
   const resolvedDir = resolveConfiguredMediaStorageDir(storageDir);
-  const sidecarDir = getSidecarDir(resolvedDir);
   const preservedPaths = new Set<string>();
 
-  try {
-    const sidecarEntries = await fs.promises.readdir(sidecarDir, {withFileTypes: true});
-    for (const dirEntry of sidecarEntries) {
-      if (!dirEntry.isFile() || !dirEntry.name.endsWith('.json')) continue;
-      const sidecarPath = path.join(sidecarDir, dirEntry.name);
-      const raw = await fs.promises.readFile(sidecarPath, 'utf8').catch(() => '');
-      const rec = parseSidecarJson(raw);
-      const fileStat = rec
-        ? await fs.promises.stat(rec.filePath).catch(() => null)
-        : null;
+  for (const sidecarDir of [getSidecarDir(resolvedDir), getLegacySidecarDir(resolvedDir)]) {
+    try {
+      const sidecarEntries = await fs.promises.readdir(sidecarDir, {withFileTypes: true});
+      for (const dirEntry of sidecarEntries) {
+        if (!dirEntry.isFile() || !dirEntry.name.endsWith('.json')) continue;
+        const sidecarPath = path.join(sidecarDir, dirEntry.name);
+        const raw = await fs.promises.readFile(sidecarPath, 'utf8').catch(() => '');
+        const rec = parseSidecarJson(raw);
+        const fileStat = rec
+          ? await fs.promises.stat(rec.filePath).catch(() => null)
+          : null;
 
-      const shouldPreserve = Boolean(
-        rec &&
-          rec.purpose === 'schedule' &&
-          !isRecordDueForCleanup(rec, nowMs) &&
-          fileStat?.isFile() &&
-          fileStat.size > 0
-      );
+        const status = rec?.lifecycleStatus ?? 'staged';
+        const shouldPreserve = Boolean(
+          rec &&
+            (rec.purpose === 'schedule' ||
+              status === 'failed_retained' ||
+              status === 'published_pending_cleanup') &&
+            !isRecordDueForCleanup(rec, nowMs) &&
+            fileStat?.isFile() &&
+            fileStat.size > 0
+        );
 
-      if (shouldPreserve && rec) {
-        ephemeralStore.set(rec.mediaId, rec);
-        preservedPaths.add(path.resolve(rec.filePath));
-      } else {
-        await unlinkSafe(sidecarPath);
+        if (shouldPreserve && rec) {
+          ephemeralStore.set(rec.mediaId, rec);
+          preservedPaths.add(path.resolve(rec.filePath));
+        } else {
+          await unlinkSafe(sidecarPath);
+        }
       }
+    } catch {
+      // Sidecar dir may not exist yet
     }
-  } catch {
-    // Sidecar dir may not exist yet
   }
 
   let removed = 0;

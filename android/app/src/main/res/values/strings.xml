@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">JEENEX LIVE</string>
+    <string name="title_activity_main">JEENEX LIVE</string>
+    <string name="package_name">tech.jeenex.live</string>
+    <string name="custom_url_scheme">tech.jeenex.live</string>
+</resources>

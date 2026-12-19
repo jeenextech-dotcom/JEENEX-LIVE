@@ -56,37 +56,54 @@ export function PlatformConnectionsScreen({
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
-      {/* Header Summary Bar */}
-      <section className="studio-glass flex flex-wrap items-center justify-between gap-3 rounded-2xl p-4 sm:p-5">
-        <div>
-          <h2 className="font-display text-lg font-bold text-white">
-            Connected Channels &amp; Pages
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-300">
-            <span className="font-mono font-bold text-cyan-300 tabular-nums">
-              {connectedCount}/3
-            </span>{' '}
-            destinations connected to your creator studio
-          </p>
-        </div>
+      {/* Glowing Header Summary Banner */}
+      <section className="studio-hero-banner-blue rounded-[22px] p-5">
+        <img
+          src="/src/assets/images/broadcast_talk_desk_1796795143829.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-26 mix-blend-screen"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 right-8 h-28 w-44 rounded-full bg-[#FF6A00]/42 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3.5">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shadow-[0_0_22px_rgba(255,106,0,0.48)] ring-1 ring-white/25">
+              <Link2 className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <div>
+              <h2 className="font-display text-lg font-extrabold text-white sm:text-xl">
+                Connected <span className="text-[#FFB020]">Platforms</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-200/85">
+                <span className="font-mono font-bold text-[#FFB020] tabular-nums">
+                  {connectedCount}/3
+                </span>{' '}
+                destinations linked
+              </p>
+            </div>
+          </div>
 
-        {onRefreshConnections && (
-          <button
-            type="button"
-            onClick={onRefreshConnections}
-            disabled={isRefreshingConnections}
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-cyan-400/25 bg-white/5 px-3.5 text-xs font-semibold text-cyan-200 transition hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isRefreshingConnections ? 'animate-spin' : ''}`}
-              aria-hidden="true"
-            />
-            {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
-          </button>
-        )}
+          {onRefreshConnections && (
+            <button
+              type="button"
+              onClick={onRefreshConnections}
+              disabled={isRefreshingConnections}
+              className="inline-flex h-10 items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-4 text-xs font-bold text-white backdrop-blur-xs transition hover:border-[#FF8533] hover:bg-white/20 disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#FFB020] ${isRefreshingConnections ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              {isRefreshingConnections ? 'Syncing...' : 'Refresh Status'}
+            </button>
+          )}
+        </div>
       </section>
 
-      {/* Stacked Platform Connection Cards (Exact Reference 1 Mobile Layout + Clean Desktop Rows) */}
+      {/* Stacked Platform Connection Cards */}
       <section className="space-y-3" aria-label="Platform connections list">
         {PLATFORM_ORDER.map((id) => {
           const item = platforms[id];
@@ -98,8 +115,8 @@ export function PlatformConnectionsScreen({
           return (
             <div
               key={item.id}
-              className={`studio-glass rounded-2xl p-4 transition-colors ${
-                isConnected ? 'border-emerald-400/30' : ''
+              className={`rounded-2xl border bg-white p-4 shadow-[0_2px_10px_rgba(10,22,46,0.05)] transition-colors ${
+                isConnected ? 'border-emerald-200' : 'border-[#E2E8F0]'
               }`}
             >
               <div className="flex items-center justify-between gap-3">
@@ -108,17 +125,17 @@ export function PlatformConnectionsScreen({
                     <img
                       src={item.profilePictureUrl}
                       alt={item.accountHandle}
-                      className="h-11 w-11 rounded-xl object-cover border border-cyan-400/40 shrink-0 bg-[#040B1D]"
+                      className="h-11 w-11 rounded-xl object-cover border border-[#E2E8F0] shrink-0 bg-[#F8FAFC]"
                     />
                   ) : (
                     <PlatformIcon platform={item.id} size="md" />
                   )}
 
                   <div className="min-w-0">
-                    <h3 className="font-display text-sm font-bold text-white sm:text-base">
+                    <h3 className="font-display text-sm font-bold text-[#0A162E] sm:text-base">
                       {item.name}
                     </h3>
-                    <p className="truncate text-xs text-slate-300">
+                    <p className="truncate text-xs text-[#64748B]">
                       {isConnected
                         ? item.accountHandle
                         : isExpired
@@ -132,11 +149,11 @@ export function PlatformConnectionsScreen({
                   <button
                     type="button"
                     onClick={() => onOpenConnectFlow(item)}
-                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-emerald-400/35 bg-emerald-500/20 px-3 text-xs font-bold text-emerald-300 transition hover:bg-emerald-500/30 shrink-0 cursor-pointer"
+                    className="inline-flex h-9 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 text-xs font-bold text-emerald-700 transition hover:bg-emerald-100 shrink-0 cursor-pointer"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Connected</span>
-                    <ChevronRight className="h-3.5 w-3.5 text-emerald-200/80" aria-hidden="true" />
+                    <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 ) : (
                   <button
@@ -144,8 +161,8 @@ export function PlatformConnectionsScreen({
                     onClick={() => onOpenConnectFlow(item)}
                     className={`h-9 rounded-xl px-4 text-xs font-bold shrink-0 cursor-pointer ${
                       isExpired
-                        ? 'border border-amber-400/40 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
-                        : 'border border-white/15 bg-white/10 text-white hover:bg-white/20'
+                        ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'btn-studio-navy'
                     }`}
                   >
                     {isExpired ? 'Reconnect' : 'Connect'}
@@ -157,8 +174,8 @@ export function PlatformConnectionsScreen({
                 <div
                   className={`mt-3 flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
                     isExpired
-                      ? 'border-amber-400/35 bg-amber-500/10 text-amber-200'
-                      : 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+                      ? 'border-amber-200 bg-amber-50 text-amber-800'
+                      : 'border-rose-200 bg-rose-50 text-rose-700'
                   }`}
                 >
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -167,12 +184,12 @@ export function PlatformConnectionsScreen({
               )}
 
               {isConnected && (
-                <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-white/10 pt-3">
+                <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3">
                   {item.id === 'facebook' && (
                     <button
                       type="button"
                       onClick={() => onOpenConnectFlow(item)}
-                      className="h-8 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-3 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
+                      className="h-8 rounded-lg border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] cursor-pointer"
                     >
                       Switch Page
                     </button>
@@ -180,7 +197,7 @@ export function PlatformConnectionsScreen({
                   <button
                     type="button"
                     onClick={() => onDisconnectPlatform(item.id)}
-                    className="h-8 rounded-lg border border-rose-400/30 bg-rose-500/10 px-3 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                    className="h-8 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
                   >
                     Disconnect
                   </button>
@@ -191,12 +208,11 @@ export function PlatformConnectionsScreen({
         })}
       </section>
 
-      {/* Primary Electric Blue Connect All CTA (Matches Reference 1) */}
       {connectedCount < 3 && onOpenConnectAll && (
         <button
           type="button"
           onClick={onOpenConnectAll}
-          className="btn-studio-blue flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold cursor-pointer"
+          className="btn-studio-orange flex h-12 w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-bold cursor-pointer"
         >
           <Link2 className="h-4 w-4" aria-hidden="true" />
           <span>Connect All Platforms</span>

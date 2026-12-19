@@ -250,10 +250,7 @@ export function LiveCompletedScreen({
           onNotify(warn);
         },
         onFacebookProgress: setFacebookProgress,
-        onFacebookThumbnailWarning: (warn) => {
-          setThumbnailWarnings((prev) => ({...prev, facebook: warn}));
-          onNotify(warn);
-        },
+        onFacebookThumbnailWarning: () => undefined,
         onInstagramProgress: setInstagramProgress,
         onInstagramThumbnailWarning: (warn) => {
           setThumbnailWarnings((prev) => ({...prev, instagram: warn}));
@@ -298,10 +295,7 @@ export function LiveCompletedScreen({
           onNotify(warn);
         },
         onFacebookProgress: setFacebookProgress,
-        onFacebookThumbnailWarning: (warn) => {
-          setThumbnailWarnings((prev) => ({...prev, facebook: warn}));
-          onNotify(warn);
-        },
+        onFacebookThumbnailWarning: () => undefined,
         onInstagramProgress: setInstagramProgress,
         onInstagramThumbnailWarning: (warn) => {
           setThumbnailWarnings((prev) => ({...prev, instagram: warn}));
@@ -319,14 +313,20 @@ export function LiveCompletedScreen({
   return (
     <div className="space-y-6">
       {/* LIVE COMPLETED Banner */}
-      <section className="studio-glass rounded-3xl border-cyan-400/30 p-6 text-white">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+      <section className="studio-hero-banner rounded-3xl p-6 text-white">
+        <img
+          src="/src/assets/images/broadcast_talk_desk_1796795143829.jpg"
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-22 mix-blend-screen"
+        />
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-start gap-4">
-            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF6A00] to-[#FF8533] text-white shrink-0 shadow-[0_8px_20px_rgba(255,106,0,0.4)]">
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shrink-0 shadow-[0_0_24px_rgba(255,106,0,0.52)]">
               <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
             </span>
             <div>
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-[#E53935] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E53935] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider shadow-[0_4px_12px_rgba(229,57,53,0.45)]">
                 <Radio className="h-3 w-3" aria-hidden="true" />
                 LIVE COMPLETED
               </span>
@@ -343,14 +343,14 @@ export function LiveCompletedScreen({
           <button
             type="button"
             onClick={onSaveForLaterAndExit}
-            className="h-11 rounded-xl border border-white/20 bg-white/5 px-4 text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
+            className="h-11 rounded-xl border border-white/25 bg-white/10 px-4 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
           >
             Back to History
           </button>
         </div>
 
         {savedDualRecording && (
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-3 text-xs">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-500/15 px-4 py-3 text-xs">
             <div className="flex items-center gap-2.5 text-emerald-100">
               <Film className="h-4 w-4 text-emerald-300 shrink-0" aria-hidden="true" />
               <span>
@@ -412,9 +412,9 @@ export function LiveCompletedScreen({
           {validationError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-2xl border border-rose-400/40 bg-rose-500/15 p-4 text-xs font-medium text-rose-200"
+              className="flex items-start gap-2.5 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700"
             >
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" />
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
               <span>{validationError}</span>
             </div>
           )}
@@ -435,7 +435,7 @@ export function LiveCompletedScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('publish', false)}
-                className="btn-studio-blue h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
+                className="btn-studio-navy h-11 rounded-xl px-4 text-xs font-bold disabled:opacity-60 cursor-pointer"
               >
                 Publish Selected
               </button>
@@ -444,14 +444,14 @@ export function LiveCompletedScreen({
                 type="button"
                 disabled={isSubmitting}
                 onClick={() => handleSubmit('draft', false)}
-                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-60 cursor-pointer"
+                className="inline-flex h-11 items-center justify-center gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-4 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
               >
                 <Save className="h-3.5 w-3.5" aria-hidden="true" />
                 Save as Draft
               </button>
             </div>
 
-            <p className="text-[11px] leading-relaxed text-slate-400">
+            <p className="text-[11px] leading-relaxed text-[#64748B]">
               Select your local replay recording file to upload directly to YouTube, Facebook Page, or Instagram Reels.
             </p>
           </div>
@@ -460,9 +460,9 @@ export function LiveCompletedScreen({
             youtubeProgress.phase !== 'completed' &&
             youtubeProgress.phase !== 'failed' && (
               <div className="studio-glass rounded-2xl border-[#FF6A00]/35 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
+                <div className="flex items-center justify-between text-xs font-bold text-[#0A162E] tabular-nums">
                   <span>{youtubeProgress.message}</span>
-                  <span className="text-cyan-300">
+                  <span className="text-[#FF6A00]">
                     {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
                     {formatFileSize(youtubeProgress.totalBytes)})
                   </span>
@@ -471,7 +471,7 @@ export function LiveCompletedScreen({
                   value={youtubeProgress.percent}
                   max={100}
                   aria-label="YouTube recording upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-[#E2E8F0] [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -479,10 +479,10 @@ export function LiveCompletedScreen({
           {facebookProgress &&
             facebookProgress.phase !== 'completed' &&
             facebookProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-cyan-400/35 p-4 space-y-2">
-                <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
+              <div className="studio-glass rounded-2xl p-4 space-y-2">
+                <div className="flex items-center justify-between text-xs font-bold text-[#0A162E] tabular-nums">
                   <span>{facebookProgress.message}</span>
-                  <span className="text-cyan-300">
+                  <span className="text-[#FF6A00]">
                     {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
                     {formatFileSize(facebookProgress.totalBytes)})
                   </span>
@@ -491,7 +491,7 @@ export function LiveCompletedScreen({
                   value={facebookProgress.percent}
                   max={100}
                   aria-label="Facebook recording upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-[#E2E8F0] [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
@@ -499,10 +499,10 @@ export function LiveCompletedScreen({
           {instagramProgress &&
             instagramProgress.phase !== 'completed' &&
             instagramProgress.phase !== 'failed' && (
-              <div className="studio-glass rounded-2xl border-pink-400/35 p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
+              <div className="studio-glass rounded-2xl p-4 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold text-[#0A162E] tabular-nums">
                   <span>{instagramProgress.stageLabel}: {instagramProgress.message}</span>
-                  <span className="text-cyan-300">
+                  <span className="text-[#FF6A00]">
                     {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
                     {formatFileSize(instagramProgress.totalBytes)})
                   </span>
@@ -511,17 +511,19 @@ export function LiveCompletedScreen({
                   value={instagramProgress.percent}
                   max={100}
                   aria-label="Instagram recording upload progress"
-                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                  className="h-2.5 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-[#E2E8F0] [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
                 />
               </div>
             )}
 
-          {Object.keys(thumbnailWarnings).length > 0 && (
+          {Object.entries(thumbnailWarnings).some(
+            ([platform, msg]) => platform !== 'facebook' && Boolean(msg)
+          ) && (
             <div
               role="status"
-              className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3.5 text-xs font-medium text-amber-200 space-y-1"
+              className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-medium text-amber-900 space-y-1"
             >
-              {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map((platform) =>
+              {(['youtube', 'instagram'] as PlatformId[]).map((platform) =>
                 thumbnailWarnings[platform] ? (
                   <p key={platform}>
                     <span className="font-bold capitalize">{platform}:</span>{' '}
@@ -545,7 +547,7 @@ export function LiveCompletedScreen({
               <button
                 type="button"
                 onClick={() => onNavigate('content')}
-                className="h-10 w-full rounded-xl border border-cyan-400/30 bg-[#071330]/80 text-xs font-bold text-cyan-200 hover:bg-white/10 cursor-pointer"
+                className="btn-studio-navy h-10 w-full rounded-xl text-xs font-bold cursor-pointer"
               >
                 View in Content &amp; History
               </button>

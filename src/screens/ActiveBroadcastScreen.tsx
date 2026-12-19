@@ -288,21 +288,21 @@ export function ActiveBroadcastScreen({
   const getStatusStyle = (status: LivePlatformStatus) => {
     switch (status) {
       case 'Live':
-        return 'text-[#FF4B47] font-bold';
+        return 'text-[#E53935] font-bold';
       case 'Connecting':
       case 'Preparing':
       case 'Connected':
-        return 'text-cyan-300 font-semibold';
+        return 'text-[#0A162E] font-semibold';
       case 'Reconnecting':
         return 'text-[#FF6A00] font-semibold';
       case 'Failed':
-        return 'text-rose-300 font-semibold';
+        return 'text-rose-700 font-semibold';
       case 'Not Available':
-        return 'text-amber-300 font-medium';
+        return 'text-amber-700 font-medium';
       case 'Ended':
       case 'Disconnected':
       default:
-        return 'text-slate-400 font-medium';
+        return 'text-[#64748B] font-medium';
     }
   };
 
@@ -379,7 +379,7 @@ export function ActiveBroadcastScreen({
           {wsErrorMessage && (
             <div
               role="alert"
-              className="rounded-xl border border-rose-400/40 bg-rose-500/15 px-4 py-2.5 text-xs font-medium text-rose-200"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700"
             >
               {wsErrorMessage}
             </div>
@@ -387,7 +387,7 @@ export function ActiveBroadcastScreen({
           {liveSession?.relay.lastError && (
             <div
               role="alert"
-              className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-xs font-medium text-amber-200"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800"
             >
               Relay warning: {liveSession.relay.lastError}
             </div>
@@ -395,7 +395,7 @@ export function ActiveBroadcastScreen({
           {captionError && (
             <div
               role="alert"
-              className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-xs font-medium text-amber-200"
+              className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800"
             >
               Auto Caption notice: {captionError}
             </div>
@@ -403,7 +403,7 @@ export function ActiveBroadcastScreen({
           {dualRecordingError && (
             <div
               role="alert"
-              className="rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 py-2.5 text-xs font-semibold text-amber-200"
+              className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-900"
             >
               Dual Format Recording (16:9): {dualRecordingError}
             </div>
@@ -411,7 +411,7 @@ export function ActiveBroadcastScreen({
           {showPortraitDualWarning && (
             <div
               role="alert"
-              className="rounded-xl border border-rose-400/60 bg-[#8B1A1A]/90 px-4 py-2.5 text-xs font-bold text-white"
+              className="rounded-xl border border-rose-300 bg-[#B71C1C] px-4 py-2.5 text-xs font-bold text-white"
             >
               Please set your camera to Landscape.
             </div>
@@ -585,15 +585,15 @@ export function ActiveBroadcastScreen({
 
           {/* Overlay Quick Text Editor when Overlay is Enabled */}
           {overlayEnabled && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-cyan-400/35 bg-[#071330]/90 px-3 py-2">
-              <span className="text-xs font-bold text-cyan-300">Overlay Banner:</span>
+            <div className="mt-2.5 flex flex-wrap items-center gap-2 rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 shadow-sm">
+              <span className="text-xs font-bold text-[#0A162E]">Overlay Banner:</span>
               <input
                 type="text"
                 maxLength={48}
                 value={overlayText}
                 onChange={(e) => onChangeOverlayText(e.target.value)}
                 placeholder="Enter broadcast lower-third label..."
-                className="h-8 flex-1 min-w-[180px] rounded-lg border border-white/15 bg-[#040B1D] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-[#FF6A00] focus:outline-none"
+                className="studio-input h-8 flex-1 min-w-[180px] rounded-lg px-2.5 text-xs"
               />
             </div>
           )}
@@ -605,14 +605,14 @@ export function ActiveBroadcastScreen({
               disabled={isFlippingCamera}
               onClick={onFlipCamera}
               aria-label="Flip Camera"
-              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-white/15 bg-[#071330]/90 px-2 py-2.5 text-center text-white transition hover:border-cyan-400/50 hover:bg-[#0B1C47] disabled:opacity-60 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[#E2E8F0] bg-white px-2 py-2.5 text-center text-[#0A162E] shadow-sm transition hover:border-[#0A162E]/40 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
             >
               <SwitchCamera
-                className={`h-5 w-5 ${isFlippingCamera ? 'animate-spin text-[#FF6A00]' : 'text-cyan-300'}`}
+                className={`h-5 w-5 ${isFlippingCamera ? 'animate-spin text-[#FF6A00]' : 'text-[#0A162E]'}`}
                 aria-hidden="true"
               />
               <span className="text-[11px] font-bold leading-tight">Flip Camera</span>
-              <span className="text-[9px] text-slate-400">
+              <span className="text-[9px] text-[#64748B]">
                 {config.cameraFacing === 'front' ? 'Front ↔ Back' : 'Back ↔ Front'}
               </span>
             </button>
@@ -621,19 +621,19 @@ export function ActiveBroadcastScreen({
               type="button"
               onClick={onToggleCamera}
               aria-pressed={config.cameraEnabled}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center shadow-sm transition cursor-pointer ${
                 config.cameraEnabled
-                  ? 'border-[#FF6A00] bg-gradient-to-b from-[#FF7A18]/25 to-[#FF6A00]/15 text-white'
-                  : 'border-rose-400/50 bg-rose-500/15 text-rose-200'
+                  ? 'border-[#FF6A00] bg-orange-50 text-[#0A162E]'
+                  : 'border-rose-300 bg-rose-50 text-rose-700'
               }`}
             >
               {config.cameraEnabled ? (
                 <Camera className="h-5 w-5 text-[#FF6A00]" aria-hidden="true" />
               ) : (
-                <CameraOff className="h-5 w-5 text-rose-300" aria-hidden="true" />
+                <CameraOff className="h-5 w-5 text-rose-600" aria-hidden="true" />
               )}
               <span className="text-[11px] font-bold leading-tight">Camera</span>
-              <span className="text-[9px] text-slate-300">
+              <span className="text-[9px] text-[#64748B]">
                 {config.cameraEnabled ? 'On' : 'Off'}
               </span>
             </button>
@@ -642,19 +642,19 @@ export function ActiveBroadcastScreen({
               type="button"
               onClick={onToggleMic}
               aria-pressed={config.micEnabled}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center shadow-sm transition cursor-pointer ${
                 config.micEnabled
-                  ? 'border-white/15 bg-[#071330]/90 text-white hover:border-cyan-400/50'
-                  : 'border-rose-400/50 bg-rose-500/15 text-rose-200'
+                  ? 'border-[#E2E8F0] bg-white text-[#0A162E] hover:border-[#0A162E]/40 hover:bg-slate-50'
+                  : 'border-rose-300 bg-rose-50 text-rose-700'
               }`}
             >
               {config.micEnabled ? (
-                <Mic className="h-5 w-5 text-cyan-300" aria-hidden="true" />
+                <Mic className="h-5 w-5 text-[#0A162E]" aria-hidden="true" />
               ) : (
-                <MicOff className="h-5 w-5 text-rose-300" aria-hidden="true" />
+                <MicOff className="h-5 w-5 text-rose-600" aria-hidden="true" />
               )}
               <span className="text-[11px] font-bold leading-tight">Mic</span>
-              <span className="text-[9px] text-slate-400">
+              <span className="text-[9px] text-[#64748B]">
                 {config.micEnabled ? 'Live' : 'Muted'}
               </span>
             </button>
@@ -663,24 +663,24 @@ export function ActiveBroadcastScreen({
               type="button"
               onClick={onToggleCaption}
               aria-pressed={captionEnabled}
-              className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center shadow-sm transition cursor-pointer ${
                 captionEnabled
-                  ? 'border-[#FF6A00] bg-gradient-to-b from-[#FF6A00]/35 to-[#D94E00]/25 text-white shadow-[0_0_20px_rgba(255,106,0,0.35)]'
-                  : 'border-white/15 bg-[#071330]/90 text-slate-200 hover:border-white/30'
+                  ? 'border-[#FF6A00] bg-[#FF6A00] text-white shadow-md'
+                  : 'border-[#E2E8F0] bg-white text-[#0A162E] hover:border-[#0A162E]/40 hover:bg-slate-50'
               }`}
             >
               {captionEnabled && (
-                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
+                <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-emerald-300 ring-2 ring-[#FF6A00]" />
               )}
               <span
                 className={`inline-flex h-5 items-center rounded px-1.5 text-[11px] font-black ${
-                  captionEnabled ? 'bg-white text-[#C44500]' : 'bg-white/15 text-white'
+                  captionEnabled ? 'bg-white text-[#FF6A00]' : 'bg-[#0A162E] text-white'
                 }`}
               >
                 CC
               </span>
               <span className="text-[11px] font-bold leading-tight">Auto Caption</span>
-              <span className="text-[9px] text-slate-300">
+              <span className={`text-[9px] ${captionEnabled ? 'text-orange-100' : 'text-[#64748B]'}`}>
                 {captionEnabled
                   ? captionStatus === 'transcribing'
                     ? 'Active'
@@ -693,15 +693,15 @@ export function ActiveBroadcastScreen({
               type="button"
               onClick={() => setChatOpen((prev) => !prev)}
               aria-pressed={chatOpen}
-              className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center shadow-sm transition cursor-pointer ${
                 chatOpen
-                  ? 'border-cyan-400/50 bg-cyan-500/15 text-white'
-                  : 'border-white/15 bg-[#071330]/90 text-slate-200 hover:border-white/30'
+                  ? 'border-[#0A162E] bg-[#0A162E] text-white'
+                  : 'border-[#E2E8F0] bg-white text-[#0A162E] hover:border-[#0A162E]/40 hover:bg-slate-50'
               }`}
             >
-              <MessageSquare className="h-5 w-5 text-cyan-300" aria-hidden="true" />
+              <MessageSquare className={`h-5 w-5 ${chatOpen ? 'text-[#FF8A00]' : 'text-[#0A162E]'}`} aria-hidden="true" />
               <span className="text-[11px] font-bold leading-tight">Chat</span>
-              <span className="text-[9px] text-slate-300 tabular-nums">
+              <span className={`text-[9px] tabular-nums ${chatOpen ? 'text-slate-300' : 'text-[#64748B]'}`}>
                 ({liveComments.length})
               </span>
             </button>
@@ -710,15 +710,15 @@ export function ActiveBroadcastScreen({
               type="button"
               onClick={onToggleOverlay}
               aria-pressed={overlayEnabled}
-              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center transition cursor-pointer ${
+              className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-center shadow-sm transition cursor-pointer ${
                 overlayEnabled
-                  ? 'border-[#FF6A00]/75 bg-[#FF6A00]/20 text-white'
-                  : 'border-white/15 bg-[#071330]/90 text-slate-200 hover:border-white/30'
+                  ? 'border-[#FF6A00] bg-orange-50 text-[#0A162E]'
+                  : 'border-[#E2E8F0] bg-white text-[#0A162E] hover:border-[#0A162E]/40 hover:bg-slate-50'
               }`}
             >
-              <Layers className="h-5 w-5 text-cyan-300" aria-hidden="true" />
+              <Layers className={`h-5 w-5 ${overlayEnabled ? 'text-[#FF6A00]' : 'text-[#0A162E]'}`} aria-hidden="true" />
               <span className="text-[11px] font-bold leading-tight">Overlay</span>
-              <span className="text-[9px] text-slate-400">Text / Logo</span>
+              <span className="text-[9px] text-[#64748B]">Text / Logo</span>
             </button>
 
             <button
@@ -727,24 +727,24 @@ export function ActiveBroadcastScreen({
                 setStopError(null);
                 setStopConfirmOpen(true);
               }}
-              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[#FF4B47]/60 bg-gradient-to-b from-[#E53935]/30 to-[#B71C1C]/30 px-2 py-2.5 text-center text-white transition hover:brightness-110 cursor-pointer"
+              className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[#E53935] bg-[#E53935] px-2 py-2.5 text-center text-white shadow-sm transition hover:brightness-110 cursor-pointer"
             >
               <Square
-                className="h-5 w-5 fill-[#FF4B47] text-[#FF4B47]"
+                className="h-5 w-5 fill-white text-white"
                 aria-hidden="true"
               />
               <span className="text-[11px] font-bold leading-tight">End Live</span>
-              <span className="text-[9px] text-rose-200">Stop Stream</span>
+              <span className="text-[9px] text-rose-100">Stop Stream</span>
             </button>
           </div>
         </div>
 
         {/* Right / Expandable Unified Real Live Chat Panel */}
         {chatOpen && (
-          <div className="lg:col-span-4 flex flex-col rounded-2xl border border-white/15 bg-[#071330]/95 shadow-xl overflow-hidden max-h-[520px]">
-            <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+          <div className="lg:col-span-4 flex flex-col rounded-2xl border border-[#E2E8F0] bg-white shadow-sm overflow-hidden max-h-[520px]">
+            <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-[#0A162E] px-4 py-3 text-white">
               <div className="flex items-center gap-2">
-                <MessageSquare className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                <MessageSquare className="h-4 w-4 text-[#FF8A00]" aria-hidden="true" />
                 <h2 className="font-display text-sm font-bold text-white">
                   Live Chat (Comments)
                 </h2>
@@ -754,7 +754,7 @@ export function ActiveBroadcastScreen({
                 onClick={onRefreshComments}
                 disabled={isRefreshingComments}
                 aria-label="Refresh Live Comments"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/15 bg-white/10 text-slate-200 hover:bg-white/20 hover:text-white disabled:opacity-50 cursor-pointer"
               >
                 <RefreshCw
                   className={`h-3.5 w-3.5 ${isRefreshingComments ? 'animate-spin' : ''}`}
@@ -764,14 +764,14 @@ export function ActiveBroadcastScreen({
             </div>
 
             {/* Platform Filter Pills */}
-            <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#050E26] px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2">
               <button
                 type="button"
                 onClick={() => setChatFilter('all')}
                 className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
                   chatFilter === 'all'
                     ? 'bg-[#FF6A00] text-white'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                    : 'border border-[#CBD5E1] bg-white text-[#475569] hover:bg-slate-50'
                 }`}
               >
                 All ({commentCounts.all})
@@ -784,7 +784,7 @@ export function ActiveBroadcastScreen({
                   className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-bold transition cursor-pointer ${
                     chatFilter === pid
                       ? 'bg-[#FF6A00] text-white'
-                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                      : 'border border-[#CBD5E1] bg-white text-[#475569] hover:bg-slate-50'
                   }`}
                 >
                   <span className="inline-flex scale-90">
@@ -797,9 +797,9 @@ export function ActiveBroadcastScreen({
 
             {/* Honest API Availability Notes */}
             {chatAvailability && (
-              <div className="space-y-1 border-b border-white/10 bg-[#040B1D]/70 px-3 py-2 text-[11px]">
+              <div className="space-y-1 border-b border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11px]">
                 {chatFilter !== 'all' && !chatAvailability[chatFilter].available && (
-                  <p className="text-amber-300">
+                  <p className="text-amber-700">
                     {chatAvailability[chatFilter].reason ||
                       `${platforms[chatFilter].name} live chat is unavailable.`}
                   </p>
@@ -807,7 +807,7 @@ export function ActiveBroadcastScreen({
                 {chatFilter === 'all' &&
                   liveSession?.destinations.instagram.selected &&
                   !chatAvailability.instagram.available && (
-                    <p className="text-slate-400">
+                    <p className="text-[#64748B]">
                       Instagram: {chatAvailability.instagram.reason}
                     </p>
                   )}
@@ -817,18 +817,18 @@ export function ActiveBroadcastScreen({
             {/* Real Comments Feed */}
             <div
               ref={chatFeedRef}
-              className="flex-1 space-y-2.5 overflow-y-auto px-3 py-3 min-h-[220px]"
+              className="flex-1 space-y-2.5 overflow-y-auto bg-white px-3 py-3 min-h-[220px]"
             >
               {filteredComments.length === 0 ? (
                 <div className="flex h-full min-h-[180px] flex-col items-center justify-center text-center px-3">
                   <MessageSquare
-                    className="mb-2 h-7 w-7 text-slate-500"
+                    className="mb-2 h-7 w-7 text-[#94A3B8]"
                     aria-hidden="true"
                   />
-                  <p className="text-xs font-semibold text-slate-300">
+                  <p className="text-xs font-semibold text-[#0A162E]">
                     No live comments received yet
                   </p>
-                  <p className="mt-1 text-[11px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-[#64748B]">
                     Viewer comments from YouTube & Facebook Page appear here automatically.
                   </p>
                 </div>
@@ -836,26 +836,26 @@ export function ActiveBroadcastScreen({
                 filteredComments.map((comment) => (
                   <div
                     key={comment.id}
-                    className="flex items-start gap-2.5 rounded-xl border border-white/5 bg-[#050E26]/80 px-2.5 py-2"
+                    className="flex items-start gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2"
                   >
                     <div className="mt-0.5 shrink-0">
                       <PlatformIcon platform={comment.platform} size="sm" />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-bold text-white">
+                        <span className="truncate text-xs font-bold text-[#0A162E]">
                           {comment.authorName}
                           {comment.isHost && (
-                            <span className="ml-1.5 rounded bg-[#FF6A00]/25 px-1.5 py-0.5 text-[9px] font-extrabold text-[#FF9C47]">
+                            <span className="ml-1.5 rounded bg-[#FF6A00]/15 px-1.5 py-0.5 text-[9px] font-extrabold text-[#C44500]">
                               HOST
                             </span>
                           )}
                         </span>
-                        <span className="shrink-0 text-[10px] text-slate-500">
+                        <span className="shrink-0 text-[10px] text-[#64748B]">
                           {formatCommentTime(comment.createdAt)}
                         </span>
                       </div>
-                      <p className="mt-0.5 break-words text-xs text-slate-200 leading-relaxed">
+                      <p className="mt-0.5 break-words text-xs text-[#334155] leading-relaxed">
                         {comment.message}
                       </p>
                     </div>
@@ -867,10 +867,10 @@ export function ActiveBroadcastScreen({
             {/* Host Reply Box */}
             <form
               onSubmit={(e) => void handleSendReply(e)}
-              className="border-t border-white/10 bg-[#050E26] p-3 space-y-2"
+              className="border-t border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2"
             >
               <div className="flex items-center justify-between gap-2 text-[11px]">
-                <span className="font-semibold text-slate-400">Reply to:</span>
+                <span className="font-semibold text-[#64748B]">Reply to:</span>
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
@@ -878,7 +878,7 @@ export function ActiveBroadcastScreen({
                     className={`rounded-md px-2 py-0.5 font-bold cursor-pointer ${
                       replyTarget === 'both'
                         ? 'bg-[#FF6A00] text-white'
-                        : 'bg-white/5 text-slate-300'
+                        : 'border border-[#CBD5E1] bg-white text-[#475569]'
                     }`}
                   >
                     YT + FB
@@ -890,7 +890,7 @@ export function ActiveBroadcastScreen({
                     className={`rounded-md px-2 py-0.5 font-bold cursor-pointer disabled:opacity-40 ${
                       replyTarget === 'youtube'
                         ? 'bg-red-600 text-white'
-                        : 'bg-white/5 text-slate-300'
+                        : 'border border-[#CBD5E1] bg-white text-[#475569]'
                     }`}
                   >
                     YT
@@ -902,7 +902,7 @@ export function ActiveBroadcastScreen({
                     className={`rounded-md px-2 py-0.5 font-bold cursor-pointer disabled:opacity-40 ${
                       replyTarget === 'facebook'
                         ? 'bg-blue-600 text-white'
-                        : 'bg-white/5 text-slate-300'
+                        : 'border border-[#CBD5E1] bg-white text-[#475569]'
                     }`}
                   >
                     FB
@@ -911,7 +911,7 @@ export function ActiveBroadcastScreen({
               </div>
 
               {replyFeedback && (
-                <p className="text-[11px] font-medium text-amber-300">{replyFeedback}</p>
+                <p className="text-[11px] font-medium text-amber-700">{replyFeedback}</p>
               )}
 
               <div className="flex items-center gap-2">
@@ -926,13 +926,13 @@ export function ActiveBroadcastScreen({
                       ? 'Comment...'
                       : 'Waiting for active YT / FB Live Chat...'
                   }
-                  className="h-9 flex-1 rounded-xl border border-white/15 bg-[#040B1D] px-3 text-xs text-white placeholder:text-slate-500 focus:border-[#FF6A00] focus:outline-none disabled:opacity-50"
+                  className="studio-input h-9 flex-1 rounded-xl px-3 text-xs disabled:opacity-50"
                 />
                 <button
                   type="submit"
                   disabled={!canReplyAny || isSendingReply || !replyText.trim()}
                   aria-label="Send Live Comment"
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-r from-[#FF6A00] to-[#FF8A00] text-white shadow disabled:opacity-40 cursor-pointer"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FF6A00] text-white shadow disabled:opacity-40 cursor-pointer"
                 >
                   <Send className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -943,7 +943,7 @@ export function ActiveBroadcastScreen({
       </div>
 
       {/* Bottom Live Auto Caption Settings Bar */}
-      <div className="rounded-2xl border border-[#FF6A00]/65 bg-[#071330]/95 px-4 py-3 shadow-[0_6px_28px_rgba(255,106,0,0.12)]">
+      <div className="rounded-2xl border border-[#FF6A00] bg-white px-4 py-3 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-4">
           {/* CC Toggle */}
           <div className="flex items-center gap-3">
@@ -951,8 +951,8 @@ export function ActiveBroadcastScreen({
               CC
             </span>
             <div>
-              <p className="text-xs font-bold text-white leading-tight">Auto Caption</p>
-              <p className="text-[10px] text-slate-400">
+              <p className="text-xs font-bold text-[#0A162E] leading-tight">Auto Caption</p>
+              <p className="text-[10px] text-[#64748B]">
                 Strict AI voice filter (ignores background noise)
               </p>
             </div>
@@ -963,13 +963,13 @@ export function ActiveBroadcastScreen({
               onClick={onToggleCaption}
               className={`relative inline-flex h-7 w-14 items-center rounded-full border transition cursor-pointer ${
                 captionEnabled
-                  ? 'border-emerald-400 bg-emerald-600'
-                  : 'border-white/20 bg-slate-700'
+                  ? 'border-emerald-600 bg-emerald-600'
+                  : 'border-slate-300 bg-slate-300'
               }`}
             >
               <span
-                className={`px-1.5 text-[10px] font-extrabold text-white ${
-                  captionEnabled ? 'ml-1.5' : 'ml-auto mr-1.5'
+                className={`px-1.5 text-[10px] font-extrabold ${
+                  captionEnabled ? 'ml-1.5 text-white' : 'ml-auto mr-1.5 text-[#0A162E]'
                 }`}
               >
                 {captionEnabled ? 'ON' : 'OFF'}
@@ -984,8 +984,8 @@ export function ActiveBroadcastScreen({
 
           {/* Language Switch */}
           <div className="space-y-1">
-            <p className="text-[10px] font-semibold text-slate-400">Language</p>
-            <div className="inline-flex rounded-xl border border-white/15 bg-[#040B1D] p-1">
+            <p className="text-[10px] font-semibold text-[#64748B]">Language</p>
+            <div className="inline-flex rounded-xl bg-[#0A162E] p-1">
               <button
                 type="button"
                 onClick={() => onChangeCaptionLanguage('hi')}
@@ -1013,8 +1013,8 @@ export function ActiveBroadcastScreen({
 
           {/* Text Size Switch */}
           <div className="space-y-1">
-            <p className="text-[10px] font-semibold text-slate-400">Text Size</p>
-            <div className="inline-flex rounded-xl border border-white/15 bg-[#040B1D] p-1">
+            <p className="text-[10px] font-semibold text-[#64748B]">Text Size</p>
+            <div className="inline-flex rounded-xl bg-[#0A162E] p-1">
               {(
                 [
                   {id: 'sm', label: 'A-'},
@@ -1040,7 +1040,7 @@ export function ActiveBroadcastScreen({
 
           {/* Caption Box Style Presets */}
           <div className="space-y-1">
-            <p className="text-[10px] font-semibold text-slate-400">Style</p>
+            <p className="text-[10px] font-semibold text-[#64748B]">Style</p>
             <div className="inline-flex gap-1.5">
               <button
                 type="button"
@@ -1048,8 +1048,8 @@ export function ActiveBroadcastScreen({
                 onClick={() => onChangeCaptionStyle('orange')}
                 className={`rounded-lg border px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
                   captionStyle === 'orange'
-                    ? 'border-[#FF6A00] bg-gradient-to-r from-[#8A3400] to-[#C45206] text-white ring-2 ring-[#FF6A00]/50'
-                    : 'border-white/20 bg-[#8A3400]/60 text-white/80'
+                    ? 'border-[#FF6A00] bg-gradient-to-r from-[#8A3400] to-[#C45206] text-white ring-2 ring-[#FF6A00]/40'
+                    : 'border-slate-300 bg-[#8A3400]/80 text-white'
                 }`}
               >
                 Aa
@@ -1060,8 +1060,8 @@ export function ActiveBroadcastScreen({
                 onClick={() => onChangeCaptionStyle('glass')}
                 className={`rounded-lg border px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
                   captionStyle === 'glass'
-                    ? 'border-[#FF6A00] bg-[#071330] text-white ring-2 ring-cyan-400/50'
-                    : 'border-white/20 bg-[#071330] text-slate-300'
+                    ? 'border-[#FF6A00] bg-[#0A162E] text-white ring-2 ring-[#FF6A00]/40'
+                    : 'border-slate-300 bg-[#0A162E]/85 text-slate-200'
                 }`}
               >
                 Aa
@@ -1072,8 +1072,8 @@ export function ActiveBroadcastScreen({
                 onClick={() => onChangeCaptionStyle('classic')}
                 className={`rounded-lg border px-3 py-1 text-xs font-extrabold transition cursor-pointer ${
                   captionStyle === 'classic'
-                    ? 'border-white bg-black text-white ring-2 ring-white/50'
-                    : 'border-white/20 bg-black text-slate-300'
+                    ? 'border-[#FF6A00] bg-black text-white ring-2 ring-[#FF6A00]/40'
+                    : 'border-slate-300 bg-black/85 text-slate-200'
                 }`}
               >
                 Aa
@@ -1087,10 +1087,10 @@ export function ActiveBroadcastScreen({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="studio-glass rounded-2xl p-4 lg:col-span-8">
           <div className="mb-3 flex items-center justify-between gap-2">
-            <h3 className="font-display text-sm font-bold text-white">
+            <h3 className="font-display text-sm font-bold text-[#0A162E]">
               Platform Stream Status
             </h3>
-            <span className="text-[11px] font-mono text-cyan-300">
+            <span className="text-[11px] font-mono text-[#64748B]">
               {liveSession?.aspectRatio || config.aspectRatio} ·{' '}
               {liveSession?.resolution || config.resolution} ·{' '}
               {liveSession?.relay.chunksReceived ?? wsChunksSent} chunks
@@ -1106,13 +1106,13 @@ export function ActiveBroadcastScreen({
               return (
                 <div
                   key={id}
-                  className="rounded-xl border border-white/10 bg-[#050D22]/85 p-3"
+                  className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
                       <PlatformIcon platform={id} size="sm" />
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-bold text-white">
+                        <p className="truncate text-xs font-bold text-[#0A162E]">
                           {account.name}
                         </p>
                         <p className={`text-[11px] ${getStatusStyle(status)}`}>
@@ -1127,7 +1127,7 @@ export function ActiveBroadcastScreen({
                         href={dest.watchUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-cyan-400/30 bg-cyan-500/10 px-2 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 shrink-0"
+                        className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 text-[11px] font-semibold text-[#0A162E] hover:bg-slate-50 shrink-0"
                       >
                         Open
                         <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -1136,7 +1136,7 @@ export function ActiveBroadcastScreen({
                   </div>
 
                   {dest?.errorMessage && (
-                    <p className="mt-2 rounded-lg border border-rose-400/30 bg-rose-500/15 px-2 py-1 text-[10px] font-medium text-rose-200">
+                    <p className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10px] font-medium text-rose-700">
                       {dest.errorMessage}
                     </p>
                   )}
@@ -1147,26 +1147,26 @@ export function ActiveBroadcastScreen({
         </div>
 
         <div className="studio-glass rounded-2xl p-4 lg:col-span-4">
-          <h3 className="font-display text-sm font-bold text-white flex items-center gap-2">
+          <h3 className="font-display text-sm font-bold text-[#0A162E] flex items-center gap-2">
             <Radio className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
             Broadcast Ingest Details
           </h3>
-          <dl className="mt-2.5 space-y-1.5 text-xs text-slate-300">
+          <dl className="mt-2.5 space-y-1.5 text-xs text-[#475569]">
             <div className="flex justify-between gap-2">
-              <dt className="font-semibold text-slate-400">Title</dt>
-              <dd className="truncate max-w-[190px] text-white">
+              <dt className="font-semibold text-[#64748B]">Title</dt>
+              <dd className="truncate max-w-[190px] font-semibold text-[#0A162E]">
                 {liveSession?.title || config.title}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="font-semibold text-slate-400">Ingest Transport</dt>
-              <dd className="font-mono text-cyan-300">
+              <dt className="font-semibold text-[#64748B]">Ingest Transport</dt>
+              <dd className="font-mono text-[#0A162E]">
                 {wsState === 'streaming' ? 'WebSocket -> RTMPS' : wsState}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="font-semibold text-slate-400">Frames Uploaded</dt>
-              <dd className="font-mono tabular-nums text-white">
+              <dt className="font-semibold text-[#64748B]">Frames Uploaded</dt>
+              <dd className="font-mono tabular-nums text-[#0A162E]">
                 {liveSession?.relay.chunksReceived ?? wsChunksSent} chunks (
                 {Math.round((liveSession?.relay.bytesReceived ?? 0) / 1024)} KB)
               </dd>
@@ -1178,21 +1178,21 @@ export function ActiveBroadcastScreen({
       {/* Stop Live Confirmation Modal */}
       {stopConfirmOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="stop-live-modal-title"
         >
-          <div className="studio-glass w-full max-w-md rounded-t-3xl p-6 text-slate-100 shadow-2xl sm:rounded-2xl">
+          <div className="studio-glass w-full max-w-md rounded-t-3xl p-6 text-[#0F172A] shadow-2xl sm:rounded-2xl">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2
                   id="stop-live-modal-title"
-                  className="font-display text-lg font-bold text-white"
+                  className="font-display text-lg font-bold text-[#0A162E]"
                 >
                   End Live Broadcast?
                 </h2>
-                <p className="mt-1 text-xs text-slate-400">
+                <p className="mt-1 text-xs text-[#64748B]">
                   Stopping will close the camera stream, end active platform broadcasts, and save session details.
                 </p>
               </div>
@@ -1201,21 +1201,21 @@ export function ActiveBroadcastScreen({
                 disabled={isStopping}
                 onClick={() => setStopConfirmOpen(false)}
                 aria-label="Cancel ending broadcast"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#64748B] hover:bg-slate-100 hover:text-[#0A162E] disabled:opacity-50 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
-            <div className="mt-4 rounded-xl border border-white/10 bg-[#050D22]/80 p-4 text-xs text-slate-300 space-y-1">
+            <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#475569] space-y-1">
               <p>
-                <span className="font-semibold text-white">Duration:</span>{' '}
-                <span className="font-mono tabular-nums text-cyan-300">
+                <span className="font-semibold text-[#0A162E]">Duration:</span>{' '}
+                <span className="font-mono tabular-nums text-[#FF6A00]">
                   {formatDuration(elapsedSeconds)}
                 </span>
               </p>
               <p>
-                <span className="font-semibold text-white">Reported Viewers:</span>{' '}
+                <span className="font-semibold text-[#0A162E]">Reported Viewers:</span>{' '}
                 {totalViewers} current viewers
               </p>
             </div>
@@ -1223,7 +1223,7 @@ export function ActiveBroadcastScreen({
             {stopError && (
               <div
                 role="alert"
-                className="mt-4 rounded-xl border border-rose-400/40 bg-rose-500/15 px-3.5 py-2.5 text-xs font-medium text-rose-200"
+                className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
               >
                 {stopError}
               </div>
@@ -1234,7 +1234,7 @@ export function ActiveBroadcastScreen({
                 type="button"
                 disabled={isStopping}
                 onClick={() => setStopConfirmOpen(false)}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Keep Streaming
               </button>

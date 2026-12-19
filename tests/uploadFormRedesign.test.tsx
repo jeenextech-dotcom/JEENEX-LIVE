@@ -201,7 +201,7 @@ test('validatePublishingClient enforces real character limits on YouTube (100/30
   assert.match(tooLongRes.checks.instagram.errors.join(' '), /2,200/);
 });
 
-test('VideoUploadScreen renders approved Studio layout with Common Content, live counters, NO separate Hashtag field, and Publish All / Save Draft', () => {
+test('VideoUploadScreen renders approved mockup workflow with Common Content, Add to Platforms, Edit popup trigger, Copy All, no duplicate inline Preview/Edit cards, and Publish All / Save Draft', () => {
   const html = renderToStaticMarkup(
     <VideoUploadScreen
       userId="user-1"
@@ -213,35 +213,34 @@ test('VideoUploadScreen renders approved Studio layout with Common Content, live
     />
   );
 
-  assert.match(html, /Common Content/);
-  assert.match(html, /Common Title/);
-  assert.match(html, /Common Description/);
-  assert.match(html, /Common Tags/);
-  assert.match(html, /Copy All to Platforms/);
-  assert.match(html, /Reset/);
+  // Ordered workflow steps
+  assert.match(html, /Upload Video/);
+  assert.match(html, /MP4, MOV, WebM/);
+  assert.match(html, /Tap to Select Video/);
+  assert.match(html, /Thumbnail \/ Cover/);
+  assert.match(html, /Content Details/);
+  assert.match(html, /\(All Platforms\)/);
+  assert.match(html, /Title \*/);
+  assert.match(html, /Description \*/);
+  assert.match(html, /Tags/);
+  assert.match(html, /Add Tag/);
+  assert.match(html, /Publish to Platforms/);
+  assert.match(html, /aria-label="Add to YouTube"/);
+  assert.match(html, /aria-label="Add to Facebook"/);
+  assert.match(html, /aria-label="Add to Instagram"/);
+  assert.match(html, />Edit</);
+  assert.match(html, />Copy All</);
 
-  assert.match(html, /Platform Preview &amp; Edit/);
-  assert.match(html, />YouTube</);
-  assert.match(html, /Facebook Page \(JEENEX TECH\)/);
-  assert.match(html, />Instagram</);
-  assert.match(html, /aria-label="Preview YouTube"/);
-  assert.match(html, /aria-label="Preview Facebook Page \(JEENEX TECH\)"/);
-  assert.match(html, /aria-label="Preview Instagram"/);
-
-  // Live counters rendered
-  assert.match(html, /0 \/ 100/);
-  assert.match(html, /0 \/ 5000/);
-  assert.match(html, /2 \/ 30/);
-  assert.match(html, /0 \/ 255/);
-  assert.match(html, /0 \/ 2200/);
-
+  // No duplicate inline Preview/Edit cards on main screen
+  assert.doesNotMatch(html, /Platform Preview &amp; Edit/);
   // Old separate Hashtag input line must not exist
   assert.doesNotMatch(html, /Enter hashtags \(e\.g\./);
 
-  // Expanded by default for live editing visibility
-  const expandedMatches = html.match(/aria-expanded="true"/g) ?? [];
-  assert.equal(expandedMatches.length, 3);
+  // Live counters rendered on Content Details
+  assert.match(html, /0 \/ 100/);
+  assert.match(html, /0 \/ 5000/);
 
+  // Schedule & Publish controls
   assert.match(html, /Schedule Publish/);
   assert.match(html, /type="date"/);
   assert.match(html, /type="time"/);
@@ -249,7 +248,7 @@ test('VideoUploadScreen renders approved Studio layout with Common Content, live
   assert.match(html, /Save Draft/);
 });
 
-test('ShortsUploadScreen renders Shorts/Reels labels, Studio counters, Schedule Publish, and Publish All / Save Draft', () => {
+test('ShortsUploadScreen renders approved Shorts/Reels workflow with Video/Shorts toggle, Content Details, single Edit trigger, Copy All, Schedule Publish, Publish to Platforms, and Publish All / Save Draft', () => {
   const html = renderToStaticMarkup(
     <ShortsUploadScreen
       userId="user-1"
@@ -261,12 +260,17 @@ test('ShortsUploadScreen renders Shorts/Reels labels, Studio counters, Schedule 
     />
   );
 
-  assert.match(html, /Common Content/);
-  assert.match(html, /Copy All to Platforms/);
-  assert.match(html, /YouTube \(Shorts\)/);
-  assert.match(html, /Facebook Page \(Reel\)/);
-  assert.match(html, /Instagram \(Reel\)/);
+  assert.match(html, /Shorts &amp; Reels/);
+  assert.match(html, /Upload Short \/ Reel/);
+  assert.match(html, /Tap to Select Short \/ Reel \(9:16\)/);
+  assert.match(html, /Thumbnail \/ Cover/);
+  assert.match(html, /Content Details/);
+  assert.match(html, /Publish to Platforms/);
+  assert.match(html, />Edit</);
+  assert.match(html, />Copy All</);
+  assert.doesNotMatch(html, /Platform Preview &amp; Edit/);
   assert.match(html, /Schedule Publish/);
   assert.match(html, /Publish All/);
   assert.match(html, /Save Draft/);
 });
+

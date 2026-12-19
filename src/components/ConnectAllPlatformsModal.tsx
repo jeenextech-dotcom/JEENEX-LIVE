@@ -109,25 +109,25 @@ export function ConnectAllPlatformsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="connect-all-modal-title"
     >
-      <div className="studio-glass max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl p-6 text-slate-100 shadow-2xl sm:rounded-2xl">
-        <div className="flex items-start justify-between gap-4">
+      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-6 py-4 text-white">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#FF6A00]/20 text-[#FF6A00] shrink-0">
+            <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shrink-0 shadow-[0_0_16px_rgba(255,106,0,0.45)]">
               <Sparkles className="h-5 w-5" aria-hidden="true" />
             </span>
             <div>
               <h2
                 id="connect-all-modal-title"
-                className="font-display text-lg font-bold text-white"
+                className="font-display text-lg font-extrabold text-white"
               >
                 Connect Your Platforms
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-300">
                 Link YouTube, Facebook Page, and Instagram in a few guided steps
               </p>
             </div>
@@ -137,23 +137,25 @@ export function ConnectAllPlatformsModal({
             type="button"
             onClick={onClose}
             aria-label="Close Connect All Platforms wizard"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
+        <div className="p-6">
+
         {/* Progress Bar */}
-        <div className="mt-4 rounded-xl border border-white/10 bg-[#050D22]/80 p-3.5">
-          <div className="flex items-center justify-between text-xs font-semibold text-white">
+        <div className="mt-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#0A162E]">
             <span>Connection Progress</span>
-            <span className="font-mono text-cyan-300 tabular-nums">
+            <span className="font-mono text-[#FF6A00] tabular-nums">
               {connectedCount} of 3 connected
             </span>
           </div>
-          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-slate-200">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-[#0D6EFD] to-[#38BDF8] transition-all duration-300"
+              className="h-full rounded-full bg-[#FF6A00] transition-all duration-300"
               style={{width: `${progressPercent}%`}}
             />
           </div>
@@ -174,10 +176,10 @@ export function ConnectAllPlatformsModal({
                 key={id}
                 className={`rounded-2xl border p-4 transition-colors ${
                   isConnected
-                    ? 'border-emerald-400/35 bg-emerald-500/10'
+                    ? 'border-emerald-200 bg-emerald-50/70'
                     : isNext
-                      ? 'border-cyan-400/45 bg-cyan-500/10'
-                      : 'border-white/10 bg-[#050D22]/75'
+                      ? 'border-[#FF6A00] bg-orange-50/60'
+                      : 'border-[#E2E8F0] bg-white'
                 }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
@@ -186,35 +188,35 @@ export function ConnectAllPlatformsModal({
                       <img
                         src={account.profilePictureUrl}
                         alt={account.accountHandle}
-                        className="h-10 w-10 rounded-full border border-cyan-400/40 object-cover shrink-0 bg-[#040B1D]"
+                        className="h-10 w-10 rounded-full border border-[#E2E8F0] object-cover shrink-0 bg-slate-100"
                       />
                     ) : (
                       <PlatformIcon platform={id} size="md" />
                     )}
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
                           Step {index + 1}
                         </span>
                         {isConnected ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                             <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                             Connected
                           </span>
                         ) : isExpired ? (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                             Session Expired
                           </span>
                         ) : isSkipped ? (
-                          <span className="inline-flex items-center rounded-md bg-white/10 px-2 py-0.5 text-[11px] font-semibold text-slate-300">
+                          <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-[#475569]">
                             Skipped
                           </span>
                         ) : null}
                       </div>
-                      <p className="font-display text-sm font-bold text-white">
+                      <p className="font-display text-sm font-bold text-[#0A162E]">
                         {PLATFORM_CONNECT_LABELS[id]}
                       </p>
-                      <p className="truncate text-xs text-slate-300">
+                      <p className="truncate text-xs text-[#475569]">
                         {isConnected ? account.accountHandle : PLATFORM_DESCRIPTIONS[id]}
                       </p>
                     </div>
@@ -228,7 +230,7 @@ export function ConnectAllPlatformsModal({
                             type="button"
                             disabled={Boolean(busyPlatform)}
                             onClick={() => onSkipPlatform(id)}
-                            className="inline-flex h-9 items-center gap-1 rounded-xl border border-white/15 bg-white/5 px-2.5 text-xs font-semibold text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                            className="inline-flex h-9 items-center gap-1 rounded-xl border border-[#CBD5E1] bg-white px-2.5 text-xs font-semibold text-[#475569] hover:bg-slate-50 hover:text-[#0A162E] disabled:opacity-50 cursor-pointer"
                           >
                             <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                             Skip
@@ -238,7 +240,7 @@ export function ConnectAllPlatformsModal({
                           type="button"
                           disabled={Boolean(busyPlatform)}
                           onClick={() => void handleLaunchConnect(id)}
-                          className="btn-studio-blue inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold disabled:opacity-60 cursor-pointer"
+                          className="btn-studio-navy inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold disabled:opacity-60 cursor-pointer"
                         >
                           {isBusy ? (
                             <>
@@ -264,8 +266,8 @@ export function ConnectAllPlatformsModal({
 
                 {/* Inline Facebook Page selector */}
                 {id === 'facebook' && isConnected && facebookPages.length > 1 && (
-                  <div className="mt-3 border-t border-white/10 pt-3">
-                    <p className="mb-1.5 text-[11px] font-semibold text-cyan-200">
+                  <div className="mt-3 border-t border-[#E2E8F0] pt-3">
+                    <p className="mb-1.5 text-[11px] font-semibold text-[#0A162E]">
                       Active Facebook Page ({facebookPages.length} available)
                     </p>
                     <div className="flex flex-wrap gap-1.5">
@@ -277,8 +279,8 @@ export function ConnectAllPlatformsModal({
                           onClick={() => void handlePageSelect(page.pageId)}
                           className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
                             page.isSelected
-                              ? 'border-cyan-400 bg-cyan-500/25 text-white'
-                              : 'border-white/15 bg-white/5 text-slate-300 hover:bg-white/10'
+                              ? 'border-[#0A162E] bg-[#0A162E] text-white'
+                              : 'border-[#CBD5E1] bg-white text-[#475569] hover:bg-slate-50'
                           }`}
                         >
                           {switchingPageId === page.pageId
@@ -297,9 +299,9 @@ export function ConnectAllPlatformsModal({
         {errorMessage && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs text-rose-200"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
           >
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
             <span>{errorMessage}</span>
           </div>
         )}
@@ -309,7 +311,7 @@ export function ConnectAllPlatformsModal({
             type="button"
             onClick={onClose}
             disabled={Boolean(busyPlatform)}
-            className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+            className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
           >
             {nextPlatform ? 'Finish Later' : 'Close'}
           </button>
@@ -337,12 +339,13 @@ export function ConnectAllPlatformsModal({
             <button
               type="button"
               onClick={onClose}
-              className="btn-studio-blue inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold cursor-pointer"
+              className="btn-studio-navy inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl px-4 text-sm font-bold cursor-pointer"
             >
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
               All Set — Continue
             </button>
           )}
+        </div>
         </div>
       </div>
     </div>

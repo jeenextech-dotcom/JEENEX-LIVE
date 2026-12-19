@@ -1901,6 +1901,12 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           onProgress: params.onInstagramProgress,
         });
 
+        if (stagedResult.verified === false) {
+          throw new Error(
+            'Scheduled Instagram video could not be verified in persistent storage. Please try again.'
+          );
+        }
+
         if (stagedResult.deliveryReady === false) {
           throw new Error(
             stagedResult.deliveryWarning ||

@@ -1368,12 +1368,22 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
       assert.ok(capturedVideoUrl?.includes('/media/ig/'));
       assert.ok(capturedCoverUrl?.includes('/media/ig/'));
 
+      const listLocalMediaFiles = async () =>
+        (await fs.promises.readdir(localTempDir, {withFileTypes: true}))
+          .filter((entry) => entry.isFile())
+          .map((entry) => entry.name);
+      const listLocalSidecars = async () =>
+        (await fs.promises.readdir(path.join(localTempDir, '.meta'), {withFileTypes: true}))
+          .filter((entry) => entry.isFile())
+          .map((entry) => entry.name);
+
       // Published media must be RETAINED for 24 hours after successful publish (NOT deleted immediately)
       assert.equal(
-        (await fs.promises.readdir(localTempDir)).length,
+        (await listLocalMediaFiles()).length,
         2,
         'Published scheduled media (video + cover) must be retained for 24 hours before cleanup'
       );
+      assert.equal((await listLocalSidecars()).length, 2);
 
       const usageBefore24h = await getCloudStorageUsage({
         userId: 'user-ig-1',
@@ -1389,7 +1399,7 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
         nowMs: Date.now() + 23 * 60 * 60 * 1000,
       });
       assert.equal(earlyCleanupCount, 0, 'Must NOT delete published scheduled video before 24 hours');
-      assert.equal((await fs.promises.readdir(localTempDir)).length, 2);
+      assert.equal((await listLocalMediaFiles()).length, 2);
 
       // Cleanup at +24 hours + 1 min MUST delete published media and update storage usage to 0
       const dueCleanupCount = await cleanupUnusedOrDueMedia({
@@ -1397,7 +1407,8 @@ describe('Instagram Scheduled Publishing Backend, Worker, Security, and Cron API
         nowMs: Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS + 60_000,
       });
       assert.equal(dueCleanupCount, 2, 'Must auto-delete published media 24 hours after publishing');
-      assert.equal((await fs.promises.readdir(localTempDir)).length, 0);
+      assert.equal((await listLocalMediaFiles()).length, 0);
+      assert.equal((await listLocalSidecars()).length, 0);
 
       const usageAfter24h = await getCloudStorageUsage({
         userId: 'user-ig-1',

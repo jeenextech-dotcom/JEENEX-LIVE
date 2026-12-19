@@ -16,11 +16,11 @@ import {logger} from '../../utils/logger.js';
 import {
   buildEphemeralInstagramDeliveryUrl,
   deleteEphemeralInstagramMediaForJob,
-  getStagedEphemeralMediaForJob,
   markScheduledMediaFailedRetained,
   markScheduledMediaPublishedForDelayedCleanup,
   openEphemeralMediaForDelivery,
   POST_PUBLISH_CLEANUP_DELAY_MS,
+  resolveStagedEphemeralMediaForJob,
 } from '../media/ephemeralMediaRelayService.js';
 import {
   checkHttpsMediaUrlAccessibility,
@@ -978,7 +978,7 @@ export async function runInstagramScheduledPublishTick(
 
     let outcome: PlatformPublishOutcome;
     try {
-      const stagedCover = getStagedEphemeralMediaForJob(
+      const stagedCover = await resolveStagedEphemeralMediaForJob(
         lockedJob.userId,
         lockedJob.jobId,
         nowMs,
@@ -1037,7 +1037,7 @@ export async function runInstagramScheduledPublishTick(
           );
         }
       } else {
-        const stagedVideo = getStagedEphemeralMediaForJob(
+        const stagedVideo = await resolveStagedEphemeralMediaForJob(
           lockedJob.userId,
           lockedJob.jobId,
           nowMs,
@@ -1052,7 +1052,7 @@ export async function runInstagramScheduledPublishTick(
             publishedUrl: null,
             errorCode: 'INSTAGRAM_STAGED_MEDIA_MISSING',
             errorMessage:
-              'Scheduled Instagram video is waiting on local device storage after a server restart. Open JEENEX LIVE on the device where you scheduled it to re-stage and publish automatically.',
+              'Scheduled Instagram video could not be found in persistent server/cloud storage. Re-upload the video from the device where you scheduled it to retry automatically.',
           };
         } else {
           const deliveryUrl = buildEphemeralInstagramDeliveryUrl({

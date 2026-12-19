@@ -176,13 +176,13 @@ export function PlatformContentEditors({
       {/* Common Description Helper */}
       <div className="studio-glass rounded-2xl p-3.5 sm:p-4 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-display text-xs font-bold text-white sm:text-sm">
+          <h3 className="font-display text-xs font-bold text-[#0A162E] sm:text-sm">
             Common Description
           </h3>
           <button
             type="button"
             onClick={onCopyCommonToAll}
-            className="btn-studio-blue inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer"
+            className="btn-studio-navy inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer"
           >
             <Copy className="h-3 w-3" aria-hidden="true" />
             Copy to All
@@ -202,15 +202,15 @@ export function PlatformContentEditors({
         <button
           type="button"
           onClick={() => toggleSection('youtube')}
-          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/5 sm:px-4 sm:py-3 cursor-pointer"
+          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-slate-50 sm:px-4 sm:py-3 cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <PlatformIcon platform="youtube" size="sm" />
             <div className="min-w-0">
-              <p className="font-display text-xs font-bold text-white sm:text-sm">
+              <p className="font-display text-xs font-bold text-[#0A162E] sm:text-sm">
                 YouTube Details
               </p>
-              <p className="truncate text-[11px] text-slate-400">
+              <p className="truncate text-[11px] text-[#64748B]">
                 {youtube.enabled
                   ? `${youtube.channelName || platforms.youtube.accountHandle} · ${youtube.privacy}`
                   : 'Disabled for this upload'}
@@ -218,9 +218,9 @@ export function PlatformContentEditors({
             </div>
           </div>
           {openSection.youtube ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronUp className="h-4 w-4 shrink-0 text-[#64748B]" />
           ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronDown className="h-4 w-4 shrink-0 text-[#64748B]" />
           )}
         </button>
 
@@ -228,7 +228,7 @@ export function PlatformContentEditors({
           <div className="space-y-2.5 px-3.5 pb-3.5 pt-1 sm:px-4 sm:pb-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="block text-[11px] font-bold text-slate-200">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   YouTube Title *
                 </label>
                 <input
@@ -242,7 +242,7 @@ export function PlatformContentEditors({
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-200">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Privacy Visibility
                 </label>
                 <select
@@ -263,7 +263,7 @@ export function PlatformContentEditors({
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-200">
+              <label className="block text-[11px] font-bold text-[#0A162E]">
                 YouTube Description
               </label>
               <textarea
@@ -279,7 +279,7 @@ export function PlatformContentEditors({
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-slate-200">
+              <label className="block text-[11px] font-bold text-[#0A162E]">
                 Tags / Keywords
               </label>
               <input
@@ -300,9 +300,9 @@ export function PlatformContentEditors({
             </div>
 
             {/* Optional YouTube Native Scheduling */}
-            <div className="rounded-xl bg-[#040B1D]/70 p-2.5 sm:p-3 space-y-2">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 sm:p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0A162E] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(youtube.publishAt)}
@@ -319,10 +319,10 @@ export function PlatformContentEditors({
                     }}
                     className="h-4 w-4 accent-[#FF6A00]"
                   />
-                  <CalendarClock className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                  <CalendarClock className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                   Schedule YouTube Publish Date &amp; Time
                 </label>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#64748B]">
                   {youtube.publishAt ? 'Scheduled (Private until publish time)' : 'Publish immediately'}
                 </span>
               </div>
@@ -331,7 +331,7 @@ export function PlatformContentEditors({
                 <div className="space-y-2">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Date
                       </label>
                       <input
@@ -348,7 +348,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time
                       </label>
                       <input
@@ -365,7 +365,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time Zone
                       </label>
                       <select
@@ -388,11 +388,11 @@ export function PlatformContentEditors({
                     </div>
                   </div>
                   {ytScheduleValidation && !ytScheduleValidation.valid ? (
-                    <p className="text-[11px] font-semibold text-rose-300">
+                    <p className="text-[11px] font-semibold text-rose-600">
                       {ytScheduleValidation.errors[0]}
                     </p>
                   ) : (
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-[#64748B]">
                       YouTube will keep this video Private and automatically publish it at the scheduled time.
                     </p>
                   )}
@@ -408,15 +408,15 @@ export function PlatformContentEditors({
         <button
           type="button"
           onClick={() => toggleSection('facebook')}
-          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/5 sm:px-4 sm:py-3 cursor-pointer"
+          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-slate-50 sm:px-4 sm:py-3 cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <PlatformIcon platform="facebook" size="sm" />
             <div className="min-w-0">
-              <p className="font-display text-xs font-bold text-white sm:text-sm">
+              <p className="font-display text-xs font-bold text-[#0A162E] sm:text-sm">
                 Facebook Page Details
               </p>
-              <p className="truncate text-[11px] text-slate-400">
+              <p className="truncate text-[11px] text-[#64748B]">
                 {facebook.enabled
                   ? `${facebook.pageName || platforms.facebook.accountHandle} · ${
                       facebook.publishingType === 'reel' ? 'Facebook Reel' : 'Page Video'
@@ -426,9 +426,9 @@ export function PlatformContentEditors({
             </div>
           </div>
           {openSection.facebook ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronUp className="h-4 w-4 shrink-0 text-[#64748B]" />
           ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronDown className="h-4 w-4 shrink-0 text-[#64748B]" />
           )}
         </button>
 
@@ -436,7 +436,7 @@ export function PlatformContentEditors({
           <div className="space-y-2.5 px-3.5 pb-3.5 pt-1 sm:px-4 sm:pb-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="block text-[11px] font-bold text-slate-200">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Facebook Title
                 </label>
                 <input
@@ -452,7 +452,7 @@ export function PlatformContentEditors({
               </div>
 
               <div>
-                <label className="block text-[11px] font-bold text-slate-200">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Facebook Format
                 </label>
                 <select
@@ -473,9 +473,9 @@ export function PlatformContentEditors({
             </div>
 
             {/* Optional Facebook Page Native Scheduling */}
-            <div className="rounded-xl bg-[#040B1D]/70 p-2.5 sm:p-3 space-y-2">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 sm:p-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0A162E] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(facebook.publishAt)}
@@ -492,10 +492,10 @@ export function PlatformContentEditors({
                     }}
                     className="h-4 w-4 accent-[#FF6A00]"
                   />
-                  <CalendarClock className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                  <CalendarClock className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                   Schedule Facebook Page Publish Date &amp; Time
                 </label>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#64748B]">
                   {facebook.publishAt
                     ? 'Scheduled on Facebook Page'
                     : 'Publish immediately'}
@@ -506,7 +506,7 @@ export function PlatformContentEditors({
                 <div className="space-y-2">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Date
                       </label>
                       <input
@@ -523,7 +523,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time
                       </label>
                       <input
@@ -540,7 +540,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time Zone
                       </label>
                       <select
@@ -563,11 +563,11 @@ export function PlatformContentEditors({
                     </div>
                   </div>
                   {fbScheduleValidation && !fbScheduleValidation.valid ? (
-                    <p className="text-[11px] font-semibold text-rose-300">
+                    <p className="text-[11px] font-semibold text-rose-600">
                       {fbScheduleValidation.errors[0]}
                     </p>
                   ) : (
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-[#64748B]">
                       Meta supports native Facebook Page Video &amp; Reels scheduling between 10 minutes and 29 days ahead.
                     </p>
                   )}
@@ -583,15 +583,15 @@ export function PlatformContentEditors({
         <button
           type="button"
           onClick={() => toggleSection('instagram')}
-          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-white/5 sm:px-4 sm:py-3 cursor-pointer"
+          className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left hover:bg-slate-50 sm:px-4 sm:py-3 cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
             <PlatformIcon platform="instagram" size="sm" />
             <div className="min-w-0">
-              <p className="font-display text-xs font-bold text-white sm:text-sm">
+              <p className="font-display text-xs font-bold text-[#0A162E] sm:text-sm">
                 Instagram Details
               </p>
-              <p className="truncate text-[11px] text-slate-400">
+              <p className="truncate text-[11px] text-[#64748B]">
                 {instagram.enabled
                   ? `${instagram.accountHandle || platforms.instagram.accountHandle} · ${
                       instagram.publishAt
@@ -605,9 +605,9 @@ export function PlatformContentEditors({
             </div>
           </div>
           {openSection.instagram ? (
-            <ChevronUp className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronUp className="h-4 w-4 shrink-0 text-[#64748B]" />
           ) : (
-            <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+            <ChevronDown className="h-4 w-4 shrink-0 text-[#64748B]" />
           )}
         </button>
 
@@ -615,7 +615,7 @@ export function PlatformContentEditors({
           <div className="space-y-2.5 px-3.5 pb-3.5 pt-1 sm:px-4 sm:pb-4">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <div>
-                <label className="block text-[11px] font-bold text-slate-200">
+                <label className="block text-[11px] font-bold text-[#0A162E]">
                   Instagram Title
                 </label>
                 <input
@@ -631,7 +631,7 @@ export function PlatformContentEditors({
               </div>
 
               <div className="flex items-end pb-1">
-                <label className="flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-semibold text-[#0A162E] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={instagram.shareToFeed}
@@ -649,9 +649,9 @@ export function PlatformContentEditors({
             </div>
 
             {/* Optional Instagram Reel Scheduling (Background Scheduler or Reminder) */}
-            <div className="rounded-xl bg-[#040B1D]/70 p-2.5 sm:p-3 space-y-2.5">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 sm:p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex items-center gap-2 text-xs font-bold text-white cursor-pointer">
+                <label className="flex items-center gap-2 text-xs font-bold text-[#0A162E] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={Boolean(instagram.publishAt)}
@@ -668,10 +668,10 @@ export function PlatformContentEditors({
                     }}
                     className="h-4 w-4 accent-[#FF6A00]"
                   />
-                  <CalendarClock className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                  <CalendarClock className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                   Schedule Instagram Reel Date &amp; Time
                 </label>
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#64748B]">
                   {instagram.publishAt
                     ? igScheduleMode === 'reminder'
                       ? 'Scheduled Reminder'
@@ -684,7 +684,7 @@ export function PlatformContentEditors({
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Date
                       </label>
                       <input
@@ -701,7 +701,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time
                       </label>
                       <input
@@ -718,7 +718,7 @@ export function PlatformContentEditors({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-300">
+                      <label className="block text-[11px] font-semibold text-[#475569]">
                         Time Zone
                       </label>
                       <select
@@ -743,10 +743,10 @@ export function PlatformContentEditors({
 
                   {/* Delivery Mode Toggle */}
                   <div className="space-y-1.5">
-                    <p className="text-[11px] font-semibold text-slate-300">
+                    <p className="text-[11px] font-semibold text-[#475569]">
                       Instagram Schedule Delivery Mode
                     </p>
-                    <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#030714] p-1">
+                    <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0A162E] p-1">
                       <button
                         type="button"
                         onClick={() => {
@@ -758,8 +758,8 @@ export function PlatformContentEditors({
                         }}
                         className={`h-8 rounded-lg px-2 text-[11px] font-bold transition-colors cursor-pointer ${
                           igScheduleMode === 'auto'
-                            ? 'bg-gradient-to-r from-[#FF6A00] to-[#FF8533] text-white'
-                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                            ? 'bg-[#FF6A00] text-white'
+                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
                         }`}
                       >
                         Auto Publish
@@ -775,8 +775,8 @@ export function PlatformContentEditors({
                         }}
                         className={`h-8 rounded-lg px-2 text-[11px] font-bold transition-colors cursor-pointer ${
                           igScheduleMode === 'reminder'
-                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                            : 'text-slate-300 hover:bg-white/5 hover:text-white'
+                            ? 'bg-white text-[#0A162E]'
+                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
                         }`}
                       >
                         Scheduled Reminder
@@ -785,20 +785,20 @@ export function PlatformContentEditors({
                   </div>
 
                   {igScheduleMode === 'auto' ? (
-                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-200/95">
-                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
+                    <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-700">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
                       <span>
                         JEENEX LIVE automatically uploads your scheduled video to server storage, generates and verifies the temporary HTTPS URL required by Instagram, retains failed posts for retry, and auto-deletes temporary copies 24 hours after successful publishing.
                       </span>
                     </p>
                   ) : (
-                    <p className="text-[11px] text-cyan-200/90">
+                    <p className="text-[11px] text-[#475569]">
                       JEENEX LIVE saves this as a Scheduled Reminder in Content &amp; History so you can trigger one-tap Instagram publishing at your scheduled time.
                     </p>
                   )}
 
                   {igScheduleValidation && !igScheduleValidation.valid && (
-                    <p className="text-[11px] font-semibold text-rose-300">
+                    <p className="text-[11px] font-semibold text-rose-600">
                       {igScheduleValidation.errors[0]}
                     </p>
                   )}

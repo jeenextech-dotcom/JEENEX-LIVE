@@ -35,16 +35,16 @@ export class AppErrorBoundary extends Component<
     }
 
     return (
-      <div className="flex min-h-screen items-center justify-center studio-canvas px-6 py-10 text-white">
-        <div className="w-full max-w-md rounded-2xl studio-glass p-6 text-slate-100 shadow-2xl">
-          <h1 className="font-display text-xl font-bold text-white">
+      <div className="flex min-h-screen items-center justify-center studio-canvas px-6 py-10 text-[#0F172A]">
+        <div className="w-full max-w-md rounded-2xl studio-glass p-6 text-[#0F172A] shadow-xl">
+          <h1 className="font-display text-xl font-bold text-[#0A162E]">
             JEENEX LIVE Recovery
           </h1>
-          <p className="mt-2 text-sm text-slate-300">
+          <p className="mt-2 text-sm text-[#475569]">
             Something interrupted the studio startup. Reload the page to restore your session.
           </p>
           {this.state.message && (
-            <p className="mt-3 rounded-xl border border-white/10 bg-[#040B1D]/80 p-3 font-mono text-xs text-rose-300 break-words">
+            <p className="mt-3 rounded-xl border border-rose-200 bg-rose-50 p-3 font-mono text-xs text-rose-700 break-words">
               {this.state.message}
             </p>
           )}

@@ -189,19 +189,19 @@ export function PlatformConnectModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="connect-modal-title"
     >
-      <div className="studio-glass max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl p-6 text-slate-100 shadow-2xl sm:rounded-2xl">
-        <div className="flex items-start justify-between gap-4">
+      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-6 py-4 text-white">
           <div className="flex items-center gap-3">
             <PlatformIcon platform={platform.id} size="md" />
             <div>
               <h2
                 id="connect-modal-title"
-                className="font-display text-lg font-bold text-white"
+                className="font-display text-lg font-extrabold text-white"
               >
                 {isFacebookOAuth && isConnected
                   ? 'Manage Facebook Page'
@@ -209,7 +209,7 @@ export function PlatformConnectModal({
                     ? `Reconnect ${platform.name}`
                     : `Connect ${platform.name}`}
               </h2>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-300">
                 {isYouTubeOAuth
                   ? 'YouTube Channel Authorization'
                   : isFacebookOAuth
@@ -225,35 +225,36 @@ export function PlatformConnectModal({
             type="button"
             onClick={onClose}
             aria-label="Close connection dialog"
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
+        <div className="p-6">
 
         {isYouTubeOAuth ? (
           <div className="mt-5 space-y-4">
-            <div className="rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3.5 text-xs leading-relaxed text-slate-200">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <ShieldCheck className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+            <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-[#334155]">
+              <div className="flex items-center gap-2 font-semibold text-[#0A162E]">
+                <ShieldCheck className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                 Connect Your YouTube Channel
               </div>
-              <p className="mt-1 text-slate-300">
+              <p className="mt-1 text-[#475569]">
                 Sign in with Google to authorize your YouTube channel for uploading Videos and Shorts, setting custom thumbnails, scheduling posts, and live streaming.
               </p>
             </div>
 
-            <div className="space-y-2 rounded-xl border border-white/10 bg-[#050D22]/75 p-3.5 text-xs text-slate-300">
+            <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs text-[#334155]">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
                 <span>Upload standard Videos &amp; vertical YouTube Shorts</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
                 <span>Set titles, descriptions, thumbnails, and publish schedules</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
                 <span>Go live directly from JEENEX LIVE Studio</span>
               </div>
             </div>
@@ -261,9 +262,9 @@ export function PlatformConnectModal({
             {customerErrorNote && !oauthError && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-200"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <span>{customerErrorNote}</span>
               </div>
             )}
@@ -271,9 +272,9 @@ export function PlatformConnectModal({
             {oauthError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs text-rose-200"
+                className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                 <span>{oauthError}</span>
               </div>
             )}
@@ -283,7 +284,7 @@ export function PlatformConnectModal({
                 type="button"
                 onClick={onClose}
                 disabled={isStartingOAuth}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Cancel
               </button>
@@ -309,25 +310,25 @@ export function PlatformConnectModal({
           </div>
         ) : isFacebookOAuth ? (
           <div className="mt-5 space-y-4">
-            <div className="rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3.5 text-xs leading-relaxed text-slate-200">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <ShieldCheck className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+            <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-[#334155]">
+              <div className="flex items-center gap-2 font-semibold text-[#0A162E]">
+                <ShieldCheck className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                 Select a Facebook Page
               </div>
-              <p className="mt-1 text-slate-300">
+              <p className="mt-1 text-[#475569]">
                 Sign in with Facebook and select the Page you manage. Videos, Reels, and Live streams publish directly to your chosen Facebook Page.
               </p>
             </div>
 
             {isLoadingFacebookPages ? (
-              <div className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#050D22]/75 p-3.5 text-xs text-slate-300">
-                <Loader2 className="h-4 w-4 animate-spin text-cyan-300" />
+              <div className="flex items-center gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs text-[#475569]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#FF6A00]" />
                 Loading your Facebook Pages...
               </div>
             ) : facebookPages.length > 0 ? (
-              <div className="space-y-2 rounded-xl border border-white/15 bg-[#050D22]/75 p-3.5">
+              <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-semibold text-white">
+                  <p className="text-xs font-semibold text-[#0A162E]">
                     Your Facebook Pages ({facebookPages.length})
                   </p>
                   {onVerifyFacebookPermissions && (
@@ -335,7 +336,7 @@ export function PlatformConnectModal({
                       type="button"
                       onClick={() => void onVerifyFacebookPermissions()}
                       disabled={isVerifyingFacebookPermissions}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:underline disabled:opacity-60 cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0A162E] hover:text-[#FF6A00] hover:underline disabled:opacity-60 cursor-pointer"
                     >
                       <RefreshCw
                         className={`h-3 w-3 ${isVerifyingFacebookPermissions ? 'animate-spin' : ''}`}
@@ -353,8 +354,8 @@ export function PlatformConnectModal({
                         key={page.pageId}
                         className={`flex items-center justify-between gap-3 rounded-xl border p-2.5 text-xs ${
                           page.isSelected
-                            ? 'border-cyan-400/50 bg-cyan-500/15'
-                            : 'border-white/10 bg-[#040B1D]/70'
+                            ? 'border-[#FF6A00] bg-orange-50'
+                            : 'border-[#E2E8F0] bg-white'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
@@ -362,18 +363,18 @@ export function PlatformConnectModal({
                             <img
                               src={page.pictureUrl}
                               alt={page.pageName}
-                              className="h-8 w-8 rounded-full object-cover shrink-0 bg-[#040B1D]"
+                              className="h-8 w-8 rounded-full object-cover shrink-0 bg-slate-100"
                             />
                           ) : (
                             <PlatformIcon platform="facebook" size="sm" />
                           )}
-                          <p className="truncate font-semibold text-white">
+                          <p className="truncate font-semibold text-[#0A162E]">
                             {page.pageName}
                           </p>
                         </div>
 
                         {page.isSelected ? (
-                          <span className="shrink-0 rounded-lg bg-emerald-500/25 border border-emerald-400/40 px-2.5 py-1 text-[11px] font-bold text-emerald-200">
+                          <span className="shrink-0 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
                             Active
                           </span>
                         ) : (
@@ -396,9 +397,9 @@ export function PlatformConnectModal({
             {customerErrorNote && !oauthError && (
               <div
                 role="status"
-                className="flex items-start gap-2 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-200"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                 <span>{customerErrorNote}</span>
               </div>
             )}
@@ -406,9 +407,9 @@ export function PlatformConnectModal({
             {oauthError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs text-rose-200"
+                className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                 <span>{oauthError}</span>
               </div>
             )}
@@ -418,7 +419,7 @@ export function PlatformConnectModal({
                 type="button"
                 onClick={onClose}
                 disabled={isStartingOAuth}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 {facebookPages.length > 0 ? 'Done' : 'Cancel'}
               </button>
@@ -449,25 +450,25 @@ export function PlatformConnectModal({
           </div>
         ) : isInstagramOAuth ? (
           <div className="mt-5 space-y-4">
-            <div className="rounded-xl border border-cyan-400/25 bg-cyan-500/10 p-3.5 text-xs leading-relaxed text-slate-200">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <ShieldCheck className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+            <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-[#334155]">
+              <div className="flex items-center gap-2 font-semibold text-[#0A162E]">
+                <ShieldCheck className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                 Instagram Professional Account
               </div>
-              <p className="mt-1 text-slate-300">
+              <p className="mt-1 text-[#475569]">
                 Sign in with Instagram to authorize your{' '}
-                <strong className="font-semibold text-white">Business</strong> or{' '}
-                <strong className="font-semibold text-white">Creator</strong> account for automatic Instagram Reels publishing.
+                <strong className="font-semibold text-[#0A162E]">Business</strong> or{' '}
+                <strong className="font-semibold text-[#0A162E]">Creator</strong> account for automatic Instagram Reels publishing.
               </p>
             </div>
 
-            <div className="space-y-2 rounded-xl border border-white/10 bg-[#050D22]/75 p-3.5 text-xs text-slate-300">
+            <div className="space-y-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs text-[#334155]">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
                 <span>Connect your Instagram Business or Creator handle</span>
               </div>
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
+                <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" aria-hidden="true" />
                 <span>Publish vertical Reels directly from your device video</span>
               </div>
             </div>
@@ -475,14 +476,14 @@ export function PlatformConnectModal({
             {customerErrorNote && !oauthError && (
               <div
                 role="status"
-                className="space-y-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs text-amber-200"
+                className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800"
               >
                 <div className="flex items-start gap-2">
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                   <span>{customerErrorNote}</span>
                 </div>
                 {isInstagramStateError && (
-                  <p className="pl-6 text-[11px] text-amber-100/90">
+                  <p className="pl-6 text-[11px] text-amber-700">
                     Tip: Tap Retry Instagram Connection below to generate a fresh OAuth session and complete login in the same browser window.
                   </p>
                 )}
@@ -492,17 +493,17 @@ export function PlatformConnectModal({
             {oauthError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-xl border border-rose-400/40 bg-rose-500/15 p-3 text-xs text-rose-200"
+                className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700"
               >
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
                 <span>{oauthError}</span>
               </div>
             )}
 
             {isInstagramUrlBlockedError && instagramRedirectUriHint && (
-              <div className="space-y-2 rounded-xl border border-cyan-400/35 bg-[#050D22]/90 p-3 text-[11px] leading-relaxed text-slate-200">
+              <div className="space-y-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3 text-[11px] leading-relaxed text-[#334155]">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-cyan-200">
+                  <span className="font-semibold text-[#0A162E]">
                     Instagram Valid OAuth Redirect URI
                   </span>
                   <button
@@ -516,11 +517,11 @@ export function PlatformConnectModal({
                         })
                         .catch(() => undefined);
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-2 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1 text-[11px] font-semibold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
                   >
                     {copiedRedirectUri ? (
                       <>
-                        <Check className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                        <Check className="h-3 w-3 text-emerald-600" aria-hidden="true" />
                         Copied
                       </>
                     ) : (
@@ -531,11 +532,11 @@ export function PlatformConnectModal({
                     )}
                   </button>
                 </div>
-                <code className="block break-all rounded-lg border border-white/10 bg-black/35 px-2.5 py-1.5 font-mono text-[11px] text-cyan-100">
+                <code className="block break-all rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0A162E]">
                   {instagramRedirectUriHint}
                 </code>
-                <p className="text-slate-300">
-                  In Meta App Dashboard → <strong className="text-white">Facebook Login for Business → Settings</strong>, enable <strong className="text-white">Client OAuth Login</strong> &amp; <strong className="text-white">Web OAuth Login</strong>, add this exact URL to <strong className="text-white">Valid OAuth Redirect URIs</strong>, and add its domain under <strong className="text-white">App Settings → Basic → App Domains</strong>.
+                <p className="text-[#475569]">
+                  In Meta App Dashboard → <strong className="text-[#0A162E]">Facebook Login for Business → Settings</strong>, enable <strong className="text-[#0A162E]">Client OAuth Login</strong> &amp; <strong className="text-[#0A162E]">Web OAuth Login</strong>, add this exact URL to <strong className="text-[#0A162E]">Valid OAuth Redirect URIs</strong>, and add its domain under <strong className="text-[#0A162E]">App Settings → Basic → App Domains</strong>.
                 </p>
               </div>
             )}
@@ -545,7 +546,7 @@ export function PlatformConnectModal({
                 type="button"
                 onClick={onClose}
                 disabled={isStartingOAuth}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 hover:bg-white/10 disabled:opacity-60 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
               >
                 Cancel
               </button>
@@ -576,9 +577,9 @@ export function PlatformConnectModal({
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-            <div className="rounded-xl border border-white/10 bg-[#050D22]/75 p-3.5 text-xs leading-relaxed text-slate-300">
-              <div className="flex items-center gap-2 font-semibold text-white">
-                <ShieldCheck className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs leading-relaxed text-[#475569]">
+              <div className="flex items-center gap-2 font-semibold text-[#0A162E]">
+                <ShieldCheck className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
                 Studio Preview Mode
               </div>
               <p className="mt-1">
@@ -589,7 +590,7 @@ export function PlatformConnectModal({
             <div>
               <label
                 htmlFor="platform-handle-input"
-                className="block text-xs font-semibold text-slate-200"
+                className="block text-xs font-semibold text-[#0A162E]"
               >
                 {platform.name} Channel or Page Handle
               </label>
@@ -608,7 +609,7 @@ export function PlatformConnectModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="h-11 flex-1 rounded-xl border border-white/15 bg-white/5 px-4 text-sm font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0A162E] hover:bg-slate-50 cursor-pointer"
               >
                 Cancel
               </button>
@@ -621,6 +622,7 @@ export function PlatformConnectModal({
             </div>
           </form>
         )}
+        </div>
       </div>
     </div>
   );

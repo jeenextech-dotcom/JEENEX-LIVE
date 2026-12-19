@@ -1,0 +1,39 @@
+{
+	"appId": "tech.jeenex.live",
+	"appName": "JEENEX LIVE",
+	"webDir": "dist",
+	"backgroundColor": "#060D21",
+	"server": {
+		"androidScheme": "https",
+		"allowNavigation": [
+			"*.firebaseapp.com",
+			"*.googleapis.com",
+			"*.google.com",
+			"*.facebook.com",
+			"*.instagram.com",
+			"*.onrender.com"
+		]
+	},
+	"android": {
+		"backgroundColor": "#060D21",
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"plugins": {
+		"SplashScreen": {
+			"launchShowDuration": 1800,
+			"launchAutoHide": true,
+			"launchFadeOutDuration": 300,
+			"backgroundColor": "#060D21",
+			"androidSplashResourceName": "splash",
+			"androidScaleType": "CENTER_CROP",
+			"showSpinner": false
+		},
+		"StatusBar": {
+			"style": "DARK",
+			"backgroundColor": "#060D21",
+			"overlaysWebView": false
+		}
+	}
+}

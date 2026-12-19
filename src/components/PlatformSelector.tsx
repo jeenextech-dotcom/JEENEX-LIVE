@@ -24,8 +24,8 @@ export function PlatformSelector({
   return (
     <div className="studio-glass rounded-2xl p-3.5 sm:p-4">
       <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-1">
-        <h3 className="font-display text-sm font-bold text-white sm:text-base">{title}</h3>
-        <p className="text-[11px] text-slate-400">{subtitle}</p>
+        <h3 className="font-display text-sm font-bold text-[#0A162E] sm:text-base">{title}</h3>
+        <p className="text-[11px] text-[#64748B]">{subtitle}</p>
       </div>
 
       <div className="space-y-2">
@@ -38,31 +38,31 @@ export function PlatformSelector({
           return (
             <div
               key={id}
-              className="flex items-center justify-between gap-2.5 rounded-xl bg-[#040B1D]/60 px-3 py-2"
+              className="flex items-center justify-between gap-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2"
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <PlatformIcon platform={id} size="sm" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <p className="font-display text-xs font-bold text-white sm:text-sm">
+                    <p className="font-display text-xs font-bold text-[#0A162E] sm:text-sm">
                       {account.name}
                     </p>
                     {isConnected ? (
-                      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/20 text-emerald-300">
+                      <span className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
                         Connected
                       </span>
                     ) : isExpired ? (
-                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-500/20 text-amber-200">
+                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">
                         Expired
                       </span>
                     ) : (
-                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-white/10 text-slate-300">
+                      <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-semibold bg-slate-100 text-[#475569] border border-[#E2E8F0]">
                         Not Connected
                       </span>
                     )}
                   </div>
-                  <p className="truncate text-[11px] text-slate-400">
+                  <p className="truncate text-[11px] text-[#64748B]">
                     {isConnected
                       ? account.accountHandle
                       : isExpired
@@ -77,7 +77,7 @@ export function PlatformSelector({
                   <button
                     type="button"
                     onClick={() => onOpenConnectFlow(account)}
-                    className="btn-studio-blue inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer"
+                    className="btn-studio-navy inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-semibold cursor-pointer"
                   >
                     <Link2 className="h-3 w-3" aria-hidden="true" />
                     {isExpired ? 'Reconnect' : 'Connect'}
@@ -91,7 +91,7 @@ export function PlatformSelector({
                   aria-label={`Toggle publishing to ${account.name}`}
                   onClick={() => onToggle(id)}
                   className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors cursor-pointer ${
-                    isEnabled ? 'bg-[#FF6A00]' : 'bg-slate-700'
+                    isEnabled ? 'bg-[#FF6A00]' : 'bg-slate-300'
                   }`}
                 >
                   <span

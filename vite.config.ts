@@ -24,8 +24,8 @@ export default defineConfig(() => {
           short_name: 'JEENEX LIVE',
           description:
             'One App. Live Everywhere. Multi-platform live streaming, video upload, Shorts & Reels creator studio by JEENEX.TECH.',
-          theme_color: '#0A1E4D',
-          background_color: '#0A1E4D',
+          theme_color: '#060D21',
+          background_color: '#060D21',
           display: 'standalone',
           start_url: '/',
           scope: '/',
@@ -96,7 +96,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),

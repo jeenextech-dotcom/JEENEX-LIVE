@@ -1,23 +1,16 @@
 import {useState} from 'react';
 import {
   AlertCircle,
-  AlignLeft,
   Calendar,
   CalendarClock,
   Check,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Clapperboard,
   Clock,
   Copy,
   FileText,
-  Hash,
-  Image as ImageIcon,
-  Layers,
-  Link2,
-  Play,
-  RotateCcw,
+  Pencil,
+  Rocket,
   Save,
   Send,
   ShieldAlert,
@@ -143,10 +136,10 @@ interface UploadStudioFormProps {
 const PLATFORM_LIST: PlatformId[] = ['youtube', 'facebook', 'instagram'];
 
 function counterTone(count: number, max: number, warnAt?: number): string {
-  if (count > max) return 'text-rose-400 font-bold';
-  if (warnAt !== undefined && count > warnAt) return 'text-amber-300 font-semibold';
-  if (count > 0) return 'text-emerald-300 font-semibold';
-  return 'text-slate-400';
+  if (count > max) return 'text-rose-600 font-bold';
+  if (warnAt !== undefined && count > warnAt) return 'text-amber-700 font-semibold';
+  if (count > 0) return 'text-emerald-700 font-semibold';
+  return 'text-slate-500';
 }
 
 export function UploadStudioForm({
@@ -167,7 +160,6 @@ export function UploadStudioForm({
   pendingTagInput,
   onPendingTagInputChange,
   onCopyAll,
-  onResetCommon,
   manualEdits = DEFAULT_MANUAL_PLATFORM_EDITS,
   youtube,
   facebook,
@@ -204,41 +196,87 @@ export function UploadStudioForm({
 }: UploadStudioFormProps) {
   const isShort = modeType === 'short';
 
-  const [expanded, setExpanded] = useState<Record<PlatformId, boolean>>({
-    youtube: true,
-    facebook: true,
-    instagram: true,
-  });
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [draftYouTube, setDraftYouTube] = useState<YouTubeContentPayload>(youtube);
+  const [draftFacebook, setDraftFacebook] = useState<FacebookContentPayload>(facebook);
+  const [draftInstagram, setDraftInstagram] = useState<InstagramContentPayload>(instagram);
+  const [draftYtPendingTag, setDraftYtPendingTag] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
 
-  const [ytPendingTag, setYtPendingTag] = useState('');
-  const [previewPlatform, setPreviewPlatform] = useState<PlatformId | 'all' | null>(null);
-
-  const toggleExpand = (platform: PlatformId) => {
-    setExpanded((prev) => ({...prev, [platform]: !prev[platform]}));
+  const openEditAllModal = () => {
+    setDraftYouTube({...youtube, tags: [...youtube.tags]});
+    setDraftFacebook({...facebook});
+    setDraftInstagram({...instagram});
+    setDraftYtPendingTag('');
+    setEditModalOpen(true);
   };
+
+  const handleSaveAllModal = () => {
+    const finalizedYtTags = draftYtPendingTag.trim()
+      ? mergePendingTags(draftYouTube.tags, draftYtPendingTag)
+      : draftYouTube.tags;
+
+    const nextYt: YouTubeContentPayload = {
+      ...draftYouTube,
+      tags: finalizedYtTags,
+      hashtags: [],
+    };
+    const nextFb: FacebookContentPayload = {
+      ...draftFacebook,
+      hashtags: [],
+    };
+    const nextIg: InstagramContentPayload = {
+      ...draftInstagram,
+      hashtags: [],
+    };
+
+    const ytTitleChanged = nextYt.title !== youtube.title;
+    const ytDescChanged = nextYt.description !== youtube.description;
+    const ytTagsChanged =
+      JSON.stringify(nextYt.tags) !== JSON.stringify(youtube.tags);
+    const fbTitleChanged = (nextFb.title ?? '') !== (facebook.title ?? '');
+    const fbDescChanged = nextFb.caption !== facebook.caption;
+    const igCaptionChanged = nextIg.caption !== instagram.caption;
+
+    onYouTubeChange(
+      nextYt,
+      ytTitleChanged ? 'title' : ytDescChanged ? 'description' : ytTagsChanged ? 'tags' : undefined
+    );
+    onFacebookChange(
+      nextFb,
+      fbTitleChanged ? 'title' : fbDescChanged ? 'caption' : undefined
+    );
+    onInstagramChange(
+      nextIg,
+      igCaptionChanged ? 'caption' : undefined
+    );
+
+    setEditModalOpen(false);
+    setDraftYtPendingTag('');
+    onNotify('All platform content saved.');
+  };
+
+  const getPlatformEnabled = (id: PlatformId): boolean =>
+    id === 'youtube'
+      ? youtube.enabled
+      : id === 'facebook'
+        ? facebook.enabled
+        : instagram.enabled;
 
   const togglePlatformEnabled = (platform: PlatformId) => {
     if (platform === 'youtube') {
       const nextEnabled = !youtube.enabled;
       onYouTubeChange({...youtube, enabled: nextEnabled});
-      if (nextEnabled) onScheduleTargetChange('youtube', true);
+      onScheduleTargetChange('youtube', nextEnabled);
     } else if (platform === 'facebook') {
       const nextEnabled = !facebook.enabled;
       onFacebookChange({...facebook, enabled: nextEnabled});
-      if (nextEnabled) onScheduleTargetChange('facebook', true);
+      onScheduleTargetChange('facebook', nextEnabled);
     } else {
       const nextEnabled = !instagram.enabled;
       onInstagramChange({...instagram, enabled: nextEnabled});
-      if (nextEnabled) onScheduleTargetChange('instagram', true);
+      onScheduleTargetChange('instagram', nextEnabled);
     }
-  };
-
-  const openPreview = (target: PlatformId | 'all') => {
-    if (!video) {
-      onNotify('Select a video file first to preview playback.');
-      return;
-    }
-    setPreviewPlatform(target);
   };
 
   const computedScheduleIso = (() => {
@@ -254,8 +292,10 @@ export function UploadStudioForm({
     }
   })();
 
-  const activeScheduledYoutube = scheduleEnabled && youtube.enabled && scheduleTargets.youtube;
-  const activeScheduledFacebook = scheduleEnabled && facebook.enabled && scheduleTargets.facebook;
+  const activeScheduledYoutube =
+    scheduleEnabled && youtube.enabled && scheduleTargets.youtube;
+  const activeScheduledFacebook =
+    scheduleEnabled && facebook.enabled && scheduleTargets.facebook;
   const activeScheduledInstagram =
     scheduleEnabled && instagram.enabled && scheduleTargets.instagram;
 
@@ -304,208 +344,113 @@ export function UploadStudioForm({
   });
 
   const igScheduleMode: 'auto' | 'reminder' = instagram.scheduleFallback ?? 'auto';
-
-  const ytTitleCount = youtube.title.length;
-  const ytDescCount = youtube.description.length;
-  const ytTagsCount = youtube.tags.length;
-  const fbTitleCount = (facebook.title ?? '').length;
-  const fbDescCount = facebook.caption.length;
-  const igCaptionCount = instagram.caption.length;
-
-  const hasAnyLimitViolation =
-    (youtube.enabled &&
-      (ytTitleCount > YOUTUBE_TITLE_MAX_CHARS ||
-        ytDescCount > YOUTUBE_DESCRIPTION_MAX_CHARS ||
-        ytTagsCount > YOUTUBE_TAGS_MAX_COUNT)) ||
-    (facebook.enabled &&
-      (fbTitleCount > FACEBOOK_TITLE_MAX_CHARS ||
-        fbDescCount > FACEBOOK_DESCRIPTION_API_MAX_CHARS)) ||
-    (instagram.enabled && igCaptionCount > INSTAGRAM_CAPTION_MAX_CHARS);
-
-  const connectedEnabledCount = liveValidation.enabledPlatforms.filter(
-    (id) => platforms[id].status === 'connected'
-  ).length;
-
-  const currentStep = activeJob
-    ? 4
-    : liveValidation.valid && Boolean(video)
-      ? 3
-      : youtube.enabled || facebook.enabled || instagram.enabled
-        ? 2
-        : 1;
-
-  const getPlatformDisplayTitle = (id: PlatformId): string => {
-    if (id === 'youtube') return isShort ? 'YouTube (Shorts)' : 'YouTube';
-    if (id === 'facebook') {
-      return isShort || facebook.publishingType === 'reel'
-        ? 'Facebook Page (Reel)'
-        : `Facebook Page${platforms.facebook.accountHandle ? ` (${platforms.facebook.accountHandle})` : ''}`;
-    }
-    return isShort ? 'Instagram (Reel)' : 'Instagram';
-  };
-
-  const getPlatformEnabled = (id: PlatformId): boolean =>
-    id === 'youtube'
-      ? youtube.enabled
-      : id === 'facebook'
-        ? facebook.enabled
-        : instagram.enabled;
-
-  const getPlatformThumbPreview = (id: PlatformId) => {
-    const isFbReel = id === 'facebook' && (isShort || facebook.publishingType === 'reel');
-    const ratioLabel =
-      id === 'instagram' || isFbReel ? '9:16' : isShort && id === 'youtube' ? '9:16' : '16:9';
-
-    return (
-      <div className="shrink-0 w-[92px] sm:w-[104px] space-y-1 text-center">
-        <div
-          className={`relative mx-auto overflow-hidden rounded-lg border ${
-            isFbReel
-              ? 'border-amber-400/40 bg-[#070B22]/90'
-              : thumbnail
-                ? 'border-emerald-400/50 bg-black'
-                : 'border-cyan-400/30 bg-[#070B22]/90'
-          } ${ratioLabel === '9:16' ? 'h-[98px] w-[62px]' : 'h-[62px] w-full'}`}
-        >
-          {thumbnail ? (
-            <img
-              src={thumbnail.previewObjectUrl}
-              alt={`${id} thumbnail preview`}
-              className="h-full w-full object-cover"
-            />
-          ) : video ? (
-            <video
-              src={video.previewObjectUrl}
-              muted
-              preload="metadata"
-              className="h-full w-full object-cover opacity-80"
-            />
-          ) : (
-            <div className="flex h-full w-full items-center justify-center text-slate-500">
-              <ImageIcon className="h-5 w-5" aria-hidden="true" />
-            </div>
-          )}
-          <span className="absolute bottom-1 right-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/75">
-            {isFbReel ? (
-              <AlertCircle className="h-3 w-3 text-amber-300" aria-hidden="true" />
-            ) : thumbnail ? (
-              <CheckCircle2 className="h-3 w-3 text-emerald-400" aria-hidden="true" />
-            ) : (
-              <ImageIcon className="h-2.5 w-2.5 text-slate-300" aria-hidden="true" />
-            )}
-          </span>
-        </div>
-        <p className="text-[10px] font-semibold text-slate-300 leading-tight">
-          {isFbReel
-            ? 'Reel Frame Auto'
-            : `Thumbnail (${ratioLabel})`}
-        </p>
-      </div>
-    );
-  };
-
   const shortsWarnings = shortsFormatBar.filter(
     (item) => item.hasFormatWarning && item.errorMessage
   );
-
   const blockingValidationMessages = liveValidation.enabledPlatforms.flatMap((id) =>
     liveValidation.checks[id].errors.map((err) => ({platform: id, message: err}))
   );
 
-  return (
-    <div className="upload-studio-shell mx-auto w-full max-w-6xl rounded-3xl p-3 sm:p-5 space-y-4">
-      {/* Studio Top Bar: Format Switcher + 4-Step Progress */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="upload-studio-card rounded-2xl p-1">
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#070B22]/90 p-0.5">
-              <button
-                type="button"
-                onClick={() => onNavigate('upload_video')}
-                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 font-display text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
-                  !isShort
-                    ? 'btn-studio-orange'
-                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <UploadCloud
-                  className={`h-3.5 w-3.5 shrink-0 ${!isShort ? 'text-white' : 'text-cyan-300'}`}
-                  aria-hidden="true"
-                />
-                <span>Video</span>
-              </button>
+  // Filter out non-blocking Facebook thumbnail warnings per user requirement
+  const visibleThumbnailWarnings = PLATFORM_LIST.filter(
+    (p) => p !== 'facebook' && Boolean(thumbnailWarnings[p])
+  );
 
-              <button
-                type="button"
-                onClick={() => onNavigate('upload_shorts')}
-                className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3 font-display text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
-                  isShort
-                    ? 'btn-studio-orange'
-                    : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Clapperboard
-                  className={`h-3.5 w-3.5 shrink-0 ${isShort ? 'text-white' : 'text-cyan-300'}`}
-                  aria-hidden="true"
-                />
-                <span>Shorts / Reels</span>
-              </button>
+  const hasAnyManualEdit =
+    manualEdits.youtubeTitle ||
+    manualEdits.youtubeDescription ||
+    manualEdits.youtubeTags ||
+    manualEdits.facebookTitle ||
+    manualEdits.facebookCaption ||
+    manualEdits.instagramCaption;
+
+  const hasLimitIssue =
+    (youtube.enabled &&
+      (youtube.title.length > YOUTUBE_TITLE_MAX_CHARS ||
+        youtube.description.length > YOUTUBE_DESCRIPTION_MAX_CHARS ||
+        youtube.tags.length > YOUTUBE_TAGS_MAX_COUNT)) ||
+    (facebook.enabled &&
+      ((facebook.title ?? '').length > FACEBOOK_TITLE_MAX_CHARS ||
+        facebook.caption.length > FACEBOOK_DESCRIPTION_API_MAX_CHARS)) ||
+    (instagram.enabled && instagram.caption.length > INSTAGRAM_CAPTION_MAX_CHARS);
+
+  const disconnectedEnabled = PLATFORM_LIST.filter(
+    (id) => getPlatformEnabled(id) && platforms[id].status !== 'connected'
+  );
+
+  return (
+    <div className="mx-auto w-full max-w-3xl space-y-4">
+      {/* Top Glowing Hero Banner + Format Switcher (Mockup Screen 3) */}
+      <section className="studio-hero-banner rounded-[22px] p-4 sm:p-5">
+        <img
+          src={
+            isShort
+              ? '/src/assets/images/keynote_live_stage_1796795141968.jpg'
+              : '/src/assets/images/cinema_grading_suite_1796795141617.jpg'
+          }
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute right-0 top-0 h-full w-3/5 object-cover opacity-35 mix-blend-screen"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-10 right-6 h-28 w-44 rounded-full bg-[#FF6A00]/45 blur-2xl"
+        />
+        <div className="relative z-10 flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shadow-[0_0_24px_rgba(255,106,0,0.52)] ring-1 ring-white/25">
+              {isShort ? (
+                <Clapperboard className="h-7 w-7" aria-hidden="true" />
+              ) : (
+                <UploadCloud className="h-7 w-7" aria-hidden="true" />
+              )}
+            </span>
+            <div className="min-w-0">
+              <h1 className="font-display text-xl font-extrabold leading-tight tracking-tight text-white drop-shadow-[0_0_16px_rgba(255,176,32,0.28)] sm:text-2xl">
+                {isShort ? 'Publish Shorts & Reels' : 'Publish Video'}
+              </h1>
+              <div className="mt-1.5 flex items-center gap-1.5">
+                <PlatformIcon platform="youtube" size="sm" />
+                <PlatformIcon platform="facebook" size="sm" />
+                <PlatformIcon platform="instagram" size="sm" />
+              </div>
             </div>
           </div>
 
-          <div>
-            <h1 className="font-display text-base font-bold text-white sm:text-lg">
-              {isShort ? 'Publish Shorts & Reels' : 'Publish Video'}
-            </h1>
-            <p className="text-xs text-slate-300">
-              Write once in Common Content, review &amp; customize per platform
-            </p>
+          <div className="grid grid-cols-2 gap-1 rounded-xl border border-white/15 bg-[#060E23]/85 p-1 backdrop-blur-xs shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('upload_video')}
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 font-display text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                !isShort
+                  ? 'bg-gradient-to-r from-[#FF7B00] to-[#FF4D00] text-white shadow-[0_4px_14px_rgba(255,106,0,0.45)]'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <UploadCloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Video</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('upload_shorts')}
+              className={`inline-flex h-9 items-center justify-center gap-1.5 rounded-lg px-3.5 font-display text-xs font-bold whitespace-nowrap cursor-pointer transition-all ${
+                isShort
+                  ? 'bg-gradient-to-r from-[#FF7B00] to-[#FF4D00] text-white shadow-[0_4px_14px_rgba(255,106,0,0.45)]'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              <Clapperboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Shorts / Reels</span>
+            </button>
           </div>
         </div>
-
-        {/* 4-Step Studio Indicator */}
-        <ol
-          aria-label="Publishing steps"
-          className="flex flex-wrap items-center gap-2 text-xs font-semibold text-slate-300"
-        >
-          {[
-            {step: 1, label: 'Content'},
-            {step: 2, label: 'Platform Settings'},
-            {step: 3, label: 'Review'},
-            {step: 4, label: 'Publish'},
-          ].map((item, idx) => {
-            const isActive = currentStep >= item.step;
-            return (
-              <li key={item.step} className="flex items-center gap-2">
-                {idx > 0 && (
-                  <span className="hidden h-px w-4 bg-white/20 sm:inline-block" aria-hidden="true" />
-                )}
-                <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                  <span
-                    className={`flex h-6 w-6 items-center justify-center rounded-full text-[11px] font-bold tabular-nums ${
-                      currentStep === item.step
-                        ? 'bg-[#FF6A00] text-white shadow-[0_0_12px_rgba(255,106,0,0.45)]'
-                        : isActive
-                          ? 'bg-emerald-500/25 text-emerald-300 border border-emerald-400/50'
-                          : 'bg-white/10 text-slate-400 border border-white/15'
-                    }`}
-                  >
-                    {item.step}
-                  </span>
-                  <span className={isActive ? 'text-white' : 'text-slate-400'}>
-                    {item.label}
-                  </span>
-                </span>
-              </li>
-            );
-          })}
-        </ol>
-      </div>
+      </section>
 
       {isShort && shortsWarnings.length > 0 && (
         <div
           role="status"
-          className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-200 space-y-0.5"
+          className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 space-y-0.5"
         >
           {shortsWarnings.map((item) => (
             <p key={item.id}>
@@ -515,907 +460,493 @@ export function UploadStudioForm({
         </div>
       )}
 
-      {/* Main 2-Column Studio Grid matching reference mockup */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[1fr_1.08fr] lg:items-start">
-        {/* LEFT COLUMN: Common Content + Media & Thumbnail + Reset / Copy All to Platforms */}
-        <section className="upload-studio-card rounded-2xl p-4 space-y-3.5">
-          <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
-            <div className="flex items-center gap-2 min-w-0">
-              <Layers className="h-4 w-4 shrink-0 text-[#FF8533]" aria-hidden="true" />
-              <h2 className="font-display text-sm font-bold text-white sm:text-base truncate">
-                Common Content{' '}
-                <span className="text-xs font-normal text-slate-300">
-                  (for all platforms)
-                </span>
-              </h2>
-            </div>
+      {/* Steps 1 & 2: Video Upload & Thumbnail / Cover */}
+      <VideoThumbnailPicker
+        userId={userId}
+        sourceType={isShort ? 'short' : 'video'}
+        video={video}
+        thumbnail={thumbnail}
+        missingDeviceMediaNotice={missingDeviceMediaNotice}
+        compactLayout={true}
+        stepNumberStart={1}
+        onVideoSelected={onVideoSelected}
+        onThumbnailSelected={onThumbnailSelected}
+        onRequestPreviewVideo={() => setPreviewOpen(true)}
+      />
+
+      {/* Step 3: Common Content (All Platforms) + Add to Platforms + Edit + Copy All */}
+      <section className="upload-studio-card rounded-2xl p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="studio-step-badge tabular-nums">
+              3
+            </span>
+            <h2 className="font-display text-sm font-bold text-[#0A162E] sm:text-base">
+              Common Content{' '}
+              <span className="text-xs font-normal text-slate-500">
+                (All Platforms)
+              </span>
+            </h2>
           </div>
 
-          <div className="space-y-3">
-            {/* Common Title */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label
-                  htmlFor={`common-title-${modeType}`}
-                  className="flex items-center gap-1.5 text-xs font-bold text-slate-100"
-                >
-                  <FileText className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-                  <span>Common Title *</span>
-                </label>
-                <span
-                  className={`text-[11px] tabular-nums ${counterTone(
-                    commonTitle.length,
-                    YOUTUBE_TITLE_MAX_CHARS
-                  )}`}
-                >
-                  {commonTitle.length} / {YOUTUBE_TITLE_MAX_CHARS}
-                </span>
-              </div>
-              <input
-                id={`common-title-${modeType}`}
-                type="text"
-                value={commonTitle}
-                onChange={(e) => onCommonTitleChange(e.target.value)}
-                placeholder="Enter common title for all platforms"
-                className="upload-studio-input h-10 w-full rounded-xl px-3 text-sm"
-              />
-              {commonTitle.length > YOUTUBE_TITLE_MAX_CHARS && (
-                <p className="mt-1 text-[11px] text-amber-200/90">
-                  YouTube auto-uses the first 100 characters; Facebook accepts up to 255 characters.
-                </p>
-              )}
-            </div>
+          {hasAnyManualEdit && (
+            <span className="text-[11px] font-semibold text-[#FF6A00]">
+              Custom edits saved
+            </span>
+          )}
+        </div>
 
-            {/* Common Description */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label
-                  htmlFor={`common-description-${modeType}`}
-                  className="flex items-center gap-1.5 text-xs font-bold text-slate-100"
-                >
-                  <AlignLeft className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-                  <span>Common Description *</span>
-                </label>
-                <span
-                  className={`text-[11px] tabular-nums ${counterTone(
-                    commonDescription.length,
-                    YOUTUBE_DESCRIPTION_MAX_CHARS
-                  )}`}
-                >
-                  {commonDescription.length} / {YOUTUBE_DESCRIPTION_MAX_CHARS}
-                </span>
-              </div>
-              <textarea
-                id={`common-description-${modeType}`}
-                rows={4}
-                value={commonDescription}
-                onChange={(e) => onCommonDescriptionChange(e.target.value)}
-                placeholder="Write description once — Copy All appends your Common Tags as #hashtags cleanly..."
-                className="upload-studio-input w-full rounded-xl px-3 py-2.5 text-sm leading-relaxed"
-              />
+        <div className="space-y-3">
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor={`common-title-${modeType}`}
+                className="text-xs font-bold text-[#0A162E]"
+              >
+                Title *
+              </label>
+              <span
+                className={`text-[11px] tabular-nums ${counterTone(
+                  commonTitle.length,
+                  YOUTUBE_TITLE_MAX_CHARS
+                )}`}
+              >
+                {commonTitle.length} / {YOUTUBE_TITLE_MAX_CHARS}
+              </span>
             </div>
-
-            {/* Common Tags (auto-maps to #hashtags — NO separate Hashtags line) */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <label
-                  htmlFor={`common-tags-${modeType}`}
-                  className="flex items-center gap-1.5 text-xs font-bold text-slate-100"
-                >
-                  <Hash className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-                  <span>Common Tags</span>
-                </label>
-                <span
-                  className={`text-[11px] tabular-nums ${counterTone(
-                    commonTags.length,
-                    YOUTUBE_TAGS_MAX_COUNT
-                  )}`}
-                >
-                  {commonTags.length} / {YOUTUBE_TAGS_MAX_COUNT}
-                </span>
-              </div>
-              <TagChipsInput
-                id={`common-tags-${modeType}`}
-                tags={commonTags}
-                onChange={onCommonTagsChange}
-                pendingText={pendingTagInput}
-                onPendingTextChange={onPendingTagInputChange}
-                placeholder="Add tags separated by comma or Enter"
-                ariaLabel="Common tags"
-              />
-              <p className="mt-1 text-[11px] text-slate-400">
-                Tags automatically convert to #hashtags in YouTube/Facebook Descriptions and Instagram Caption.
+            <input
+              id={`common-title-${modeType}`}
+              type="text"
+              value={commonTitle}
+              onChange={(e) => onCommonTitleChange(e.target.value)}
+              placeholder="Enter title for all platforms"
+              className="upload-studio-input h-10 w-full rounded-xl px-3 text-sm"
+            />
+            {commonTitle.length > YOUTUBE_TITLE_MAX_CHARS && (
+              <p className="mt-1 text-[11px] text-amber-800">
+                YouTube automatically uses the first 100 characters; Facebook accepts up to 255.
               </p>
-            </div>
+            )}
           </div>
 
-          {/* Video & Thumbnail Selection Card */}
-          <div className="pt-1">
-            <VideoThumbnailPicker
-              userId={userId}
-              sourceType={isShort ? 'short' : 'video'}
-              video={video}
-              thumbnail={thumbnail}
-              missingDeviceMediaNotice={missingDeviceMediaNotice}
-              compactLayout={true}
-              onVideoSelected={onVideoSelected}
-              onThumbnailSelected={onThumbnailSelected}
-              onRequestPreviewVideo={() => openPreview('all')}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor={`common-description-${modeType}`}
+                className="text-xs font-bold text-[#0A162E]"
+              >
+                Description *
+              </label>
+              <span
+                className={`text-[11px] tabular-nums ${counterTone(
+                  commonDescription.length,
+                  YOUTUBE_DESCRIPTION_MAX_CHARS
+                )}`}
+              >
+                {commonDescription.length} / {YOUTUBE_DESCRIPTION_MAX_CHARS}
+              </span>
+            </div>
+            <textarea
+              id={`common-description-${modeType}`}
+              rows={3}
+              value={commonDescription}
+              onChange={(e) => onCommonDescriptionChange(e.target.value)}
+              placeholder="Write your description once — Copy All maps it to each platform cleanly..."
+              className="upload-studio-input w-full rounded-xl px-3 py-2.5 text-sm leading-relaxed"
             />
           </div>
 
-          {/* Reset & Copy All to Platforms Buttons */}
-          <div className="grid grid-cols-[120px_1fr] gap-2.5 pt-1">
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label
+                htmlFor={`common-tags-${modeType}`}
+                className="text-xs font-bold text-[#0A162E]"
+              >
+                Tags
+              </label>
+              <span
+                className={`text-[11px] tabular-nums ${counterTone(
+                  commonTags.length,
+                  YOUTUBE_TAGS_MAX_COUNT
+                )}`}
+              >
+                {commonTags.length} / {YOUTUBE_TAGS_MAX_COUNT}
+              </span>
+            </div>
+            <TagChipsInput
+              id={`common-tags-${modeType}`}
+              tags={commonTags}
+              onChange={onCommonTagsChange}
+              pendingText={pendingTagInput}
+              onPendingTextChange={onPendingTagInputChange}
+              placeholder="Add tags separated by comma or Enter"
+              ariaLabel="Common tags"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Tags automatically convert to #hashtags when you tap Copy All.
+            </p>
+          </div>
+        </div>
+
+        {/* Add to Platforms + Edit + Copy All Action Row (exact mockup layout!) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-bold text-[#0A162E]">
+              Add to Platforms:
+            </span>
+            <div className="flex items-center gap-2.5">
+              {PLATFORM_LIST.map((id) => {
+                const enabled = getPlatformEnabled(id);
+                const label =
+                  id === 'youtube' ? 'YouTube' : id === 'facebook' ? 'Facebook' : 'Instagram';
+                return (
+                  <label
+                    key={id}
+                    className="inline-flex items-center gap-1.5 cursor-pointer"
+                    title={`Include ${label}`}
+                  >
+                    <span
+                      className={`flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${
+                        enabled
+                          ? 'border-[#FF6A00] bg-[#FF6A00] text-white'
+                          : 'border-slate-300 bg-white text-transparent'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`Add to ${label}`}
+                        checked={enabled}
+                        onChange={() => togglePlatformEnabled(id)}
+                        className="sr-only"
+                      />
+                      <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />
+                    </span>
+                    <PlatformIcon platform={id} size="sm" />
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => {
-                if (onResetCommon) {
-                  onResetCommon();
-                } else {
-                  onCommonTitleChange('');
-                  onCommonDescriptionChange('');
-                  onCommonTagsChange([]);
-                  onPendingTagInputChange('');
-                }
-              }}
-              className="upload-studio-cyan-btn inline-flex h-11 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold cursor-pointer whitespace-nowrap"
+              onClick={openEditAllModal}
+              className="btn-studio-outline-orange inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-              <span>Reset</span>
+              <Pencil className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>Edit</span>
             </button>
 
             <button
               type="button"
               onClick={onCopyAll}
-              className="btn-studio-orange inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 font-display text-xs font-bold sm:text-sm cursor-pointer whitespace-nowrap"
+              className="upload-studio-cyan-btn inline-flex h-9 items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold cursor-pointer whitespace-nowrap"
             >
-              <Copy className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>Copy All to Platforms</span>
+              <Copy className="h-3.5 w-3.5 text-[#FF6A00] shrink-0" aria-hidden="true" />
+              <span>Copy All</span>
             </button>
           </div>
-        </section>
+        </div>
 
-        {/* RIGHT COLUMN: Platform Preview & Edit + Schedule */}
-        <div className="space-y-4">
-          <section className="upload-studio-card rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2.5">
-              <div className="flex items-center gap-2 min-w-0">
-                <Play className="h-4 w-4 text-[#FF8533] fill-current shrink-0" aria-hidden="true" />
-                <h2 className="font-display text-sm font-bold text-white sm:text-base truncate">
-                  Platform Preview &amp; Edit
-                </h2>
-              </div>
-
+        {/* Quiet inline link only if an enabled platform still needs connection */}
+        {disconnectedEnabled.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-[11px] text-amber-800">
+            <span className="font-semibold">Needs connection:</span>
+            {disconnectedEnabled.map((id) => (
               <button
+                key={id}
                 type="button"
-                onClick={onCopyAll}
-                className="upload-studio-cyan-btn inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-bold cursor-pointer whitespace-nowrap"
+                onClick={() => onOpenConnectFlow(platforms[id])}
+                className="font-bold text-[#FF6A00] underline cursor-pointer capitalize"
               >
-                <Copy className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-                <span>Copy All</span>
+                Connect {id}
               </button>
-            </div>
+            ))}
+          </div>
+        )}
+      </section>
 
-            <div className="space-y-3">
-              {PLATFORM_LIST.map((id) => {
-                const isExpanded = expanded[id];
-                const isEnabled = getPlatformEnabled(id);
-                const account = platforms[id];
-                const isConnected = account.status === 'connected';
-                const isExpired = Boolean(account.isExpired);
-                const check = liveValidation.checks[id];
+      {/* Step 4: Schedule Publish */}
+      <section className="upload-studio-card rounded-2xl p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="studio-step-badge tabular-nums">
+              4
+            </span>
+            <CalendarClock className="h-4 w-4 text-[#0A162E] shrink-0" aria-hidden="true" />
+            <h2 className="font-display text-sm font-bold text-[#0A162E] sm:text-base">
+              Schedule Publish
+            </h2>
+          </div>
 
-                const statusChip = !isEnabled
-                  ? {
-                      label: 'Off',
-                      cls: 'bg-white/5 text-slate-400 border border-white/10',
-                    }
-                  : !check.valid
-                    ? {
-                        label: 'Check Limit',
-                        cls: 'bg-rose-500/20 text-rose-200 border border-rose-400/40',
-                      }
-                    : isConnected
-                      ? {
-                          label: 'Ready',
-                          cls: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40',
-                        }
-                      : {
-                          label: 'Needs Auth',
-                          cls: 'bg-amber-500/20 text-amber-200 border border-amber-400/40',
-                        };
-
-                const isManuallyEdited =
-                  (id === 'youtube' &&
-                    (manualEdits.youtubeTitle ||
-                      manualEdits.youtubeDescription ||
-                      manualEdits.youtubeTags)) ||
-                  (id === 'facebook' &&
-                    (manualEdits.facebookTitle || manualEdits.facebookCaption)) ||
-                  (id === 'instagram' && manualEdits.instagramCaption);
-
-                return (
-                  <div
-                    key={id}
-                    className={`rounded-xl transition-colors ${
-                      isExpanded ? 'upload-studio-row-expanded' : 'upload-studio-row'
-                    } ${!isEnabled ? 'opacity-70' : ''}`}
-                  >
-                    {/* Platform Card Header */}
-                    <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={isEnabled}
-                          aria-label={`Toggle ${getPlatformDisplayTitle(id)}`}
-                          onClick={() => togglePlatformEnabled(id)}
-                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                            isEnabled ? 'bg-[#FF6A00]' : 'bg-slate-700'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                              isEnabled ? 'translate-x-6' : 'translate-x-1'
-                            }`}
-                          />
-                        </button>
-
-                        <PlatformIcon platform={id} size="sm" />
-
-                        <button
-                          type="button"
-                          onClick={() => toggleExpand(id)}
-                          className="min-w-0 text-left cursor-pointer"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <p className="truncate font-display text-xs font-bold text-white sm:text-sm">
-                              {getPlatformDisplayTitle(id)}
-                            </p>
-                            {isManuallyEdited && (
-                              <span className="text-[10px] font-semibold text-cyan-300">
-                                · Edited
-                              </span>
-                            )}
-                          </div>
-                          <p className="truncate text-[10px] text-slate-400">
-                            {isConnected
-                              ? account.accountHandle || 'Connected'
-                              : isExpired
-                                ? 'Token expired'
-                                : 'Not connected'}
-                          </p>
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span
-                          className={`hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold ${statusChip.cls}`}
-                        >
-                          {statusChip.label}
-                        </span>
-
-                        {!isConnected && (
-                          <button
-                            type="button"
-                            onClick={() => onOpenConnectFlow(account)}
-                            className="upload-studio-cyan-btn inline-flex h-7 items-center gap-1 rounded-md px-2 text-[10px] font-bold cursor-pointer"
-                          >
-                            <Link2 className="h-3 w-3 text-cyan-300" aria-hidden="true" />
-                            <span>{isExpired ? 'Reconnect' : 'Connect'}</span>
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          onClick={() => openPreview(id)}
-                          aria-label={`Preview ${getPlatformDisplayTitle(id)}`}
-                          title={`Preview ${getPlatformDisplayTitle(id)}`}
-                          className="flex h-8 w-8 items-center justify-center rounded-full border border-cyan-400/50 bg-[#070B22]/90 text-cyan-300 hover:border-cyan-300 hover:text-white cursor-pointer"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-current ml-0.5" aria-hidden="true" />
-                        </button>
-
-                        <button
-                          type="button"
-                          aria-expanded={isExpanded}
-                          aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${getPlatformDisplayTitle(id)} details`}
-                          onClick={() => toggleExpand(id)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 hover:text-white cursor-pointer"
-                        >
-                          {isExpanded ? (
-                            <ChevronUp className="h-4 w-4" aria-hidden="true" />
-                          ) : (
-                            <ChevronDown className="h-4 w-4" aria-hidden="true" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Expanded Platform Preview & Edit Body */}
-                    {isExpanded && (
-                      <div className="border-t border-white/10 px-3 pb-3 pt-2.5 space-y-2.5">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                          <div className="min-w-0 flex-1 space-y-2.5">
-                            {id === 'youtube' && (
-                              <>
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`yt-title-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Title (Max 100 chars) *
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        ytTitleCount,
-                                        YOUTUBE_TITLE_MAX_CHARS
-                                      )}`}
-                                    >
-                                      {ytTitleCount} / {YOUTUBE_TITLE_MAX_CHARS}
-                                    </span>
-                                  </div>
-                                  <input
-                                    id={`yt-title-${modeType}`}
-                                    type="text"
-                                    value={youtube.title}
-                                    onChange={(e) =>
-                                      onYouTubeChange(
-                                        {...youtube, title: e.target.value},
-                                        'title'
-                                      )
-                                    }
-                                    placeholder="Enter YouTube title (max 100 characters)"
-                                    className={`upload-studio-input mt-1 h-9 w-full rounded-lg px-3 text-xs sm:text-sm ${
-                                      ytTitleCount > YOUTUBE_TITLE_MAX_CHARS
-                                        ? 'border-rose-400 focus:border-rose-400'
-                                        : ''
-                                    }`}
-                                  />
-                                </div>
-
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`yt-description-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Description
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        ytDescCount,
-                                        YOUTUBE_DESCRIPTION_MAX_CHARS
-                                      )}`}
-                                    >
-                                      {ytDescCount} / {YOUTUBE_DESCRIPTION_MAX_CHARS}
-                                    </span>
-                                  </div>
-                                  <textarea
-                                    id={`yt-description-${modeType}`}
-                                    rows={3}
-                                    value={youtube.description}
-                                    onChange={(e) =>
-                                      onYouTubeChange(
-                                        {...youtube, description: e.target.value},
-                                        'description'
-                                      )
-                                    }
-                                    placeholder="YouTube description + auto-mapped #hashtags..."
-                                    className="upload-studio-input mt-1 w-full rounded-lg px-3 py-2 text-xs sm:text-sm"
-                                  />
-                                </div>
-
-                                <div>
-                                  <div className="flex items-center justify-between gap-2 mb-1">
-                                    <label
-                                      htmlFor={`yt-tags-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Tags
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        ytTagsCount,
-                                        YOUTUBE_TAGS_MAX_COUNT
-                                      )}`}
-                                    >
-                                      {ytTagsCount} / {YOUTUBE_TAGS_MAX_COUNT}
-                                    </span>
-                                  </div>
-                                  <TagChipsInput
-                                    id={`yt-tags-${modeType}`}
-                                    tags={youtube.tags}
-                                    onChange={(nextTags) =>
-                                      onYouTubeChange(
-                                        {
-                                          ...youtube,
-                                          tags: mergePendingTags(nextTags, ''),
-                                        },
-                                        'tags'
-                                      )
-                                    }
-                                    pendingText={ytPendingTag}
-                                    onPendingTextChange={setYtPendingTag}
-                                    placeholder="Add YouTube tags..."
-                                    ariaLabel="YouTube tags"
-                                  />
-                                </div>
-
-                                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                                  <label
-                                    htmlFor={`yt-privacy-${modeType}`}
-                                    className="text-[11px] font-bold text-slate-200"
-                                  >
-                                    Privacy Visibility
-                                  </label>
-                                  <select
-                                    id={`yt-privacy-${modeType}`}
-                                    value={youtube.privacy}
-                                    onChange={(e) =>
-                                      onYouTubeChange({
-                                        ...youtube,
-                                        privacy: e.target.value as
-                                          | 'public'
-                                          | 'private'
-                                          | 'unlisted',
-                                      })
-                                    }
-                                    className="upload-studio-input h-8 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
-                                  >
-                                    <option value="public">Public</option>
-                                    <option value="unlisted">Unlisted</option>
-                                    <option value="private">Private</option>
-                                  </select>
-                                </div>
-                              </>
-                            )}
-
-                            {id === 'facebook' && (
-                              <>
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`fb-title-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Title
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        fbTitleCount,
-                                        FACEBOOK_TITLE_MAX_CHARS
-                                      )}`}
-                                    >
-                                      {fbTitleCount} / {FACEBOOK_TITLE_MAX_CHARS}
-                                    </span>
-                                  </div>
-                                  <input
-                                    id={`fb-title-${modeType}`}
-                                    type="text"
-                                    value={facebook.title ?? ''}
-                                    onChange={(e) =>
-                                      onFacebookChange(
-                                        {...facebook, title: e.target.value},
-                                        'title'
-                                      )
-                                    }
-                                    placeholder="Enter Facebook video title (max 255 characters)"
-                                    className={`upload-studio-input mt-1 h-9 w-full rounded-lg px-3 text-xs sm:text-sm ${
-                                      fbTitleCount > FACEBOOK_TITLE_MAX_CHARS
-                                        ? 'border-rose-400 focus:border-rose-400'
-                                        : ''
-                                    }`}
-                                  />
-                                </div>
-
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`fb-description-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Description
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        fbDescCount,
-                                        FACEBOOK_DESCRIPTION_API_MAX_CHARS,
-                                        FACEBOOK_DESCRIPTION_UI_MAX_CHARS
-                                      )}`}
-                                    >
-                                      {fbDescCount} / {FACEBOOK_DESCRIPTION_UI_MAX_CHARS}
-                                    </span>
-                                  </div>
-                                  <textarea
-                                    id={`fb-description-${modeType}`}
-                                    rows={3}
-                                    value={facebook.caption}
-                                    onChange={(e) =>
-                                      onFacebookChange(
-                                        {...facebook, caption: e.target.value},
-                                        'caption'
-                                      )
-                                    }
-                                    placeholder="Facebook Page post description + #hashtags..."
-                                    className="upload-studio-input mt-1 w-full rounded-lg px-3 py-2 text-xs sm:text-sm"
-                                  />
-                                </div>
-
-                                {!isShort && (
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <label
-                                      htmlFor="fb-publishing-type"
-                                      className="text-[11px] font-bold text-slate-200"
-                                    >
-                                      Facebook Format
-                                    </label>
-                                    <select
-                                      id="fb-publishing-type"
-                                      value={facebook.publishingType}
-                                      onChange={(e) =>
-                                        onFacebookChange({
-                                          ...facebook,
-                                          publishingType: e.target.value as 'video' | 'reel',
-                                        })
-                                      }
-                                      className="upload-studio-input h-8 rounded-lg px-2.5 text-xs font-semibold cursor-pointer"
-                                    >
-                                      <option value="video">Facebook Page Video</option>
-                                      <option value="reel">Facebook Reel (3–90s vertical)</option>
-                                    </select>
-                                  </div>
-                                )}
-                              </>
-                            )}
-
-                            {id === 'instagram' && (
-                              <>
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <label
-                                      htmlFor={`ig-caption-${modeType}`}
-                                      className="block text-[11px] font-bold text-slate-200"
-                                    >
-                                      Caption (Max 2,200 chars)
-                                    </label>
-                                    <span
-                                      className={`text-[11px] tabular-nums ${counterTone(
-                                        igCaptionCount,
-                                        INSTAGRAM_CAPTION_MAX_CHARS
-                                      )}`}
-                                    >
-                                      {igCaptionCount} / {INSTAGRAM_CAPTION_MAX_CHARS}
-                                    </span>
-                                  </div>
-                                  <textarea
-                                    id={`ig-caption-${modeType}`}
-                                    rows={3}
-                                    value={instagram.caption}
-                                    onChange={(e) =>
-                                      onInstagramChange(
-                                        {...instagram, caption: e.target.value},
-                                        'caption'
-                                      )
-                                    }
-                                    placeholder="Instagram Reel caption (Title + Description + #hashtags)..."
-                                    className={`upload-studio-input mt-1 w-full rounded-lg px-3 py-2 text-xs sm:text-sm ${
-                                      igCaptionCount > INSTAGRAM_CAPTION_MAX_CHARS
-                                        ? 'border-rose-400 focus:border-rose-400'
-                                        : ''
-                                    }`}
-                                  />
-                                </div>
-
-                                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
-                                  <input
-                                    type="checkbox"
-                                    checked={instagram.shareToFeed}
-                                    onChange={(e) =>
-                                      onInstagramChange({
-                                        ...instagram,
-                                        shareToFeed: e.target.checked,
-                                      })
-                                    }
-                                    className="h-4 w-4 accent-[#FF6A00]"
-                                  />
-                                  <span>Share Reel to Main Grid</span>
-                                </label>
-                              </>
-                            )}
-                          </div>
-
-                          {/* Right-side Platform Thumbnail Preview */}
-                          {getPlatformThumbPreview(id)}
-                        </div>
-
-                        {/* Inline Platform Validation Errors */}
-                        {isEnabled && !check.valid && check.errors.length > 0 && (
-                          <div className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] font-medium text-rose-200">
-                            {check.errors[0]}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={scheduleEnabled}
+            aria-label="Toggle Schedule Publish"
+            onClick={() => {
+              const next = !scheduleEnabled;
+              if (next && (!scheduleDate || !scheduleTime)) {
+                const def = getDefaultScheduleInputs(
+                  scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE,
+                  60
                 );
-              })}
-            </div>
-          </section>
+                onScheduleDateTimeChange(def.date, def.time, def.timeZone);
+              }
+              onScheduleEnabledChange(next);
+            }}
+            className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+              scheduleEnabled ? 'bg-[#FF6A00]' : 'bg-slate-300'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                scheduleEnabled ? 'translate-x-6' : 'translate-x-1'
+              }`}
+            />
+          </button>
+        </div>
 
-          {/* Schedule Publish Section */}
-          <section className="upload-studio-card rounded-2xl p-4 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5">
-                <CalendarClock className="h-4 w-4 text-cyan-300 shrink-0" aria-hidden="true" />
-                <span className="font-display text-xs font-bold text-white sm:text-sm">
-                  Schedule Publish
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={scheduleEnabled}
-                  aria-label="Toggle Schedule Publish"
-                  onClick={() => {
-                    const next = !scheduleEnabled;
-                    if (next && (!scheduleDate || !scheduleTime)) {
-                      const def = getDefaultScheduleInputs(
-                        scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE,
-                        60
-                      );
-                      onScheduleDateTimeChange(def.date, def.time, def.timeZone);
-                    }
-                    onScheduleEnabledChange(next);
-                  }}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
-                    scheduleEnabled ? 'bg-[#FF6A00]' : 'bg-slate-700'
-                  }`}
+        <div
+          className={`space-y-3 transition-opacity ${
+            scheduleEnabled ? 'opacity-100' : 'opacity-55'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-4">
+            {PLATFORM_LIST.map((id) => {
+              const isChecked = scheduleTargets[id];
+              const label =
+                id === 'youtube' ? 'YouTube' : id === 'facebook' ? 'Facebook' : 'Instagram';
+              return (
+                <label
+                  key={id}
+                  className="inline-flex items-center gap-2 text-xs font-semibold text-[#0A162E] cursor-pointer"
                 >
                   <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-                      scheduleEnabled ? 'translate-x-6' : 'translate-x-1'
+                    className={`flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${
+                      isChecked
+                        ? 'border-[#FF6A00] bg-[#FF6A00] text-white'
+                        : 'border-slate-300 bg-white text-transparent'
                     }`}
-                  />
-                </button>
-              </div>
-
-              <div
-                className={`flex flex-wrap items-center gap-2 transition-opacity ${
-                  scheduleEnabled ? 'opacity-100' : 'opacity-50'
-                }`}
-              >
-                <label className="upload-studio-input inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs">
-                  <Calendar className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-                  <input
-                    type="date"
-                    aria-label="Schedule publish date"
-                    disabled={!scheduleEnabled}
-                    value={scheduleDate}
-                    onChange={(e) =>
-                      onScheduleDateTimeChange(e.target.value, scheduleTime, scheduleTimezone)
-                    }
-                    className="bg-transparent text-xs text-white focus:outline-none disabled:cursor-not-allowed"
-                  />
-                </label>
-
-                <label className="upload-studio-input inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-xs">
-                  <Clock className="h-3.5 w-3.5 text-cyan-300 shrink-0" aria-hidden="true" />
-                  <input
-                    type="time"
-                    aria-label="Schedule publish time"
-                    disabled={!scheduleEnabled}
-                    value={scheduleTime}
-                    onChange={(e) =>
-                      onScheduleDateTimeChange(scheduleDate, e.target.value, scheduleTimezone)
-                    }
-                    className="bg-transparent text-xs text-white focus:outline-none disabled:cursor-not-allowed"
-                  />
-                </label>
-
-                {scheduleEnabled && (
-                  <select
-                    aria-label="Schedule time zone"
-                    value={scheduleTimezone}
-                    onChange={(e) =>
-                      onScheduleDateTimeChange(scheduleDate, scheduleTime, e.target.value)
-                    }
-                    className="upload-studio-input h-8 rounded-lg px-2 text-[11px] font-semibold cursor-pointer"
                   >
-                    {SUPPORTED_TIMEZONES.map((tz) => (
-                      <option key={tz.value} value={tz.value}>
-                        {tz.shortLabel}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </div>
-            </div>
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={(e) => onScheduleTargetChange(id, e.target.checked)}
+                      className="sr-only"
+                    />
+                    <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />
+                  </span>
+                  <PlatformIcon platform={id} size="sm" />
+                  <span>{label}</span>
+                </label>
+              );
+            })}
+          </div>
 
-            {/* Platform Target Checkboxes */}
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-white/10 pt-2.5">
-              {PLATFORM_LIST.map((id, idx) => {
-                const isChecked = scheduleTargets[id];
-                const isEnabled = getPlatformEnabled(id);
-                const label =
-                  id === 'youtube' ? 'YouTube' : id === 'facebook' ? 'Facebook' : 'Instagram';
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <label className="upload-studio-input inline-flex h-10 items-center gap-2 rounded-xl px-3 text-xs">
+              <Calendar className="h-4 w-4 text-[#FF6A00] shrink-0" aria-hidden="true" />
+              <input
+                type="date"
+                aria-label="Schedule publish date"
+                disabled={!scheduleEnabled}
+                value={scheduleDate}
+                onChange={(e) =>
+                  onScheduleDateTimeChange(e.target.value, scheduleTime, scheduleTimezone)
+                }
+                className="w-full bg-transparent text-xs font-semibold text-[#0A162E] focus:outline-none disabled:cursor-not-allowed"
+              />
+            </label>
 
-                return (
-                  <div key={id} className="flex items-center gap-3">
-                    {idx > 0 && (
-                      <span
-                        className="hidden h-4 w-px bg-white/15 sm:inline-block"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-white cursor-pointer">
-                      <span
-                        className={`relative flex h-4 w-4 items-center justify-center rounded border transition-colors ${
-                          isChecked
-                            ? 'border-[#FF6A00] bg-[#FF6A00] text-white'
-                            : 'border-cyan-400/50 bg-[#070B22] text-transparent'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={(e) => onScheduleTargetChange(id, e.target.checked)}
-                          className="sr-only"
-                        />
-                        <Check className="h-3 w-3 stroke-[3]" aria-hidden="true" />
-                      </span>
-                      <PlatformIcon platform={id} size="sm" />
-                      <span className={!isEnabled ? 'text-slate-400' : 'text-white'}>
-                        {label}
-                      </span>
-                    </label>
-                  </div>
-                );
-              })}
-            </div>
+            <label className="upload-studio-input inline-flex h-10 items-center gap-2 rounded-xl px-3 text-xs">
+              <Clock className="h-4 w-4 text-[#FF6A00] shrink-0" aria-hidden="true" />
+              <input
+                type="time"
+                aria-label="Schedule publish time"
+                disabled={!scheduleEnabled}
+                value={scheduleTime}
+                onChange={(e) =>
+                  onScheduleDateTimeChange(scheduleDate, e.target.value, scheduleTimezone)
+                }
+                className="w-full bg-transparent text-xs font-semibold text-[#0A162E] focus:outline-none disabled:cursor-not-allowed"
+              />
+            </label>
 
-            {scheduleValidation && !scheduleValidation.valid && (
-              <p className="text-[11px] font-semibold text-rose-300">
-                {scheduleValidation.errors[0]}
-              </p>
-            )}
-
-            {activeScheduledInstagram && (
-              <div className="space-y-2 rounded-xl border border-cyan-400/25 bg-[#070B22]/75 p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11px] font-bold text-slate-200">
-                    Instagram Schedule Delivery
-                  </p>
-                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-[#05081A] p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onInstagramChange({
-                          ...instagram,
-                          temporaryMediaUrl: null,
-                          scheduleFallback: 'auto',
-                        });
-                      }}
-                      className={`h-7 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
-                        igScheduleMode === 'auto'
-                          ? 'bg-[#FF6A00] text-white'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      Auto Publish
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onInstagramChange({
-                          ...instagram,
-                          temporaryMediaUrl: null,
-                          scheduleFallback: 'reminder',
-                        });
-                      }}
-                      className={`h-7 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
-                        igScheduleMode === 'reminder'
-                          ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
-                          : 'text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      Scheduled Reminder
-                    </button>
-                  </div>
-                </div>
-
-                {igScheduleMode === 'auto' ? (
-                  <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-200/95">
-                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-300" aria-hidden="true" />
-                    <span>
-                      JEENEX LIVE automatically uploads your scheduled video to server storage, generates and verifies the temporary HTTPS URL required by Instagram, retains failed posts for safe retry, and auto-deletes temporary copies 24 hours after successful publishing.
-                    </span>
-                  </p>
-                ) : (
-                  <p className="text-[11px] text-cyan-200/90">
-                    Saves as a Scheduled Reminder in Content &amp; History for one-tap Instagram publishing.
-                  </p>
-                )}
-              </div>
-            )}
-          </section>
-        </div>
-      </div>
-
-      {/* Validation Blocking Alert Banner */}
-      {validationError && (
-        <div
-          role="alert"
-          className="flex items-start gap-2 rounded-2xl border border-rose-400/45 bg-rose-500/15 p-3 text-xs font-medium text-rose-200"
-        >
-          <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-400" aria-hidden="true" />
-          <div className="space-y-1">
-            <p className="font-bold">{validationError}</p>
-            {blockingValidationMessages.length > 1 && (
-              <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-rose-100/90">
-                {blockingValidationMessages.slice(0, 4).map((item, idx) => (
-                  <li key={`${item.platform}-${idx}`}>
-                    <span className="capitalize font-semibold">{item.platform}:</span>{' '}
-                    {item.message}
-                  </li>
-                ))}
-              </ul>
-            )}
+            <select
+              aria-label="Schedule time zone"
+              disabled={!scheduleEnabled}
+              value={scheduleTimezone}
+              onChange={(e) =>
+                onScheduleDateTimeChange(scheduleDate, scheduleTime, e.target.value)
+              }
+              className="upload-studio-input h-10 rounded-xl px-3 text-xs font-semibold cursor-pointer disabled:cursor-not-allowed"
+            >
+              {SUPPORTED_TIMEZONES.map((tz) => (
+                <option key={tz.value} value={tz.value}>
+                  {tz.shortLabel}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
-      )}
 
-      {/* Bottom Studio Status & Action Footer Bar */}
-      <div className="upload-studio-card flex flex-col gap-3 rounded-2xl px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs font-semibold">
-          <span
-            className={`inline-flex items-center gap-1.5 ${
-              hasAnyLimitViolation ? 'text-rose-300' : 'text-emerald-300'
-            }`}
-          >
-            {hasAnyLimitViolation ? (
-              <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        {scheduleValidation && !scheduleValidation.valid && (
+          <p className="text-xs font-semibold text-rose-700">
+            {scheduleValidation.errors[0]}
+          </p>
+        )}
+
+        {activeScheduledInstagram && (
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-[#F8FAFC] p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold text-[#0A162E]">
+                Instagram Schedule Delivery
+              </p>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/80 p-0.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onInstagramChange({
+                      ...instagram,
+                      temporaryMediaUrl: null,
+                      scheduleFallback: 'auto',
+                    })
+                  }
+                  className={`h-7 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
+                    igScheduleMode === 'auto'
+                      ? 'bg-[#FF6A00] text-white'
+                      : 'text-slate-700 hover:text-[#0A162E]'
+                  }`}
+                >
+                  Auto Publish
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onInstagramChange({
+                      ...instagram,
+                      temporaryMediaUrl: null,
+                      scheduleFallback: 'reminder',
+                    })
+                  }
+                  className={`h-7 rounded-md px-2.5 text-[11px] font-bold cursor-pointer ${
+                    igScheduleMode === 'reminder'
+                      ? 'bg-[#0A162E] text-white'
+                      : 'text-slate-700 hover:text-[#0A162E]'
+                  }`}
+                >
+                  Reminder
+                </button>
+              </div>
+            </div>
+
+            {igScheduleMode === 'auto' ? (
+              <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-800">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                <span>
+                  Automatically uploads scheduled video to cloud storage, verifies HTTPS delivery for Instagram, retains failed posts for retry, and auto-cleans 24 hours after publishing.
+                </span>
+              </p>
             ) : (
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <p className="text-[11px] text-slate-600">
+                Saves as a scheduled reminder in History for one-tap Instagram publishing.
+              </p>
             )}
-            <span>
-              {hasAnyLimitViolation ? 'Character Limit Exceeded' : 'Character Limit Valid'}
+          </div>
+        )}
+      </section>
+
+      {/* Step 5: Publish */}
+      <section className="upload-studio-card rounded-2xl p-4 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <span className="studio-step-badge tabular-nums">
+              5
             </span>
-          </span>
+            <Rocket className="h-4 w-4 text-[#0A162E] shrink-0" aria-hidden="true" />
+            <h2 className="font-display text-sm font-bold text-[#0A162E] sm:text-base">
+              Publish
+            </h2>
+          </div>
 
           <span
-            className={`inline-flex items-center gap-1.5 ${
-              thumbnail ? 'text-emerald-300' : 'text-slate-300'
+            className={`inline-flex items-center gap-1 text-xs font-semibold ${
+              hasLimitIssue ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
-            <CheckCircle2
-              className={`h-4 w-4 shrink-0 ${thumbnail ? 'text-emerald-300' : 'text-slate-500'}`}
-              aria-hidden="true"
-            />
-            <span>{thumbnail ? 'Thumbnail Ready' : 'Auto Video Cover'}</span>
-          </span>
-
-          <span className="inline-flex items-center gap-1.5 text-slate-200">
-            <CheckCircle2
-              className={`h-4 w-4 shrink-0 ${
-                connectedEnabledCount > 0 ? 'text-emerald-300' : 'text-amber-300'
-              }`}
-              aria-hidden="true"
-            />
-            <span>
-              {connectedEnabledCount}/{liveValidation.enabledPlatforms.length || 0} Platforms Connected
-            </span>
+            {hasLimitIssue ? (
+              <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>{hasLimitIssue ? 'Check limits in Edit' : 'Limits valid'}</span>
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 sm:flex sm:items-center">
+        <div className="flex flex-wrap items-center gap-4">
+          {PLATFORM_LIST.map((id) => {
+            const isChecked = scheduleTargets[id];
+            const label =
+              id === 'youtube' ? 'YouTube' : id === 'facebook' ? 'Facebook' : 'Instagram';
+            return (
+              <label
+                key={id}
+                className="inline-flex items-center gap-2 text-xs font-semibold text-[#0A162E] cursor-pointer"
+              >
+                <span
+                  className={`flex h-5 w-5 items-center justify-center rounded-md border transition-colors ${
+                    isChecked
+                      ? 'border-[#FF6A00] bg-[#FF6A00] text-white'
+                      : 'border-slate-300 bg-white text-transparent'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={(e) => onScheduleTargetChange(id, e.target.checked)}
+                    className="sr-only"
+                  />
+                  <Check className="h-3.5 w-3.5 stroke-[3]" aria-hidden="true" />
+                </span>
+                <PlatformIcon platform={id} size="sm" />
+                <span>{label}</span>
+              </label>
+            );
+          })}
+        </div>
+
+        {validationError && (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-800"
+          >
+            <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-bold">{validationError}</p>
+              {blockingValidationMessages.length > 1 && (
+                <ul className="list-disc pl-4 space-y-0.5 text-[11px]">
+                  {blockingValidationMessages.slice(0, 4).map((item, idx) => (
+                    <li key={`${item.platform}-${idx}`}>
+                      <span className="capitalize font-semibold">{item.platform}:</span>{' '}
+                      {item.message}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[148px_1fr]">
           <button
             type="button"
             disabled={isSubmitting}
             onClick={onSaveDraft}
-            className="upload-studio-cyan-btn inline-flex h-11 items-center justify-center gap-2 rounded-xl px-4 font-display text-xs font-bold sm:text-sm disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            className="upload-studio-cyan-btn inline-flex h-12 items-center justify-center gap-2 rounded-full px-5 font-display text-sm font-bold disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >
-            <Save className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+            <Save className="h-4 w-4 shrink-0 text-[#0A162E]" aria-hidden="true" />
             <span>Save Draft</span>
           </button>
 
@@ -1423,9 +954,13 @@ export function UploadStudioForm({
             type="button"
             disabled={isSubmitting}
             onClick={onPublishAll}
-            className="btn-studio-orange inline-flex h-11 items-center justify-center gap-2 rounded-xl px-5 font-display text-xs font-bold sm:text-sm disabled:opacity-60 cursor-pointer whitespace-nowrap"
+            className="btn-studio-orange inline-flex h-12 items-center justify-center gap-2 rounded-full px-6 font-display text-sm font-extrabold disabled:opacity-60 cursor-pointer whitespace-nowrap"
           >
-            <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {scheduleEnabled ? (
+              <Send className="h-4 w-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <Rocket className="h-4 w-4 shrink-0" aria-hidden="true" />
+            )}
             <span>
               {isSubmitting
                 ? 'Publishing...'
@@ -1435,89 +970,26 @@ export function UploadStudioForm({
             </span>
           </button>
         </div>
-      </div>
+      </section>
 
-      {/* Live Upload Progress Bars */}
-      {youtubeProgress &&
-        youtubeProgress.phase !== 'completed' &&
-        youtubeProgress.phase !== 'failed' && (
-          <div className="upload-studio-card rounded-2xl border-[#FF6A00]/45 p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
-              <span>{youtubeProgress.message}</span>
-              <span className="text-cyan-300">
-                {youtubeProgress.percent}% ({formatFileSize(youtubeProgress.bytesUploaded)} /{' '}
-                {formatFileSize(youtubeProgress.totalBytes)})
-              </span>
-            </div>
-            <progress
-              value={youtubeProgress.percent}
-              max={100}
-              aria-label="YouTube upload progress"
-              className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-            />
-          </div>
-        )}
-
-      {facebookProgress &&
-        facebookProgress.phase !== 'completed' &&
-        facebookProgress.phase !== 'failed' && (
-          <div className="upload-studio-card rounded-2xl p-3 space-y-1.5">
-            <div className="flex items-center justify-between text-xs font-bold text-white tabular-nums">
-              <span>{facebookProgress.message}</span>
-              <span className="text-cyan-300">
-                {facebookProgress.percent}% ({formatFileSize(facebookProgress.bytesUploaded)} /{' '}
-                {formatFileSize(facebookProgress.totalBytes)})
-              </span>
-            </div>
-            <progress
-              value={facebookProgress.percent}
-              max={100}
-              aria-label="Facebook upload progress"
-              className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-            />
-          </div>
-        )}
-
-      {instagramProgress &&
-        instagramProgress.phase !== 'completed' &&
-        instagramProgress.phase !== 'failed' && (
-          <div className="upload-studio-card rounded-2xl p-3 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-xs font-bold text-white tabular-nums">
-              <span>
-                {instagramProgress.stageLabel}: {instagramProgress.message}
-              </span>
-              <span className="text-cyan-300">
-                {instagramProgress.percent}% ({formatFileSize(instagramProgress.bytesUploaded)} /{' '}
-                {formatFileSize(instagramProgress.totalBytes)})
-              </span>
-            </div>
-            <progress
-              value={instagramProgress.percent}
-              max={100}
-              aria-label="Instagram Reels upload progress"
-              className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-            />
-          </div>
-        )}
-
-      {Object.keys(thumbnailWarnings).length > 0 && (
+      {/* Genuine non-Facebook thumbnail warnings only */}
+      {visibleThumbnailWarnings.length > 0 && (
         <div
           role="status"
-          className="rounded-2xl border border-amber-400/35 bg-amber-500/15 p-3 text-xs font-medium text-amber-200 space-y-1"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs font-medium text-amber-900 space-y-1"
         >
-          {PLATFORM_LIST.map((platform) =>
-            thumbnailWarnings[platform] ? (
-              <p key={platform}>
-                <span className="font-bold capitalize">{platform}:</span>{' '}
-                {thumbnailWarnings[platform]}
-              </p>
-            ) : null
-          )}
+          {visibleThumbnailWarnings.map((platform) => (
+            <p key={platform}>
+              <span className="font-bold capitalize">{platform}:</span>{' '}
+              {thumbnailWarnings[platform]}
+            </p>
+          ))}
         </div>
       )}
 
+      {/* Active Publishing Progress / Status Card */}
       {activeJob && (
-        <div className="space-y-2.5">
+        <div className="space-y-3">
           <PublishStatusCard
             job={activeJob}
             retryingPlatform={retryingPlatform}
@@ -1540,44 +1012,380 @@ export function UploadStudioForm({
           <button
             type="button"
             onClick={() => onNavigate('content')}
-            className="upload-studio-cyan-btn h-10 w-full rounded-xl text-xs font-bold cursor-pointer"
+            className="btn-studio-navy h-11 w-full rounded-xl text-xs font-bold cursor-pointer"
           >
-            Open Content &amp; History
+            Open Publishing History
           </button>
         </div>
       )}
 
-      {/* Video & Platform Preview Modal */}
-      {previewPlatform && video && (
+      {/* SINGLE Working "Edit All Platforms" Popup Modal (exact mockup frame 3) */}
+      {editModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit All Platforms"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-[#0A162E]/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
+        >
+          <div className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-white text-[#0F172A] shadow-[0_24px_60px_rgba(0,0,0,0.65)] sm:rounded-3xl overflow-hidden">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-5 py-4 text-white">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shadow-[0_0_16px_rgba(255,106,0,0.45)]">
+                  <Pencil className="h-5 w-5" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-display text-lg font-extrabold text-white">
+                    Edit All Platforms
+                  </h2>
+                  <p className="text-xs text-slate-300">
+                    YouTube, Facebook &amp; Instagram content
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(false)}
+                aria-label="Close Edit All Platforms"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 cursor-pointer"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+              {/* YouTube Section */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <PlatformIcon platform="youtube" size="sm" />
+                  <h3 className="font-display text-sm font-bold text-[#0A162E]">
+                    {isShort ? 'YouTube (Shorts)' : 'YouTube'}
+                  </h3>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-yt-title-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Title (Max {YOUTUBE_TITLE_MAX_CHARS} chars)
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        draftYouTube.title.length,
+                        YOUTUBE_TITLE_MAX_CHARS
+                      )}`}
+                    >
+                      {draftYouTube.title.length} / {YOUTUBE_TITLE_MAX_CHARS}
+                    </span>
+                  </div>
+                  <input
+                    id={`modal-yt-title-${modeType}`}
+                    type="text"
+                    value={draftYouTube.title}
+                    onChange={(e) =>
+                      setDraftYouTube((prev) => ({...prev, title: e.target.value}))
+                    }
+                    placeholder="Enter YouTube title"
+                    className={`upload-studio-input h-10 w-full rounded-xl px-3 text-sm ${
+                      draftYouTube.title.length > YOUTUBE_TITLE_MAX_CHARS
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : ''
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-yt-description-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Description (Max {YOUTUBE_DESCRIPTION_MAX_CHARS} chars)
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        draftYouTube.description.length,
+                        YOUTUBE_DESCRIPTION_MAX_CHARS
+                      )}`}
+                    >
+                      {draftYouTube.description.length} / {YOUTUBE_DESCRIPTION_MAX_CHARS}
+                    </span>
+                  </div>
+                  <textarea
+                    id={`modal-yt-description-${modeType}`}
+                    rows={3}
+                    value={draftYouTube.description}
+                    onChange={(e) =>
+                      setDraftYouTube((prev) => ({...prev, description: e.target.value}))
+                    }
+                    placeholder="YouTube description + #hashtags..."
+                    className="upload-studio-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-yt-tags-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Tags
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        draftYouTube.tags.length,
+                        YOUTUBE_TAGS_MAX_COUNT
+                      )}`}
+                    >
+                      {draftYouTube.tags.length} / {YOUTUBE_TAGS_MAX_COUNT}
+                    </span>
+                  </div>
+                  <TagChipsInput
+                    id={`modal-yt-tags-${modeType}`}
+                    tags={draftYouTube.tags}
+                    onChange={(tags) =>
+                      setDraftYouTube((prev) => ({
+                        ...prev,
+                        tags: mergePendingTags(tags, ''),
+                      }))
+                    }
+                    pendingText={draftYtPendingTag}
+                    onPendingTextChange={setDraftYtPendingTag}
+                    placeholder="Add YouTube tags..."
+                    ariaLabel="YouTube tags"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label
+                    htmlFor={`modal-yt-privacy-${modeType}`}
+                    className="text-xs font-bold text-[#0A162E]"
+                  >
+                    Privacy
+                  </label>
+                  <select
+                    id={`modal-yt-privacy-${modeType}`}
+                    value={draftYouTube.privacy}
+                    onChange={(e) =>
+                      setDraftYouTube((prev) => ({
+                        ...prev,
+                        privacy: e.target.value as 'public' | 'unlisted' | 'private',
+                      }))
+                    }
+                    className="upload-studio-input h-9 rounded-xl px-3 text-xs font-semibold cursor-pointer"
+                  >
+                    <option value="public">Public</option>
+                    <option value="unlisted">Unlisted</option>
+                    <option value="private">Private</option>
+                  </select>
+                </div>
+              </div>
+
+              <hr className="border-slate-200" />
+
+              {/* Facebook Section */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <PlatformIcon platform="facebook" size="sm" />
+                  <h3 className="font-display text-sm font-bold text-[#0A162E]">
+                    {isShort || draftFacebook.publishingType === 'reel'
+                      ? 'Facebook Page (Reel)'
+                      : 'Facebook Page'}
+                  </h3>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-fb-title-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Title (Max {FACEBOOK_TITLE_MAX_CHARS} chars)
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        (draftFacebook.title ?? '').length,
+                        FACEBOOK_TITLE_MAX_CHARS
+                      )}`}
+                    >
+                      {(draftFacebook.title ?? '').length} / {FACEBOOK_TITLE_MAX_CHARS}
+                    </span>
+                  </div>
+                  <input
+                    id={`modal-fb-title-${modeType}`}
+                    type="text"
+                    value={draftFacebook.title ?? ''}
+                    onChange={(e) =>
+                      setDraftFacebook((prev) => ({...prev, title: e.target.value}))
+                    }
+                    placeholder="Enter Facebook video title"
+                    className={`upload-studio-input h-10 w-full rounded-xl px-3 text-sm ${
+                      (draftFacebook.title ?? '').length > FACEBOOK_TITLE_MAX_CHARS
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : ''
+                    }`}
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-fb-description-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Description
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        draftFacebook.caption.length,
+                        FACEBOOK_DESCRIPTION_API_MAX_CHARS,
+                        FACEBOOK_DESCRIPTION_UI_MAX_CHARS
+                      )}`}
+                    >
+                      {draftFacebook.caption.length} / {FACEBOOK_DESCRIPTION_UI_MAX_CHARS}
+                    </span>
+                  </div>
+                  <textarea
+                    id={`modal-fb-description-${modeType}`}
+                    rows={3}
+                    value={draftFacebook.caption}
+                    onChange={(e) =>
+                      setDraftFacebook((prev) => ({...prev, caption: e.target.value}))
+                    }
+                    placeholder="Facebook description + #hashtags..."
+                    className="upload-studio-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+
+                {!isShort && (
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor="modal-fb-format"
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Facebook Format
+                    </label>
+                    <select
+                      id="modal-fb-format"
+                      value={draftFacebook.publishingType}
+                      onChange={(e) =>
+                        setDraftFacebook((prev) => ({
+                          ...prev,
+                          publishingType: e.target.value as 'video' | 'reel',
+                        }))
+                      }
+                      className="upload-studio-input h-9 rounded-xl px-3 text-xs font-semibold cursor-pointer"
+                    >
+                      <option value="video">Facebook Page Video</option>
+                      <option value="reel">Facebook Reel (3–90s vertical)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+
+              <hr className="border-slate-200" />
+
+              {/* Instagram Section */}
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <PlatformIcon platform="instagram" size="sm" />
+                  <h3 className="font-display text-sm font-bold text-[#0A162E]">
+                    Instagram {isShort ? '(Reel)' : ''}
+                  </h3>
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`modal-ig-caption-${modeType}`}
+                      className="text-xs font-bold text-[#0A162E]"
+                    >
+                      Caption (Max 2,200 chars)
+                    </label>
+                    <span
+                      className={`text-[11px] tabular-nums ${counterTone(
+                        draftInstagram.caption.length,
+                        INSTAGRAM_CAPTION_MAX_CHARS
+                      )}`}
+                    >
+                      {draftInstagram.caption.length} / {INSTAGRAM_CAPTION_MAX_CHARS}
+                    </span>
+                  </div>
+                  <textarea
+                    id={`modal-ig-caption-${modeType}`}
+                    rows={3}
+                    value={draftInstagram.caption}
+                    onChange={(e) =>
+                      setDraftInstagram((prev) => ({...prev, caption: e.target.value}))
+                    }
+                    placeholder="Instagram caption + #hashtags..."
+                    className={`upload-studio-input w-full rounded-xl px-3 py-2 text-sm ${
+                      draftInstagram.caption.length > INSTAGRAM_CAPTION_MAX_CHARS
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : ''
+                    }`}
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#0A162E] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={draftInstagram.shareToFeed}
+                    onChange={(e) =>
+                      setDraftInstagram((prev) => ({
+                        ...prev,
+                        shareToFeed: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 accent-[#FF6A00]"
+                  />
+                  <span>Share Reel to Main Grid</span>
+                </label>
+              </div>
+            </div>
+
+            {/* Modal Footer: Save All */}
+            <div className="border-t border-slate-200 bg-white px-5 py-3.5">
+              <button
+                type="button"
+                onClick={handleSaveAllModal}
+                className="btn-studio-orange inline-flex h-12 w-full items-center justify-center gap-2 rounded-full font-display text-sm font-extrabold cursor-pointer"
+              >
+                <Check className="h-4 w-4 stroke-[3]" aria-hidden="true" />
+                <span>Save All</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Video Preview Modal */}
+      {previewOpen && video && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Upload video preview"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A162E]/80 p-4 backdrop-blur-xs"
         >
-          <div className="upload-studio-card w-full max-w-lg rounded-2xl p-4 space-y-3">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-4 text-[#0F172A] shadow-2xl space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                {previewPlatform !== 'all' && (
-                  <PlatformIcon platform={previewPlatform} size="sm" />
-                )}
-                <h3 className="truncate font-display text-sm font-bold text-white">
-                  {previewPlatform === 'all'
-                    ? 'Video Preview'
-                    : `${getPlatformDisplayTitle(previewPlatform)} Preview`}
-                </h3>
-              </div>
+              <h3 className="truncate font-display text-sm font-bold text-[#0A162E]">
+                Video Preview
+              </h3>
               <button
                 type="button"
-                onClick={() => setPreviewPlatform(null)}
+                onClick={() => setPreviewOpen(false)}
                 aria-label="Close preview"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#0A162E] cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
 
-            <div className="overflow-hidden rounded-xl border border-cyan-400/35 bg-black">
+            <div className="overflow-hidden rounded-xl bg-black">
               <video
                 src={video.previewObjectUrl}
                 poster={thumbnail?.previewObjectUrl}
@@ -1590,27 +1398,11 @@ export function UploadStudioForm({
               />
             </div>
 
-            <div className="rounded-xl bg-[#070B22]/90 p-3 text-xs space-y-1">
-              <p className="font-bold text-white">
-                {previewPlatform === 'youtube'
-                  ? youtube.title || commonTitle || video.reference.fileName
-                  : previewPlatform === 'facebook'
-                    ? facebook.title || commonTitle || video.reference.fileName
-                    : previewPlatform === 'instagram'
-                      ? instagram.caption || commonTitle || video.reference.fileName
-                      : commonTitle || video.reference.fileName}
+            <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 text-xs space-y-1">
+              <p className="font-bold text-[#0A162E]">
+                {commonTitle || video.reference.fileName}
               </p>
-              {previewPlatform === 'youtube' && youtube.description && (
-                <p className="text-slate-300 line-clamp-3 whitespace-pre-line">
-                  {youtube.description}
-                </p>
-              )}
-              {previewPlatform === 'facebook' && facebook.caption && (
-                <p className="text-slate-300 line-clamp-3 whitespace-pre-line">
-                  {facebook.caption}
-                </p>
-              )}
-              <p className="text-[11px] text-cyan-300 tabular-nums">
+              <p className="text-[11px] text-slate-600 tabular-nums">
                 {formatDurationLabel(video.reference.durationSeconds)} ·{' '}
                 {formatFileSize(video.reference.fileSizeBytes)}
               </p>

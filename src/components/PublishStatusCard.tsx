@@ -2,8 +2,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  CloudUpload,
   ExternalLink,
   Image as ImageIcon,
+  Loader2,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react';
@@ -43,7 +45,7 @@ function getStatusBadge(status: PlatformPublishStatus): {
     case 'published':
       return {
         label: 'Published',
-        classes: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35',
+        classes: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
       };
     case 'uploading':
       return {
@@ -53,47 +55,47 @@ function getStatusBadge(status: PlatformPublishStatus): {
     case 'processing':
       return {
         label: 'Processing',
-        classes: 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35',
+        classes: 'bg-amber-50 text-amber-800 border border-amber-200',
       };
     case 'failed':
       return {
         label: 'Failed',
-        classes: 'bg-[#E53935] text-white',
+        classes: 'bg-rose-50 text-rose-700 border border-rose-200',
       };
     case 'integration_pending':
       return {
         label: 'Attention Needed',
-        classes: 'bg-amber-500/20 text-amber-200 border border-amber-400/35',
+        classes: 'bg-amber-50 text-amber-800 border border-amber-200',
       };
     case 'scheduled':
       return {
         label: 'Scheduled',
-        classes: 'bg-[#FF6A00]/20 text-orange-200 border border-[#FF6A00]/35',
+        classes: 'bg-blue-50 text-blue-700 border border-blue-200',
       };
     case 'reminder_pending':
       return {
-        label: 'Reminder Scheduled',
-        classes: 'bg-cyan-500/15 text-cyan-200 border border-cyan-400/30',
+        label: 'Reminder',
+        classes: 'bg-slate-100 text-slate-700 border border-slate-200',
       };
     case 'cancelled':
       return {
         label: 'Cancelled',
-        classes: 'bg-white/10 text-slate-300',
+        classes: 'bg-slate-100 text-slate-600 border border-slate-200',
       };
     case 'draft':
       return {
-        label: 'Draft Saved',
-        classes: 'bg-white/10 text-slate-200',
+        label: 'Draft',
+        classes: 'bg-slate-100 text-slate-700 border border-slate-200',
       };
     case 'waiting':
       return {
         label: 'Waiting',
-        classes: 'bg-white/10 text-slate-300',
+        classes: 'bg-slate-100 text-slate-600 border border-slate-200',
       };
     case 'not_selected':
       return {
-        label: 'Not Selected',
-        classes: 'bg-white/5 text-slate-400',
+        label: 'Skipped',
+        classes: 'bg-slate-50 text-slate-400 border border-slate-200',
       };
   }
 }
@@ -108,147 +110,280 @@ export function PublishStatusCard({
   onRetryPlatform,
   onRetryThumbnailOnly,
 }: PublishStatusCardProps) {
-  return (
-    <div className="studio-glass rounded-2xl p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="font-display text-base font-bold text-white">
-            Multi-Platform Publishing Status
-          </h3>
-          <p className="text-xs text-slate-400">
-            Independent status per platform · Job {job.jobId.slice(0, 16)}
-          </p>
-        </div>
+  const selectedPlatforms = PLATFORMS.filter(
+    (p) => job.platformStatuses[p] !== 'not_selected'
+  );
 
-        <span className="rounded-lg border border-cyan-400/25 bg-cyan-500/15 px-3 py-1 text-xs font-bold uppercase tracking-wide text-cyan-200">
-          {job.overallStatus.replace('_', ' ')}
-        </span>
+  const getActiveProgressForPlatform = (platform: PlatformId) => {
+    if (
+      platform === 'youtube' &&
+      youtubeUploadProgress &&
+      ['initiating', 'uploading', 'thumbnail', 'finalizing'].includes(
+        youtubeUploadProgress.phase
+      )
+    ) {
+      return youtubeUploadProgress;
+    }
+    if (
+      platform === 'facebook' &&
+      facebookUploadProgress &&
+      ['initiating', 'uploading', 'thumbnail', 'finalizing'].includes(
+        facebookUploadProgress.phase
+      )
+    ) {
+      return facebookUploadProgress;
+    }
+    if (
+      platform === 'instagram' &&
+      instagramUploadProgress &&
+      ['preparing', 'uploading', 'ready', 'publishing'].includes(
+        instagramUploadProgress.phase
+      )
+    ) {
+      return instagramUploadProgress;
+    }
+    return null;
+  };
+
+  // Compute overall percentage across selected platforms
+  const overallPercent = (() => {
+    if (selectedPlatforms.length === 0) return 0;
+    const sum = selectedPlatforms.reduce((acc, platform) => {
+      const status = job.platformStatuses[platform];
+      const prog = getActiveProgressForPlatform(platform);
+      if (
+        status === 'published' ||
+        status === 'scheduled' ||
+        status === 'reminder_pending' ||
+        status === 'failed' ||
+        status === 'cancelled'
+      ) {
+        return acc + 100;
+      }
+      if (prog) {
+        return acc + Math.max(0, Math.min(99, prog.percent));
+      }
+      if (status === 'processing') return acc + 75;
+      if (status === 'uploading') return acc + 35;
+      return acc + 10;
+    }, 0);
+    return Math.round(sum / selectedPlatforms.length);
+  })();
+
+  const hasAnyActiveProgress = selectedPlatforms.some((p) => {
+    const s = job.platformStatuses[p];
+    return Boolean(
+      getActiveProgressForPlatform(p) || s === 'uploading' || s === 'processing'
+    );
+  });
+
+  const allDone =
+    selectedPlatforms.length > 0 &&
+    selectedPlatforms.every((p) =>
+      ['published', 'scheduled', 'reminder_pending', 'failed', 'cancelled', 'draft'].includes(
+        job.platformStatuses[p]
+      )
+    );
+
+  const ringRadius = 46;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - overallPercent / 100);
+
+  const checklistSteps = [
+    {
+      label: 'Uploading Video',
+      done: overallPercent >= 45 || allDone,
+      active: !allDone && overallPercent > 0 && overallPercent < 45,
+    },
+    {
+      label: 'Processing Content',
+      done: overallPercent >= 70 || allDone,
+      active: !allDone && overallPercent >= 45 && overallPercent < 70,
+    },
+    {
+      label: 'Publishing to Platforms',
+      done: allDone,
+      active: !allDone && overallPercent >= 70,
+    },
+    {
+      label: 'Finalizing',
+      done: allDone,
+      active: false,
+    },
+  ];
+
+  return (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-5">
+      {/* Header */}
+      <div className="text-center space-y-1">
+        <h3 className="font-display text-lg font-bold text-[#0A162E]">
+          {allDone ? 'Publishing Summary' : 'Publishing to Platforms'}
+        </h3>
+        <p className="text-xs text-slate-500">
+          {allDone
+            ? `Job complete · Status: ${job.overallStatus.replace(/_/g, ' ')}`
+            : 'Uploading and publishing your video...'}
+        </p>
       </div>
 
-      <div className="space-y-3">
-        {PLATFORMS.map((platform) => {
-          const status = job.platformStatuses[platform];
-          const thumbState = job.platformThumbnailStates?.[platform];
-          const showInstagramProgress =
-            platform === 'instagram' &&
-            instagramUploadProgress &&
-            (instagramUploadProgress.phase === 'preparing' ||
-              instagramUploadProgress.phase === 'uploading' ||
-              instagramUploadProgress.phase === 'ready' ||
-              instagramUploadProgress.phase === 'publishing');
+      {/* Circular Progress Ring (exact mockup style) */}
+      {(hasAnyActiveProgress || overallPercent > 0) && (
+        <div className="flex flex-col items-center justify-center py-1">
+          <div className="relative h-28 w-28">
+            <svg viewBox="0 0 112 112" className="h-full w-full -rotate-90">
+              <circle
+                cx="56"
+                cy="56"
+                r={ringRadius}
+                fill="none"
+                stroke="#E2E8F0"
+                strokeWidth="10"
+              />
+              <circle
+                cx="56"
+                cy="56"
+                r={ringRadius}
+                fill="none"
+                stroke={
+                  job.overallStatus === 'published' || job.overallStatus === 'scheduled'
+                    ? '#10B981'
+                    : '#FF6A00'
+                }
+                strokeWidth="10"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringOffset}
+                className="transition-all duration-300"
+              />
+            </svg>
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-[#0A162E]">
+              <CloudUpload
+                className="h-4 w-4 text-[#FF6A00] mb-0.5"
+                aria-hidden="true"
+              />
+              <span className="font-display text-xl font-bold tabular-nums leading-none">
+                {overallPercent}%
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
-          const badge = (() => {
-            if (platform === 'instagram') {
-              if (showInstagramProgress && instagramUploadProgress) {
+      {/* Platform-wise Progress & Status Cards */}
+      <div className="space-y-2.5">
+        {PLATFORMS.filter((platform) => job.platformStatuses[platform] !== 'not_selected').map(
+          (platform) => {
+            const status = job.platformStatuses[platform];
+            const thumbState = job.platformThumbnailStates?.[platform];
+            const activeProgress = getActiveProgressForPlatform(platform);
+
+            const badge = (() => {
+              if (platform === 'instagram' && activeProgress && instagramUploadProgress) {
                 return {
                   label: instagramUploadProgress.stageLabel,
-                  classes:
-                    instagramUploadProgress.phase === 'publishing' ||
-                    instagramUploadProgress.phase === 'ready'
-                      ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
-                      : 'bg-[#FF6A00] text-white',
+                  classes: 'bg-[#FFF3E8] text-[#C2410C] border border-[#FF6A00]/30',
                 };
               }
-              if (status === 'published') {
-                return {
-                  label: 'Published',
-                  classes: 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35',
-                };
-              }
-              if (status === 'failed') {
-                return {
-                  label: 'Publishing Failed',
-                  classes: 'bg-[#E53935] text-white',
-                };
-              }
-            }
-            return getStatusBadge(status);
-          })();
+              return getStatusBadge(status);
+            })();
 
-          const publishedUrl = job.publishedUrls[platform];
-          const retryInfo = job.retryInformation[platform];
-          const canRetry =
-            status === 'failed' || status === 'integration_pending';
-          const canRetryThumbnailOnly = Boolean(
-            onRetryThumbnailOnly &&
-              (platform === 'youtube' || platform === 'facebook') &&
-              (status === 'published' || status === 'scheduled') &&
-              job.platformPostIds[platform] &&
-              thumbState?.status === 'failed'
-          );
+            const publishedUrl = job.publishedUrls[platform];
+            const retryInfo = job.retryInformation[platform];
+            const canRetry =
+              status === 'failed' || status === 'integration_pending';
 
-          const showYouTubeProgress =
-            platform === 'youtube' &&
-            youtubeUploadProgress &&
-            (youtubeUploadProgress.phase === 'initiating' ||
-              youtubeUploadProgress.phase === 'uploading' ||
-              youtubeUploadProgress.phase === 'thumbnail' ||
-              youtubeUploadProgress.phase === 'finalizing');
+            // Suppress non-blocking Facebook thumbnail unsupported warnings per user requirement
+            const showThumbStatus =
+              thumbState &&
+              thumbState.status !== 'not_applicable' &&
+              !(platform === 'facebook' && thumbState.status === 'unsupported') &&
+              !(platform === 'facebook' && thumbState.status === 'failed');
 
-          const showFacebookProgress =
-            platform === 'facebook' &&
-            facebookUploadProgress &&
-            (facebookUploadProgress.phase === 'initiating' ||
-              facebookUploadProgress.phase === 'uploading' ||
-              facebookUploadProgress.phase === 'thumbnail' ||
-              facebookUploadProgress.phase === 'finalizing');
+            const canRetryThumbnailOnly = Boolean(
+              onRetryThumbnailOnly &&
+                platform === 'youtube' &&
+                (status === 'published' || status === 'scheduled') &&
+                job.platformPostIds.youtube &&
+                thumbState?.status === 'failed'
+            );
 
-          const activeProgress = showYouTubeProgress
-            ? youtubeUploadProgress
-            : showFacebookProgress
-              ? facebookUploadProgress
-              : showInstagramProgress
-                ? instagramUploadProgress
-                : null;
+            const barPercent = activeProgress
+              ? activeProgress.percent
+              : status === 'published' || status === 'scheduled'
+                ? 100
+                : status === 'processing'
+                  ? 75
+                  : status === 'uploading'
+                    ? 40
+                    : 0;
 
-          return (
-            <div
-              key={platform}
-              className="rounded-xl border border-white/10 bg-[#050D22]/80 p-3.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <PlatformIcon platform={platform} size="sm" />
-                  <div className="min-w-0">
-                    <p className="font-display text-sm font-bold capitalize text-white">
-                      {platform}
-                    </p>
-                    {publishedUrl ? (
-                      <a
-                        href={publishedUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-cyan-300 hover:underline"
-                      >
-                        {status === 'scheduled'
-                          ? platform === 'youtube'
-                            ? 'View Scheduled YouTube Video'
-                            : platform === 'facebook'
-                              ? 'View Scheduled Facebook Post'
-                              : 'View Scheduled Post'
-                          : 'View Published Post'}
-                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                      </a>
-                    ) : retryInfo.lastError ? (
-                      <div className="space-y-0.5">
-                        <p className="text-xs text-rose-200">
-                          {retryInfo.lastError}
+            return (
+              <div
+                key={platform}
+                className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <PlatformIcon platform={platform} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-display text-sm font-bold capitalize text-[#0A162E]">
+                          {platform}
                         </p>
-                        {platform === 'instagram' &&
-                          retryInfo.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING' && (
-                            <p className="text-[11px] text-cyan-200/90">
-                              Tap Retry from the original device to re-stage your saved video from IndexedDB and publish immediately.
-                            </p>
-                          )}
+                        {activeProgress && (
+                          <span className="text-xs font-bold text-[#0A162E] tabular-nums">
+                            {activeProgress.percent}%
+                          </span>
+                        )}
                       </div>
-                    ) : (status === 'scheduled' || status === 'reminder_pending') &&
-                      (platform === 'instagram'
-                        ? job.scheduledAt
-                        : platform === 'youtube'
-                          ? job.youtubeContent.publishAt || job.scheduledAt
-                          : job.facebookContent.publishAt || job.scheduledAt) ? (
-                      <div className="space-y-0.5 text-xs">
-                        <p className="font-semibold text-cyan-200">
+
+                      {activeProgress && (
+                        <div className="mt-1.5 space-y-1">
+                          <progress
+                            value={barPercent}
+                            max={100}
+                            aria-label={`${platform} video upload progress`}
+                            className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-slate-200 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
+                          />
+                          <p className="text-[11px] text-slate-600 tabular-nums">
+                            {activeProgress.message} ({formatFileSize(activeProgress.bytesUploaded)} /{' '}
+                            {formatFileSize(activeProgress.totalBytes)})
+                          </p>
+                        </div>
+                      )}
+
+                      {!activeProgress && publishedUrl ? (
+                        <a
+                          href={publishedUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="mt-0.5 inline-flex items-center gap-1 text-xs font-semibold text-[#FF6A00] hover:underline"
+                        >
+                          {status === 'scheduled'
+                            ? `View Scheduled ${platform === 'youtube' ? 'Video' : 'Post'}`
+                            : 'View Published Post'}
+                          <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                        </a>
+                      ) : !activeProgress && retryInfo.lastError ? (
+                        <div className="mt-0.5 space-y-0.5">
+                          <p className="text-xs font-medium text-rose-700">
+                            {retryInfo.lastError}
+                          </p>
+                          {platform === 'instagram' &&
+                            retryInfo.lastErrorCode === 'INSTAGRAM_STAGED_MEDIA_MISSING' && (
+                              <p className="text-[11px] text-slate-600">
+                                Tap Retry from the original device to re-upload your saved video and publish.
+                              </p>
+                            )}
+                        </div>
+                      ) : !activeProgress &&
+                        (status === 'scheduled' || status === 'reminder_pending') &&
+                        (platform === 'instagram'
+                          ? job.scheduledAt
+                          : platform === 'youtube'
+                            ? job.youtubeContent.publishAt || job.scheduledAt
+                            : job.facebookContent.publishAt || job.scheduledAt) ? (
+                        <p className="mt-0.5 text-xs font-semibold text-blue-700">
                           {status === 'reminder_pending' ? 'Reminder: ' : 'Scheduled: '}
                           {formatScheduledDateTime(
                             (platform === 'youtube'
@@ -263,121 +398,105 @@ export function PublishStatusCard({
                                 : job.scheduleTimezone) || DEFAULT_SCHEDULE_TIMEZONE
                           )}
                         </p>
-                        {platform === 'instagram' &&
-                          status === 'reminder_pending' &&
-                          job.instagramReminderNote && (
-                            <p className="text-[11px] text-slate-300">
-                              {job.instagramReminderNote}
-                            </p>
-                          )}
-                      </div>
-                    ) : (
-                      <p className="text-xs text-slate-400">
-                        {status === 'not_selected'
-                          ? 'Excluded from this publish job'
-                          : activeProgress
-                            ? activeProgress.message
+                      ) : !activeProgress ? (
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {status === 'published'
+                            ? 'Successfully published'
                             : 'Waiting for platform confirmation'}
-                      </p>
+                        </p>
+                      ) : null}
+
+                      {/* Genuine Thumbnail Status (YouTube / Instagram only; FB unsupported hidden) */}
+                      {showThumbStatus && thumbState && (
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                          {thumbState.status === 'applied' ? (
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                              <ImageIcon className="h-3 w-3" aria-hidden="true" />
+                              Thumbnail Applied
+                            </span>
+                          ) : thumbState.status === 'failed' ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-amber-800">
+                              <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                              {thumbState.errorMessage || 'Custom thumbnail upload failed'}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold ${badge.classes}`}
+                    >
+                      {status === 'published' && <CheckCircle2 className="h-3 w-3" />}
+                      {status === 'failed' && <AlertTriangle className="h-3 w-3" />}
+                      {status === 'integration_pending' && <ShieldAlert className="h-3 w-3" />}
+                      {(status === 'waiting' ||
+                        status === 'scheduled' ||
+                        status === 'reminder_pending') && <Clock className="h-3 w-3" />}
+                      {badge.label}
+                    </span>
+
+                    {canRetryThumbnailOnly && (
+                      <button
+                        type="button"
+                        disabled={retryingThumbnailPlatform === 'youtube'}
+                        onClick={() => onRetryThumbnailOnly?.(job, 'youtube')}
+                        className="upload-studio-cyan-btn inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        <ImageIcon className="h-3 w-3 text-[#FF6A00]" />
+                        Retry Thumbnail
+                      </button>
                     )}
 
-                    {/* Platform Thumbnail Processing Status */}
-                    {thumbState && thumbState.status !== 'not_applicable' && (
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                        {thumbState.status === 'applied' ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-emerald-300">
-                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
-                            Thumbnail Applied
-                          </span>
-                        ) : thumbState.status === 'unsupported' ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-200/90">
-                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
-                            {thumbState.errorMessage ||
-                              'Custom thumbnail unsupported on this format'}
-                          </span>
-                        ) : thumbState.status === 'failed' ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-300">
-                            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                            {thumbState.errorMessage || 'Custom thumbnail upload failed'}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-slate-400">
-                            <ImageIcon className="h-3 w-3" aria-hidden="true" />
-                            Thumbnail Pending
-                          </span>
-                        )}
-                      </div>
+                    {canRetry && (
+                      <button
+                        type="button"
+                        disabled={retryingPlatform === platform}
+                        onClick={() => onRetryPlatform(job, platform)}
+                        className="btn-studio-navy inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`h-3 w-3 ${
+                            retryingPlatform === platform ? 'animate-spin' : ''
+                          }`}
+                        />
+                        Retry
+                      </button>
                     )}
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <span
-                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold ${badge.classes}`}
-                  >
-                    {status === 'published' && <CheckCircle2 className="h-3.5 w-3.5" />}
-                    {status === 'failed' && <AlertTriangle className="h-3.5 w-3.5" />}
-                    {status === 'integration_pending' && <ShieldAlert className="h-3.5 w-3.5" />}
-                    {(status === 'waiting' ||
-                      status === 'scheduled' ||
-                      status === 'reminder_pending') && <Clock className="h-3.5 w-3.5" />}
-                    {badge.label}
-                  </span>
-
-                  {canRetryThumbnailOnly && (platform === 'youtube' || platform === 'facebook') && (
-                    <button
-                      type="button"
-                      disabled={retryingThumbnailPlatform === platform}
-                      onClick={() => onRetryThumbnailOnly?.(job, platform)}
-                      className="upload-studio-cyan-btn inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                    >
-                      <ImageIcon
-                        className={`h-3 w-3 ${
-                          retryingThumbnailPlatform === platform ? 'animate-pulse' : ''
-                        }`}
-                      />
-                      Retry Thumbnail Only
-                    </button>
-                  )}
-
-                  {canRetry && (
-                    <button
-                      type="button"
-                      disabled={retryingPlatform === platform}
-                      onClick={() => onRetryPlatform(job, platform)}
-                      className="btn-studio-blue inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw
-                        className={`h-3 w-3 ${
-                          retryingPlatform === platform ? 'animate-spin' : ''
-                        }`}
-                      />
-                      Retry
-                    </button>
-                  )}
                 </div>
               </div>
+            );
+          }
+        )}
+      </div>
 
-              {activeProgress && (
-                <div className="mt-3 space-y-1.5 border-t border-white/10 pt-2.5">
-                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300 tabular-nums">
-                    <span>{activeProgress.message}</span>
-                    <span>
-                      {activeProgress.percent}% ({formatFileSize(activeProgress.bytesUploaded)} /{' '}
-                      {formatFileSize(activeProgress.totalBytes)})
-                    </span>
-                  </div>
-                  <progress
-                    value={activeProgress.percent}
-                    max={100}
-                    aria-label={`${platform} video upload progress`}
-                    className="h-2 w-full overflow-hidden rounded-full [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#FF6A00] [&::-moz-progress-bar]:bg-[#FF6A00]"
-                  />
-                </div>
+      {/* Vertical 4-Step Checklist (exact mockup frame 4) */}
+      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+        <ul className="space-y-2 text-xs font-semibold">
+          {checklistSteps.map((step) => (
+            <li key={step.label} className="flex items-center gap-2.5">
+              {step.done ? (
+                <CheckCircle2 className="h-4 w-4 text-[#FF6A00] shrink-0" aria-hidden="true" />
+              ) : step.active ? (
+                <Loader2
+                  className="h-4 w-4 text-[#FF6A00] animate-spin shrink-0"
+                  aria-hidden="true"
+                />
+              ) : (
+                <span
+                  className="h-4 w-4 rounded-full border-2 border-slate-300 shrink-0"
+                  aria-hidden="true"
+                />
               )}
-            </div>
-          );
-        })}
+              <span className={step.done || step.active ? 'text-[#0A162E]' : 'text-slate-500'}>
+                {step.label}...
+              </span>
+            </li>
+          ))}
+        </ul>
       </div>
     </div>
   );
