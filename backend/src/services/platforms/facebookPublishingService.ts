@@ -236,6 +236,7 @@ export async function initiateFacebookUploadSession(
     fetchFn?: typeof fetch;
     nowMs?: number;
     timeoutMs?: number;
+    publishImmediatelyAtDueTime?: boolean;
   } = {}
 ): Promise<InitiateFacebookUploadResult> {
   const nowMs = options.nowMs ?? Date.now();
@@ -248,18 +249,20 @@ export async function initiateFacebookUploadSession(
 
   let scheduleInfo: {scheduledUnixSeconds: number; scheduledIso: string} | null =
     null;
-  try {
-    scheduleInfo = parseFacebookScheduleUnixSeconds(input.content.publishAt, nowMs);
-  } catch (error) {
-    return {
-      ok: false,
-      status: 'failed',
-      errorCode: 'FACEBOOK_VALIDATION_FAILED',
-      errorMessage:
-        error instanceof Error
-          ? error.message
-          : 'Invalid Facebook scheduled publish time.',
-    };
+  if (!options.publishImmediatelyAtDueTime) {
+    try {
+      scheduleInfo = parseFacebookScheduleUnixSeconds(input.content.publishAt, nowMs);
+    } catch (error) {
+      return {
+        ok: false,
+        status: 'failed',
+        errorCode: 'FACEBOOK_VALIDATION_FAILED',
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : 'Invalid Facebook scheduled publish time.',
+      };
+    }
   }
 
   const tokenRes = await getValidFacebookPageToken(input.userId, {
@@ -962,6 +965,7 @@ export async function verifyAndCompleteFacebookUpload(
     fetchFn?: typeof fetch;
     nowMs?: number;
     timeoutMs?: number;
+    publishImmediatelyAtDueTime?: boolean;
   } = {}
 ): Promise<VerifyAndCompleteFacebookUploadResult> {
   const cleanVideoId = input.videoId.trim();
@@ -984,18 +988,20 @@ export async function verifyAndCompleteFacebookUpload(
 
   let scheduleInfo: {scheduledUnixSeconds: number; scheduledIso: string} | null =
     null;
-  try {
-    scheduleInfo = parseFacebookScheduleUnixSeconds(input.content.publishAt, nowMs);
-  } catch (error) {
-    return {
-      ok: false,
-      httpStatus: 400,
-      errorCode: 'FACEBOOK_VALIDATION_FAILED',
-      errorMessage:
-        error instanceof Error
-          ? error.message
-          : 'Invalid Facebook scheduled publish time.',
-    };
+  if (!options.publishImmediatelyAtDueTime) {
+    try {
+      scheduleInfo = parseFacebookScheduleUnixSeconds(input.content.publishAt, nowMs);
+    } catch (error) {
+      return {
+        ok: false,
+        httpStatus: 400,
+        errorCode: 'FACEBOOK_VALIDATION_FAILED',
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : 'Invalid Facebook scheduled publish time.',
+      };
+    }
   }
 
   const tokenRes = await getValidFacebookPageToken(input.userId, {
@@ -1202,6 +1208,7 @@ export async function publishToFacebook(
     connectionStore?: FacebookConnectionStore;
     fetchFn?: typeof fetch;
     nowMs?: number;
+    publishImmediatelyAtDueTime?: boolean;
   } = {}
 ): Promise<PlatformPublishOutcome> {
   if (!input.content.enabled) {
@@ -1254,23 +1261,25 @@ export async function publishToFacebook(
     const nowMs = options.nowMs ?? Date.now();
     let scheduleInfo: {scheduledUnixSeconds: number; scheduledIso: string} | null =
       null;
-    try {
-      scheduleInfo = parseFacebookScheduleUnixSeconds(
-        input.content.publishAt,
-        nowMs
-      );
-    } catch (error) {
-      return {
-        platform: 'facebook',
-        status: 'failed',
-        postId: null,
-        publishedUrl: null,
-        errorCode: 'FACEBOOK_VALIDATION_FAILED',
-        errorMessage:
-          error instanceof Error
-            ? error.message
-            : 'Invalid Facebook scheduled publish time.',
-      };
+    if (!options.publishImmediatelyAtDueTime) {
+      try {
+        scheduleInfo = parseFacebookScheduleUnixSeconds(
+          input.content.publishAt,
+          nowMs
+        );
+      } catch (error) {
+        return {
+          platform: 'facebook',
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: 'FACEBOOK_VALIDATION_FAILED',
+          errorMessage:
+            error instanceof Error
+              ? error.message
+              : 'Invalid Facebook scheduled publish time.',
+        };
+      }
     }
 
     if (publishingType === 'reel') {

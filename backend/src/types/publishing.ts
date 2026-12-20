@@ -74,6 +74,9 @@ export interface VideoFileReference {
   storageProvider: 'local_device_reference' | 'external_url';
   deviceMediaId?: string | null;
   temporaryMediaUrl?: string | null;
+  r2ObjectKey?: string | null;
+  r2CoverObjectKey?: string | null;
+  r2BucketName?: string | null;
 }
 
 export interface ThumbnailReference {
@@ -183,6 +186,8 @@ export interface PublishingJobRecord {
   lockedAt?: string | null;
   retryAfterAt?: string | null;
   retryCount?: number;
+  platformRetryAfterAt?: Partial<Record<PlatformId, string | null>>;
+  platformRetryCounts?: Partial<Record<PlatformId, number>>;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;

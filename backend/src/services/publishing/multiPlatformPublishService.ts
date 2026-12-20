@@ -17,13 +17,14 @@ import {
   EPHEMERAL_MEDIA_TTL_MS,
   INSTAGRAM_MAX_MEDIA_BYTES,
   POST_PUBLISH_CLEANUP_DELAY_MS,
-  buildEphemeralInstagramDeliveryUrl,
   deleteEphemeralInstagramMediaForJob,
   markScheduledMediaFailedRetained,
   markScheduledMediaPublishedForDelayedCleanup,
+  resolveDeliveryUrlForStagedMedia,
   resolvePublicBackendHttpsOrigin,
   resolveStagedEphemeralMediaForJob,
 } from '../media/ephemeralMediaRelayService.js';
+import {getConfiguredCloudStorageClient} from '../media/persistentMediaStorage.js';
 import type {FacebookConnectionStore} from '../platforms/facebookOAuthService.js';
 import {
   initiateFacebookUploadSession,
@@ -38,6 +39,7 @@ import type {YouTubeConnectionStore} from '../platforms/youtubeOAuthService.js';
 import {
   initiateYouTubeResumableUploadSession,
   publishToYouTube,
+  publishYouTubeVideoFromStream,
   verifyAndCompleteYouTubeUpload,
   type PlatformConnectionDoc,
 } from '../platforms/youtubePublishingService.js';
@@ -107,6 +109,9 @@ export interface PublishExecutionOptions {
   publicRelayOrigin?: string | null;
   mediaRelayRoutePrefix?: string;
   allowInsecureRelayForTest?: boolean;
+  ephemeralStorageDir?: string;
+  maxPollAttempts?: number;
+  pollIntervalMs?: number;
 }
 
 function isPlatformAlreadyCompleted(
@@ -748,6 +753,221 @@ export async function retryPublishingJobPlatformsWithSession(
     };
   }
 
+  // If this is a scheduled job with retained cloud/R2 media and the client did not defer
+  // to browser uploads, retry directly from cloud storage (fresh signed URL for IG/FB,
+  // direct stream for YT) without asking the user to re-upload from their phone.
+  const anyDeferred =
+    Boolean(options.deferYouTubeClientUpload) ||
+    Boolean(options.deferFacebookClientUpload) ||
+    Boolean(options.deferInstagramClientUpload);
+
+  if (!anyDeferred && (job.scheduleMode === 'scheduled' || job.videoFileReference.r2ObjectKey)) {
+    const stagedVideo = await resolveStagedEphemeralMediaForJob(
+      userId,
+      jobId,
+      Date.now(),
+      'video',
+      options.ephemeralStorageDir
+    );
+    if (stagedVideo) {
+      const stagedCover = platformsToRetry.includes('instagram')
+        ? await resolveStagedEphemeralMediaForJob(
+            userId,
+            jobId,
+            Date.now(),
+            'cover',
+            options.ephemeralStorageDir
+          )
+        : null;
+      const coverUrl = stagedCover
+        ? resolveDeliveryUrlForStagedMedia(stagedCover, {
+            publicOrigin: options.publicRelayOrigin,
+            mediaRoutePrefix: options.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: options.allowInsecureRelayForTest,
+          })
+        : null;
+
+      const nowIso = new Date().toISOString();
+      const nextStatuses = {...job.platformStatuses};
+      const nextPostIds = {...job.platformPostIds};
+      const nextUrls = {...job.publishedUrls};
+      const nextRetryInfo = {
+        youtube: {...job.retryInformation.youtube},
+        facebook: {...job.retryInformation.facebook},
+        instagram: {...job.retryInformation.instagram},
+      };
+
+      await Promise.all(
+        platformsToRetry.map(async (platform) => {
+          let outcome: PlatformPublishOutcome;
+          try {
+            if (platform === 'instagram') {
+              const deliveryUrl = resolveDeliveryUrlForStagedMedia(stagedVideo, {
+                publicOrigin: options.publicRelayOrigin,
+                mediaRoutePrefix: options.mediaRelayRoutePrefix,
+                allowHttpForLocalTest: options.allowInsecureRelayForTest,
+              });
+              outcome = await adapters.instagram(
+                {
+                  userId,
+                  sourceType: job.sourceType,
+                  videoFileReference: {
+                    ...job.videoFileReference,
+                    fileSizeBytes: stagedVideo.fileSizeBytes,
+                    mimeType: stagedVideo.mimeType,
+                    temporaryMediaUrl: deliveryUrl,
+                  },
+                  content: job.instagramContent,
+                  coverUrl,
+                },
+                {
+                  loadConnection: options.loadInstagramConnection,
+                  fetchFn: options.fetchFn,
+                  maxPollAttempts: options.maxPollAttempts ?? 45,
+                  pollIntervalMs: options.pollIntervalMs ?? 3000,
+                  ...(options.allowInsecureRelayForTest
+                    ? {allowInsecureRelayUrlForTest: true}
+                    : {}),
+                }
+              );
+            } else if (platform === 'facebook') {
+              const deliveryUrl = resolveDeliveryUrlForStagedMedia(stagedVideo, {
+                publicOrigin: options.publicRelayOrigin,
+                mediaRoutePrefix: options.mediaRelayRoutePrefix,
+                allowHttpForLocalTest: options.allowInsecureRelayForTest,
+              });
+              outcome = await adapters.facebook(
+                {
+                  userId,
+                  sourceType: job.sourceType,
+                  videoFileReference: {
+                    ...job.videoFileReference,
+                    fileSizeBytes: stagedVideo.fileSizeBytes,
+                    mimeType: stagedVideo.mimeType,
+                    temporaryMediaUrl: deliveryUrl,
+                  },
+                  content: {...job.facebookContent, publishAt: null},
+                },
+                {
+                  connectionStore: options.facebookConnectionStore,
+                  fetchFn: options.fetchFn,
+                  publishImmediatelyAtDueTime: true,
+                }
+              );
+            } else {
+              const cloud = getConfiguredCloudStorageClient();
+              const streamObj =
+                cloud && stagedVideo.objectKey
+                  ? await cloud.getObjectStream(stagedVideo.objectKey)
+                  : null;
+              if (!streamObj) {
+                outcome = {
+                  platform: 'youtube',
+                  status: 'failed',
+                  postId: null,
+                  publishedUrl: null,
+                  errorCode: 'YOUTUBE_STAGED_MEDIA_MISSING',
+                  errorMessage:
+                    'Scheduled YouTube video stream could not be opened from cloud storage.',
+                };
+              } else {
+                outcome = await publishYouTubeVideoFromStream(
+                  {
+                    jobId: job.jobId,
+                    userId,
+                    sourceType: job.sourceType,
+                    videoFileReference: {
+                      ...job.videoFileReference,
+                      fileSizeBytes:
+                        streamObj.contentLength || stagedVideo.fileSizeBytes,
+                      mimeType: stagedVideo.mimeType || job.videoFileReference.mimeType,
+                    },
+                    content: {...job.youtubeContent, publishAt: null},
+                    videoStream: streamObj.stream,
+                    contentLengthBytes:
+                      streamObj.contentLength || stagedVideo.fileSizeBytes,
+                    mimeType: stagedVideo.mimeType || job.videoFileReference.mimeType,
+                    frontendOrigin: options.frontendOrigin,
+                  },
+                  {
+                    connectionStore: options.youtubeConnectionStore,
+                    fetchFn: options.fetchFn,
+                    omitPublishAt: true,
+                  }
+                );
+              }
+            }
+          } catch (err) {
+            outcome = {
+              platform,
+              status: 'failed',
+              postId: null,
+              publishedUrl: null,
+              errorCode: `${platform.toUpperCase()}_RETRY_ERROR`,
+              errorMessage:
+                err instanceof Error ? err.message : `Failed retrying ${platform}.`,
+            };
+          }
+
+          const prev = nextRetryInfo[platform];
+          nextStatuses[platform] = outcome.status;
+          nextPostIds[platform] = outcome.postId ?? nextPostIds[platform];
+          nextUrls[platform] = outcome.publishedUrl ?? nextUrls[platform];
+          nextRetryInfo[platform] = {
+            attempts: prev.attempts + 1,
+            lastError: outcome.status === 'published' ? null : outcome.errorMessage,
+            lastErrorCode: outcome.status === 'published' ? null : outcome.errorCode,
+            lastAttemptAt: nowIso,
+          };
+        })
+      );
+
+      const nextOverall = computeOverallJobStatus(nextStatuses);
+      if (nextOverall === 'published') {
+        await markScheduledMediaPublishedForDelayedCleanup(
+          userId,
+          jobId,
+          Date.now(),
+          POST_PUBLISH_CLEANUP_DELAY_MS,
+          options.ephemeralStorageDir
+        );
+      } else {
+        await markScheduledMediaFailedRetained(
+          userId,
+          jobId,
+          options.ephemeralStorageDir
+        );
+      }
+
+      const updatedJob: PublishingJobRecord = {
+        ...job,
+        platformStatuses: nextStatuses,
+        platformPostIds: nextPostIds,
+        publishedUrls: nextUrls,
+        retryInformation: nextRetryInfo,
+        overallStatus: nextOverall,
+        executionLockId: null,
+        lockedAt: null,
+        updatedAt: nowIso,
+        completedAt: nextOverall === 'published' ? nowIso : job.completedAt,
+      };
+      await store.saveJob(updatedJob);
+      await store.upsertContentLibrary(buildContentLibraryRecord(updatedJob));
+      await store.appendAuditLog(userId, 'SCHEDULED_PLATFORMS_RETRIED_FROM_CLOUD', {
+        jobId: updatedJob.jobId,
+        platformsRetried: platformsToRetry,
+        overallStatus: nextOverall,
+      });
+
+      return {
+        job: updatedJob,
+        youtubeUploadSession: null,
+        facebookUploadSession: null,
+        instagramUploadSession: null,
+      };
+    }
+  }
+
   return executePlatformsConcurrently(job, platformsToRetry, adapters, store, options);
 }
 
@@ -1213,9 +1433,7 @@ export async function publishStagedInstagramMedia(
       );
     }
 
-    const internalDeliveryUrl = buildEphemeralInstagramDeliveryUrl({
-      mediaId: staged.mediaId,
-      token: staged.token,
+    const internalDeliveryUrl = resolveDeliveryUrlForStagedMedia(staged, {
       publicOrigin: options.publicRelayOrigin,
       mediaRoutePrefix: options.mediaRelayRoutePrefix,
       allowHttpForLocalTest: options.allowInsecureRelayForTest,
@@ -1229,9 +1447,7 @@ export async function publishStagedInstagramMedia(
       options.ephemeralStorageDir
     );
     const coverUrl = stagedCover
-      ? buildEphemeralInstagramDeliveryUrl({
-          mediaId: stagedCover.mediaId,
-          token: stagedCover.token,
+      ? resolveDeliveryUrlForStagedMedia(stagedCover, {
           publicOrigin: options.publicRelayOrigin,
           mediaRoutePrefix: options.mediaRelayRoutePrefix,
           allowHttpForLocalTest: options.allowInsecureRelayForTest,

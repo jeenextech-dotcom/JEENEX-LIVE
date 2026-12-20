@@ -42,6 +42,8 @@ interface ShortsUploadScreenProps {
   userId: string;
   platforms: Record<PlatformId, PlatformAccount>;
   initialDraft?: PublishingJobRecord | null;
+  publishingJobs?: PublishingJobRecord[];
+  onRefreshJobs?: () => Promise<void> | void;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
   onJobSaved: (job: PublishingJobRecord) => void;
   onNavigate: (screen: AppScreen) => void;
@@ -52,6 +54,8 @@ export function ShortsUploadScreen({
   userId,
   platforms,
   initialDraft = null,
+  publishingJobs = [],
+  onRefreshJobs,
   onOpenConnectFlow,
   onJobSaved,
   onNavigate,
@@ -613,7 +617,11 @@ export function ShortsUploadScreen({
           onNotify(warn);
         },
       });
-      setActiveJob(updated);
+      if (!activeJob || activeJob.jobId === updated.jobId) {
+        setActiveJob(updated);
+      } else if (secondaryJob?.jobId === updated.jobId) {
+        setSecondaryJob(updated);
+      }
       onJobSaved(updated);
       onNotify(`Retried ${platform} Reel upload`);
     } finally {
@@ -731,6 +739,8 @@ export function ShortsUploadScreen({
       thumbnailWarnings={thumbnailWarnings}
       activeJob={activeJob}
       secondaryJob={secondaryJob}
+      allJobs={publishingJobs}
+      onRefreshJobs={onRefreshJobs}
       retryingPlatform={retryingPlatform}
       retryingThumbnailPlatform={retryingThumbnailPlatform}
       onRetryPlatform={handleRetry}

@@ -1,3 +1,4 @@
+import type {Readable} from 'node:stream';
 import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminDb} from '../../config/firebaseAdmin.js';
 import {
@@ -126,6 +127,7 @@ export function buildYouTubeVideoMetadata(params: {
   sourceType: PublishingSourceType;
   content: YouTubeContentPayload;
   nowMs?: number;
+  omitPublishAt?: boolean;
 }): BuiltYouTubeVideoMetadata {
   const nowMs = params.nowMs ?? Date.now();
   const rawTitle = params.content.title.trim() || 'JEENEX LIVE Upload';
@@ -172,7 +174,7 @@ export function buildYouTubeVideoMetadata(params: {
   let scheduledPublishAt: string | null = null;
   let effectivePrivacy: 'public' | 'private' | 'unlisted' = params.content.privacy;
 
-  if (params.content.publishAt && params.content.publishAt.trim()) {
+  if (!params.omitPublishAt && params.content.publishAt && params.content.publishAt.trim()) {
     const parsedMs = Date.parse(params.content.publishAt.trim());
     if (Number.isNaN(parsedMs)) {
       throw new Error('YouTube publishAt timestamp is not a valid ISO-8601 date.');
@@ -247,6 +249,7 @@ export async function initiateYouTubeResumableUploadSession(
     fetchFn?: typeof fetch;
     nowMs?: number;
     timeoutMs?: number;
+    omitPublishAt?: boolean;
   } = {}
 ): Promise<InitiateYouTubeResumableResult> {
   const nowMs = options.nowMs ?? Date.now();
@@ -259,6 +262,7 @@ export async function initiateYouTubeResumableUploadSession(
       sourceType: input.sourceType,
       content: input.content,
       nowMs,
+      omitPublishAt: options.omitPublishAt,
     });
   } catch (err) {
     return {
@@ -845,4 +849,170 @@ export async function publishToYouTube(
     errorMessage:
       'YouTube OAuth session is ready; upload the video binary directly from your browser via the resumable upload session.',
   };
+}
+
+export interface PublishYouTubeFromStreamInput {
+  jobId: string;
+  userId: string;
+  sourceType: PublishingSourceType;
+  videoFileReference: VideoFileReference;
+  content: YouTubeContentPayload;
+  videoStream: Readable | ReadableStream<Uint8Array> | Uint8Array | Buffer;
+  contentLengthBytes: number;
+  mimeType: string;
+  frontendOrigin?: string | null;
+}
+
+export async function publishYouTubeVideoFromStream(
+  input: PublishYouTubeFromStreamInput,
+  options: {
+    connectionStore?: YouTubeConnectionStore;
+    fetchFn?: typeof fetch;
+    nowMs?: number;
+    timeoutMs?: number;
+    uploadTimeoutMs?: number;
+    omitPublishAt?: boolean;
+  } = {}
+): Promise<PlatformPublishOutcome> {
+  if (!input.content.enabled) {
+    return {
+      platform: 'youtube',
+      status: 'not_selected',
+      postId: null,
+      publishedUrl: null,
+      errorCode: null,
+      errorMessage: null,
+    };
+  }
+
+  const fetchFn = options.fetchFn ?? fetch;
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 15 * 60_000;
+  const safeContentLength = Math.floor(input.contentLengthBytes);
+  if (!Number.isFinite(safeContentLength) || safeContentLength <= 0) {
+    return {
+      platform: 'youtube',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'YOUTUBE_INVALID_MEDIA_SIZE',
+      errorMessage: 'Scheduled YouTube video size is invalid or empty.',
+    };
+  }
+
+  const initRes = await initiateYouTubeResumableUploadSession(
+    {
+      jobId: input.jobId,
+      userId: input.userId,
+      sourceType: input.sourceType,
+      videoFileReference: {
+        ...input.videoFileReference,
+        fileSizeBytes: safeContentLength,
+        mimeType: input.mimeType,
+      },
+      content: input.content,
+      frontendOrigin: input.frontendOrigin,
+    },
+    {
+      connectionStore: options.connectionStore,
+      fetchFn,
+      nowMs: options.nowMs,
+      timeoutMs: options.timeoutMs,
+      omitPublishAt: options.omitPublishAt ?? true,
+    }
+  );
+  if (!initRes.ok) {
+    return {
+      platform: 'youtube',
+      status: initRes.status,
+      postId: null,
+      publishedUrl: null,
+      errorCode: initRes.errorCode,
+      errorMessage: initRes.errorMessage,
+    };
+  }
+
+  const uploadContentType = resolveUploadVideoMimeType(input.mimeType);
+  const requestInit: RequestInit & {duplex?: 'half'} = {
+    method: 'PUT',
+    headers: {
+      'Content-Type': uploadContentType,
+      'Content-Length': String(safeContentLength),
+    },
+    body: input.videoStream as unknown as BodyInit,
+    duplex: 'half',
+    signal: AbortSignal.timeout(uploadTimeoutMs),
+  };
+
+  try {
+    const uploadRes = await fetchFn(initRes.session.uploadUrl, requestInit);
+    const bodyJson = (await uploadRes.json().catch(() => null)) as {
+      id?: string;
+      error?: {
+        code?: number;
+        message?: string;
+        errors?: Array<{reason?: string; message?: string}>;
+      };
+    } | null;
+
+    if (!uploadRes.ok) {
+      const reason = bodyJson?.error?.errors?.[0]?.reason ?? '';
+      const rawMsg = bodyJson?.error?.message ?? bodyJson?.error?.errors?.[0]?.message;
+      const isTemporary =
+        uploadRes.status === 429 ||
+        uploadRes.status >= 500 ||
+        reason === 'backendError' ||
+        reason === 'rateLimitExceeded';
+      return {
+        platform: 'youtube',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: isTemporary
+          ? 'YOUTUBE_UPLOAD_TEMPORARY_ERROR'
+          : uploadRes.status === 401
+            ? 'YOUTUBE_OAUTH_TOKEN_EXPIRED'
+            : reason === 'quotaExceeded'
+              ? 'YOUTUBE_QUOTA_EXCEEDED'
+              : 'YOUTUBE_RESUMABLE_UPLOAD_FAILED',
+        errorMessage: sanitizeGoogleApiErrorMessage(
+          rawMsg,
+          `YouTube resumable upload failed (HTTP ${uploadRes.status}).`
+        ),
+      };
+    }
+
+    const uploadedVideoId = bodyJson?.id?.trim() ?? '';
+    if (!isValidYouTubeVideoId(uploadedVideoId)) {
+      return {
+        platform: 'youtube',
+        status: 'failed',
+        postId: null,
+        publishedUrl: null,
+        errorCode: 'YOUTUBE_MISSING_VIDEO_ID',
+        errorMessage:
+          'YouTube upload completed without returning a confirmed video ID. Retry to verify or re-upload.',
+      };
+    }
+
+    return {
+      platform: 'youtube',
+      status: initRes.session.scheduledPublishAt ? 'scheduled' : 'published',
+      postId: uploadedVideoId,
+      publishedUrl: buildYouTubeCanonicalUrl(uploadedVideoId, input.sourceType),
+      errorCode: null,
+      errorMessage: null,
+    };
+  } catch (error) {
+    return {
+      platform: 'youtube',
+      status: 'failed',
+      postId: null,
+      publishedUrl: null,
+      errorCode: 'YOUTUBE_UPLOAD_TEMPORARY_ERROR',
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : 'Network error while streaming video to YouTube.',
+    };
+  }
 }

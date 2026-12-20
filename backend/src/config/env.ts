@@ -410,6 +410,28 @@ const rawEnvSchema = z.object({
     .enum(['true', 'false'])
     .optional()
     .transform((val) => (val === undefined ? undefined : val === 'true')),
+  R2_ACCOUNT_ID: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val))
+    .refine((val) => !val || /^[a-zA-Z0-9_-]{8,128}$/.test(val), {
+      message: 'R2_ACCOUNT_ID must contain only valid account ID characters.',
+    }),
+  R2_ACCESS_KEY_ID: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  R2_SECRET_ACCESS_KEY: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val)),
+  R2_BUCKET_NAME: z
+    .string()
+    .optional()
+    .transform((val) => stripOuterQuotes(val))
+    .refine((val) => !val || /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(val), {
+      message: 'R2_BUCKET_NAME must be a valid Cloudflare R2 bucket name.',
+    }),
   SCHEDULER_CRON_SECRET: z
     .string()
     .optional()
@@ -466,6 +488,10 @@ export interface AppEnv {
   S3_ACCESS_KEY_ID?: string;
   S3_SECRET_ACCESS_KEY?: string;
   S3_FORCE_PATH_STYLE?: boolean;
+  R2_ACCOUNT_ID?: string;
+  R2_ACCESS_KEY_ID?: string;
+  R2_SECRET_ACCESS_KEY?: string;
+  R2_BUCKET_NAME?: string;
   SCHEDULER_CRON_SECRET?: string;
   LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error';
   FFMPEG_PATH?: string;
@@ -533,6 +559,10 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     S3_ACCESS_KEY_ID: parsed.S3_ACCESS_KEY_ID,
     S3_SECRET_ACCESS_KEY: parsed.S3_SECRET_ACCESS_KEY,
     S3_FORCE_PATH_STYLE: parsed.S3_FORCE_PATH_STYLE,
+    R2_ACCOUNT_ID: parsed.R2_ACCOUNT_ID,
+    R2_ACCESS_KEY_ID: parsed.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: parsed.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET_NAME: parsed.R2_BUCKET_NAME,
     SCHEDULER_CRON_SECRET: parsed.SCHEDULER_CRON_SECRET,
     LOG_LEVEL: parsed.LOG_LEVEL,
     FFMPEG_PATH: parsed.FFMPEG_PATH,

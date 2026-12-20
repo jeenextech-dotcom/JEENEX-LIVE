@@ -8,9 +8,18 @@ import {AppError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
 import {isBlockedHostOrIp} from './mediaStorageService.js';
 import {
+  buildR2JobPrefix,
+  DEFAULT_PRESIGNED_URL_TTL_SECONDS,
   getConfiguredCloudStorageClient,
+  isAllowedR2ObjectKey,
   isProductionEnvironment,
+  LEGACY_PREFIX_IG_SCHEDULED,
+  R2_PREFIX_FAILED,
+  R2_PREFIX_PUBLISHED_BACKUP,
+  R2_PREFIX_SCHEDULED,
+  R2_PREFIX_TEMP,
   resolveActiveMediaStorageBackend,
+  sanitizeR2KeySegment,
   type PersistentMediaBackendType,
   type PersistentObjectStorageClient,
 } from './persistentMediaStorage.js';
@@ -21,7 +30,14 @@ export const EPHEMERAL_MEDIA_TTL_MS = 15 * 60 * 1000; // 15 minutes
 export const POST_PUBLISH_CLEANUP_DELAY_MS = 24 * 60 * 60 * 1000; // 24 hours after successful publish
 export const DEFAULT_CLOUD_STORAGE_QUOTA_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB storage quota
 export const DEFAULT_EPHEMERAL_MEDIA_DIR = path.join(os.tmpdir(), 'jeenex-ig-relay');
-export const CLOUD_SCHEDULED_PREFIX = 'ig-scheduled/';
+export const CLOUD_SCHEDULED_PREFIX = R2_PREFIX_SCHEDULED;
+const ALL_CLOUD_MEDIA_PREFIXES = [
+  R2_PREFIX_SCHEDULED,
+  R2_PREFIX_FAILED,
+  R2_PREFIX_PUBLISHED_BACKUP,
+  R2_PREFIX_TEMP,
+  LEGACY_PREFIX_IG_SCHEDULED,
+] as const;
 
 const MEDIA_ID_REGEX = /^igm_[a-f0-9]{24,48}$/;
 
@@ -86,6 +102,9 @@ export interface StagedMediaResult {
   expiresAt: string;
   storageBackend: PersistentMediaBackendType;
   verified: boolean;
+  objectKey?: string | null;
+  metaObjectKey?: string | null;
+  bucketName?: string | null;
 }
 
 export function resolveConfiguredMediaStorageDir(explicitDir?: string): string {
@@ -128,13 +147,14 @@ export function assertPersistentStorageReadyForSchedule(options?: {
   const activeBackend = resolveActiveMediaStorageBackend(options?.storageDir);
   if (activeBackend === 'ephemeral_local' && isProductionEnvironment()) {
     throw new AppError(
-      'Persistent media storage is required for scheduled Instagram publishing in production (temporary /tmp storage is wiped on Render restarts). Configure Cloudflare R2/S3 (S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY, S3_ENDPOINT), FIREBASE_STORAGE_BUCKET, or a mounted Render disk via MEDIA_STORAGE_DIR.',
+      'Persistent media storage is required for scheduled publishing in production (temporary /tmp storage is wiped on Render restarts). Configure Cloudflare R2 (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME), S3-compatible storage, FIREBASE_STORAGE_BUCKET, or a mounted Render disk via MEDIA_STORAGE_DIR.',
       {
         statusCode: 503,
         code: 'PERSISTENT_MEDIA_STORAGE_NOT_CONFIGURED',
         details: {
           requiredOptions: [
-            'S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY (+ S3_ENDPOINT for Cloudflare R2)',
+            'R2_ACCOUNT_ID + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY + R2_BUCKET_NAME (Cloudflare R2)',
+            'S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY (+ S3_ENDPOINT)',
             'FIREBASE_STORAGE_BUCKET (uses existing Firebase Admin credentials)',
             'MEDIA_STORAGE_DIR pointing to a mounted persistent disk outside /tmp',
           ],
@@ -171,28 +191,49 @@ export type OpenEphemeralDeliveryResult =
 const ephemeralStore = new Map<string, EphemeralInstagramMediaRecord>();
 let cleanupTimerStarted = false;
 
-function sanitizeObjectKeySegment(raw: string): string {
-  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
-  if (!cleaned || cleaned === '.' || cleaned === '..') {
-    return 'unknown';
-  }
-  return cleaned.slice(0, 128);
-}
-
 function buildCloudObjectKeys(
   userId: string,
   jobId: string,
   mediaId: string,
-  ext: string
+  ext: string,
+  options?: {
+    purpose?: EphemeralInstagramMediaPurpose;
+    kind?: EphemeralInstagramMediaKind;
+    prefix?:
+      | typeof R2_PREFIX_TEMP
+      | typeof R2_PREFIX_SCHEDULED
+      | typeof R2_PREFIX_PUBLISHED_BACKUP
+      | typeof R2_PREFIX_FAILED
+      | typeof LEGACY_PREFIX_IG_SCHEDULED;
+  }
 ): {objectKey: string; metaObjectKey: string; jobPrefix: string} {
-  const safeUser = sanitizeObjectKeySegment(userId);
-  const safeJob = sanitizeObjectKeySegment(jobId);
-  const jobPrefix = `${CLOUD_SCHEDULED_PREFIX}${safeUser}/${safeJob}/`;
+  const prefix =
+    options?.prefix ??
+    (options?.purpose === 'immediate' ? R2_PREFIX_TEMP : R2_PREFIX_SCHEDULED);
+  const jobPrefix = buildR2JobPrefix(prefix, userId, jobId);
+  const baseName =
+    options?.purpose === 'schedule'
+      ? options.kind === 'cover'
+        ? 'cover'
+        : 'source'
+      : sanitizeR2KeySegment(mediaId);
+  const safeExt = ext.replace(/[^a-zA-Z0-9.]/g, '');
+  const metaName = sanitizeR2KeySegment(mediaId);
   return {
     jobPrefix,
-    objectKey: `${jobPrefix}${mediaId}${ext}`,
-    metaObjectKey: `${jobPrefix}${mediaId}.meta.json`,
+    objectKey: `${jobPrefix}${baseName}${safeExt}`,
+    metaObjectKey: `${jobPrefix}${metaName}.meta.json`,
   };
+}
+
+function getAllCloudJobPrefixes(userId: string, jobId: string): string[] {
+  return [
+    buildR2JobPrefix(R2_PREFIX_SCHEDULED, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_FAILED, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_PUBLISHED_BACKUP, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_TEMP, userId, jobId),
+    buildR2JobPrefix(LEGACY_PREFIX_IG_SCHEDULED, userId, jobId),
+  ];
 }
 
 // Primary sidecar directory sits INSIDE storageDir so mounted persistent disks keep videos AND metadata together.
@@ -307,11 +348,9 @@ function parseSidecarJson(
     if (isCloud) {
       if (
         typeof parsed.objectKey !== 'string' ||
-        !parsed.objectKey.startsWith(CLOUD_SCHEDULED_PREFIX) ||
-        parsed.objectKey.includes('..') ||
+        !isAllowedR2ObjectKey(parsed.objectKey) ||
         typeof parsed.metaObjectKey !== 'string' ||
-        !parsed.metaObjectKey.startsWith(CLOUD_SCHEDULED_PREFIX) ||
-        parsed.metaObjectKey.includes('..')
+        !isAllowedR2ObjectKey(parsed.metaObjectKey)
       ) {
         return null;
       }
@@ -594,6 +633,44 @@ export function buildEphemeralInstagramDeliveryUrl(params: {
   return url.toString();
 }
 
+export function resolveDeliveryUrlForStagedMedia(
+  record: EphemeralInstagramMediaRecord,
+  options: {
+    publicOrigin?: string | null;
+    mediaRoutePrefix?: string;
+    allowHttpForLocalTest?: boolean;
+    presignedExpiresSeconds?: number;
+  } = {}
+): string {
+  if (isCloudStoredRecord(record) && record.objectKey) {
+    const cloud = getConfiguredCloudStorageClient();
+    if (cloud?.createPresignedGetUrl) {
+      try {
+        const signed = cloud.createPresignedGetUrl(
+          record.objectKey,
+          options.presignedExpiresSeconds ?? DEFAULT_PRESIGNED_URL_TTL_SECONDS
+        );
+        if (
+          signed.startsWith('https://') ||
+          (options.allowHttpForLocalTest && signed.startsWith('http://'))
+        ) {
+          return signed;
+        }
+      } catch {
+        // Fall through to authenticated backend HTTPS relay URL
+      }
+    }
+  }
+
+  return buildEphemeralInstagramDeliveryUrl({
+    mediaId: record.mediaId,
+    token: record.token,
+    publicOrigin: options.publicOrigin,
+    mediaRoutePrefix: options.mediaRoutePrefix,
+    allowHttpForLocalTest: options.allowHttpForLocalTest,
+  });
+}
+
 export function parseHttpRangeHeader(
   rangeHeader: string | undefined,
   totalBytes: number
@@ -858,25 +935,31 @@ export async function cleanupExpiredEphemeralMedia(
   // Clean due records in cloud storage (published 24h ago or expired immediate)
   const cloud = getConfiguredCloudStorageClient();
   if (cloud) {
-    try {
-      const listed = await cloud.listObjects(CLOUD_SCHEDULED_PREFIX);
-      const metaKeys = listed
-        .map((item) => item.key)
-        .filter((key) => key.endsWith('.meta.json'));
+    const seenMetaKeys = new Set<string>();
+    for (const prefix of ALL_CLOUD_MEDIA_PREFIXES) {
+      try {
+        const listed = await cloud.listObjects(prefix);
+        const metaKeys = listed
+          .map((item) => item.key)
+          .filter((key) => key.endsWith('.meta.json'));
 
-      for (const metaKey of metaKeys) {
-        const buf = await cloud.getObjectBuffer(metaKey).catch(() => null);
-        const rec = buf ? parseSidecarJson(buf.toString('utf8')) : null;
-        if (rec && isRecordDueForCleanup(rec, nowMs)) {
-          ephemeralStore.delete(rec.mediaId);
-          await removeRecordFiles(rec);
-          removed += 1;
+        for (const metaKey of metaKeys) {
+          if (seenMetaKeys.has(metaKey)) continue;
+          seenMetaKeys.add(metaKey);
+          const buf = await cloud.getObjectBuffer(metaKey).catch(() => null);
+          const rec = buf ? parseSidecarJson(buf.toString('utf8')) : null;
+          if (rec && isRecordDueForCleanup(rec, nowMs)) {
+            ephemeralStore.delete(rec.mediaId);
+            await removeRecordFiles(rec);
+            removed += 1;
+          }
         }
+      } catch (error) {
+        logger.warn('Failed sweeping expired cloud scheduled media', {
+          prefix,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-    } catch (error) {
-      logger.warn('Failed sweeping expired cloud Instagram scheduled media', {
-        error: error instanceof Error ? error.message : String(error),
-      });
     }
   }
 
@@ -966,8 +1049,9 @@ export async function markScheduledMediaPublishedForDelayedCleanup(
 
   const cloud = getConfiguredCloudStorageClient();
   if (cloud) {
-    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
-    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    for (const jobPrefix of getAllCloudJobPrefixes(userId, jobId)) {
+      await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    }
   }
 
   const safeDelayMs = Math.max(60_000, delayMs);
@@ -976,6 +1060,55 @@ export async function markScheduledMediaPublishedForDelayedCleanup(
 
   for (const [mediaId, entry] of ephemeralStore.entries()) {
     if (entry.userId !== userId || entry.jobId !== jobId) continue;
+
+    // On real Cloudflare R2 buckets, archive published media into published-backup/{userId}/{jobId}/
+    // (15-day R2 lifecycle rule) and remove it from scheduled/.
+    if (
+      cloud?.isR2 &&
+      cloud.copyObject &&
+      isCloudStoredRecord(entry) &&
+      entry.objectKey &&
+      entry.metaObjectKey &&
+      !entry.objectKey.startsWith(R2_PREFIX_PUBLISHED_BACKUP)
+    ) {
+      const oldObjectKey = entry.objectKey;
+      const oldMetaObjectKey = entry.metaObjectKey;
+      const ext = path.extname(oldObjectKey) || (entry.kind === 'cover' ? '.jpg' : '.mp4');
+      const backupKeys = buildCloudObjectKeys(userId, jobId, entry.mediaId, ext, {
+        purpose: 'schedule',
+        kind: entry.kind,
+        prefix: R2_PREFIX_PUBLISHED_BACKUP,
+      });
+      try {
+        await cloud.copyObject(oldObjectKey, backupKeys.objectKey);
+        const backupHead = await cloud.headObject(backupKeys.objectKey);
+        if (backupHead.exists && backupHead.sizeBytes === entry.fileSizeBytes) {
+          const archived: EphemeralInstagramMediaRecord = {
+            ...entry,
+            lifecycleStatus: 'published_pending_cleanup',
+            objectKey: backupKeys.objectKey,
+            metaObjectKey: backupKeys.metaObjectKey,
+            filePath: backupKeys.objectKey,
+            publishedAtMs: nowMs,
+            deleteAfterMs,
+            expiresAtMs: Math.max(entry.expiresAtMs, deleteAfterMs),
+          };
+          ephemeralStore.set(mediaId, archived);
+          await writeSidecarRecord(archived);
+          await cloud.deleteObject(oldObjectKey).catch(() => false);
+          await cloud.deleteObject(oldMetaObjectKey).catch(() => false);
+          updatedCount += 1;
+          continue;
+        }
+      } catch (archiveErr) {
+        logger.warn('Failed archiving published media to published-backup/; retaining in scheduled/', {
+          userId,
+          jobId,
+          error: archiveErr instanceof Error ? archiveErr.message : String(archiveErr),
+        });
+      }
+    }
+
     const updated: EphemeralInstagramMediaRecord = {
       ...entry,
       lifecycleStatus: 'published_pending_cleanup',
@@ -1004,14 +1137,61 @@ export async function markScheduledMediaFailedRetained(
 
   const cloud = getConfiguredCloudStorageClient();
   if (cloud) {
-    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
-    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    for (const jobPrefix of getAllCloudJobPrefixes(userId, jobId)) {
+      await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    }
   }
 
   let updatedCount = 0;
 
   for (const [mediaId, entry] of ephemeralStore.entries()) {
     if (entry.userId !== userId || entry.jobId !== jobId) continue;
+
+    if (
+      cloud?.isR2 &&
+      cloud.copyObject &&
+      isCloudStoredRecord(entry) &&
+      entry.objectKey &&
+      entry.metaObjectKey &&
+      !entry.objectKey.startsWith(R2_PREFIX_FAILED)
+    ) {
+      const oldObjectKey = entry.objectKey;
+      const oldMetaObjectKey = entry.metaObjectKey;
+      const ext = path.extname(oldObjectKey) || (entry.kind === 'cover' ? '.jpg' : '.mp4');
+      const failedKeys = buildCloudObjectKeys(userId, jobId, entry.mediaId, ext, {
+        purpose: 'schedule',
+        kind: entry.kind,
+        prefix: R2_PREFIX_FAILED,
+      });
+      try {
+        await cloud.copyObject(oldObjectKey, failedKeys.objectKey);
+        const failedHead = await cloud.headObject(failedKeys.objectKey);
+        if (failedHead.exists && failedHead.sizeBytes === entry.fileSizeBytes) {
+          const retained: EphemeralInstagramMediaRecord = {
+            ...entry,
+            purpose: 'schedule',
+            lifecycleStatus: 'failed_retained',
+            objectKey: failedKeys.objectKey,
+            metaObjectKey: failedKeys.metaObjectKey,
+            filePath: failedKeys.objectKey,
+            deleteAfterMs: null,
+          };
+          ephemeralStore.set(mediaId, retained);
+          await writeSidecarRecord(retained);
+          await cloud.deleteObject(oldObjectKey).catch(() => false);
+          await cloud.deleteObject(oldMetaObjectKey).catch(() => false);
+          updatedCount += 1;
+          continue;
+        }
+      } catch (archiveErr) {
+        logger.warn('Failed archiving failed media to failed/; retaining in scheduled/', {
+          userId,
+          jobId,
+          error: archiveErr instanceof Error ? archiveErr.message : String(archiveErr),
+        });
+      }
+    }
+
     const updated: EphemeralInstagramMediaRecord = {
       ...entry,
       purpose: 'schedule',
@@ -1035,7 +1215,9 @@ export async function getCloudStorageUsage(
 
   const cloud = getConfiguredCloudStorageClient();
   if (cloud) {
-    await hydrateCloudRecords(cloud, CLOUD_SCHEDULED_PREFIX, 0).catch(() => []);
+    for (const prefix of ALL_CLOUD_MEDIA_PREFIXES) {
+      await hydrateCloudRecords(cloud, prefix, 0).catch(() => []);
+    }
   }
 
   let usedBytes = 0;
@@ -1134,8 +1316,9 @@ export async function deleteEphemeralInstagramMediaForJob(
 
   const cloud = getConfiguredCloudStorageClient();
   if (cloud) {
-    const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
-    await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    for (const jobPrefix of getAllCloudJobPrefixes(userId, jobId)) {
+      await hydrateCloudRecords(cloud, jobPrefix, 0).catch(() => []);
+    }
   }
 
   let deletedCount = 0;
@@ -1201,18 +1384,22 @@ export async function resolveStagedEphemeralMediaForJob(
     return null;
   }
 
-  const {jobPrefix} = buildCloudObjectKeys(userId, jobId, 'lookup', '');
-  const records = await hydrateCloudRecords(cloud, jobPrefix, nowMs);
-  let latest: EphemeralInstagramMediaRecord | null = null;
-  for (const entry of records) {
-    if (entry.userId !== userId || entry.jobId !== jobId) continue;
-    if ((entry.kind ?? 'video') !== kind) continue;
-    if (isRecordDueForCleanup(entry, nowMs)) continue;
-    if (!latest || entry.createdAtMs > latest.createdAtMs) {
-      latest = entry;
+  for (const jobPrefix of getAllCloudJobPrefixes(userId, jobId)) {
+    const records = await hydrateCloudRecords(cloud, jobPrefix, nowMs).catch(() => []);
+    let latest: EphemeralInstagramMediaRecord | null = null;
+    for (const entry of records) {
+      if (entry.userId !== userId || entry.jobId !== jobId) continue;
+      if ((entry.kind ?? 'video') !== kind) continue;
+      if (isRecordDueForCleanup(entry, nowMs)) continue;
+      if (!latest || entry.createdAtMs > latest.createdAtMs) {
+        latest = entry;
+      }
+    }
+    if (latest) {
+      return {...latest};
     }
   }
-  return latest ? {...latest} : null;
+  return null;
 }
 
 async function writeSourceToFile(
@@ -1408,7 +1595,8 @@ export async function stageEphemeralInstagramVideoStream(
       params.userId,
       params.jobId,
       mediaId,
-      ext
+      ext,
+      {purpose, kind: 'video'}
     );
     let writtenBytes = 0;
 
@@ -1527,6 +1715,9 @@ export async function stageEphemeralInstagramVideoStream(
     expiresAt: new Date(record.expiresAtMs).toISOString(),
     storageBackend: record.storageBackend ?? activeBackend,
     verified: true,
+    objectKey: record.objectKey ?? null,
+    metaObjectKey: record.metaObjectKey ?? null,
+    bucketName: cloud?.bucketName ?? null,
   };
 }
 
@@ -1604,7 +1795,8 @@ export async function stageEphemeralInstagramCoverImage(
       params.userId,
       params.jobId,
       mediaId,
-      '.jpg'
+      '.jpg',
+      {purpose, kind: 'cover'}
     );
     try {
       await cloud.putObject({
@@ -1706,6 +1898,9 @@ export async function stageEphemeralInstagramCoverImage(
     expiresAt: new Date(record.expiresAtMs).toISOString(),
     storageBackend: record.storageBackend ?? activeBackend,
     verified: true,
+    objectKey: record.objectKey ?? null,
+    metaObjectKey: record.metaObjectKey ?? null,
+    bucketName: cloud?.bucketName ?? null,
   };
 }
 
@@ -1726,10 +1921,13 @@ export async function openEphemeralMediaForDelivery(
 
   const cloud = getConfiguredCloudStorageClient();
   if (!entry && cloud) {
-    const records = await hydrateCloudRecords(cloud, CLOUD_SCHEDULED_PREFIX, nowMs).catch(
-      () => []
-    );
-    entry = records.find((r) => r.mediaId === mediaId) ?? null;
+    for (const prefix of ALL_CLOUD_MEDIA_PREFIXES) {
+      const records = await hydrateCloudRecords(cloud, prefix, nowMs).catch(
+        () => []
+      );
+      entry = records.find((r) => r.mediaId === mediaId) ?? null;
+      if (entry) break;
+    }
   }
 
   if (!entry) {

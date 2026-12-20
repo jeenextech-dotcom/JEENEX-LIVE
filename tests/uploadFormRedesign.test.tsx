@@ -218,13 +218,13 @@ test('VideoUploadScreen renders approved mockup workflow with Common Content, Ad
   assert.match(html, /MP4, MOV, WebM/);
   assert.match(html, /Tap to Select Video/);
   assert.match(html, /Thumbnail \/ Cover/);
-  assert.match(html, /Content Details/);
+  assert.match(html, /Common Content/);
   assert.match(html, /\(All Platforms\)/);
   assert.match(html, /Title \*/);
   assert.match(html, /Description \*/);
   assert.match(html, /Tags/);
-  assert.match(html, /Add Tag/);
-  assert.match(html, /Publish to Platforms/);
+  assert.match(html, /Add tag\.\.\./i);
+  assert.match(html, /Add to Platforms/);
   assert.match(html, /aria-label="Add to YouTube"/);
   assert.match(html, /aria-label="Add to Facebook"/);
   assert.match(html, /aria-label="Add to Instagram"/);
@@ -264,8 +264,8 @@ test('ShortsUploadScreen renders approved Shorts/Reels workflow with Video/Short
   assert.match(html, /Upload Short \/ Reel/);
   assert.match(html, /Tap to Select Short \/ Reel \(9:16\)/);
   assert.match(html, /Thumbnail \/ Cover/);
-  assert.match(html, /Content Details/);
-  assert.match(html, /Publish to Platforms/);
+  assert.match(html, /Common Content/);
+  assert.match(html, /Add to Platforms/);
   assert.match(html, />Edit</);
   assert.match(html, />Copy All</);
   assert.doesNotMatch(html, /Platform Preview &amp; Edit/);
@@ -274,3 +274,33 @@ test('ShortsUploadScreen renders approved Shorts/Reels workflow with Video/Short
   assert.match(html, /Save Draft/);
 });
 
+test('Edit All Platforms modal portals above AppShell bottom nav with scrollable body and sticky Cancel/Save All footer on both upload screens', async () => {
+  const {readFileSync} = await import('node:fs');
+  const formSrc = readFileSync('src/components/UploadStudioForm.tsx', 'utf8');
+  const shortsSrc = readFileSync('src/screens/ShortsUploadScreen.tsx', 'utf8');
+  const videoSrc = readFileSync('src/screens/VideoUploadScreen.tsx', 'utf8');
+
+  assert.match(shortsSrc, /<UploadStudioForm\b/);
+  assert.match(videoSrc, /<UploadStudioForm\b/);
+
+  // Portals out of <main class="relative z-10"> above AppShell bottom nav (z-30)
+  assert.match(formSrc, /import \{createPortal\} from 'react-dom';/);
+  assert.match(formSrc, /createPortal\(/);
+  assert.match(formSrc, /document\.body\.style\.overflow = 'hidden'/);
+  assert.match(
+    formSrc,
+    /aria-label="Edit All Platforms"\s+className="[^"]*fixed inset-0 z-\[60\][^"]*pb-\[calc\(68px_\+_env\(safe-area-inset-bottom\)\)\][^"]*lg:pb-4[^"]*"/
+  );
+  // Card clamps to overlay height, body scrolls independently, footer stays pinned
+  assert.match(
+    formSrc,
+    /flex max-h-full min-h-0 w-full max-w-lg flex-col overflow-hidden/
+  );
+  assert.match(formSrc, /flex-1 min-h-0 overflow-y-auto overscroll-contain/);
+  assert.match(
+    formSrc,
+    /shrink-0 z-10 flex items-center gap-2\.5 border-t border-slate-200 bg-white px-5 py-3/
+  );
+  assert.match(formSrc, />\s*Cancel\s*</);
+  assert.match(formSrc, /<span>Save All<\/span>/);
+});

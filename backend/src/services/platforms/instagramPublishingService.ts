@@ -76,6 +76,7 @@ function mapMetaApiErrorOutcome(
   fallbackMessage: string
 ): PlatformPublishOutcome {
   const code = payload?.error?.code;
+  const subcode = payload?.error?.error_subcode;
   const message = payload?.error?.message?.trim() || fallbackMessage;
 
   if (code === 190 || status === 401) {
@@ -108,7 +109,11 @@ function mapMetaApiErrorOutcome(
     code === 4 ||
     code === 17 ||
     code === 32 ||
-    code === 613
+    code === 613 ||
+    code === 9004 ||
+    code === 2207052 ||
+    subcode === 2207052 ||
+    subcode === 2207026
   ) {
     return {
       platform: 'instagram',

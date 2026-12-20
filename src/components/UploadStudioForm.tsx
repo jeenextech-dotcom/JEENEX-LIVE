@@ -1,6 +1,8 @@
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   AlertCircle,
+  BarChart3,
   Calendar,
   CalendarClock,
   Check,
@@ -55,6 +57,7 @@ import {
 } from '../utils/uploadFormCopyAll';
 import {PlatformIcon} from './BrandLogo';
 import {PublishStatusCard} from './PublishStatusCard';
+import {PublishStatusModal} from './PublishStatusModal';
 import {TagChipsInput} from './TagChipsInput';
 import {VideoThumbnailPicker} from './VideoThumbnailPicker';
 
@@ -124,6 +127,8 @@ interface UploadStudioFormProps {
   thumbnailWarnings: Partial<Record<PlatformId, string>>;
   activeJob: PublishingJobRecord | null;
   secondaryJob: PublishingJobRecord | null;
+  allJobs?: PublishingJobRecord[];
+  onRefreshJobs?: () => Promise<void> | void;
   retryingPlatform: PlatformId | null;
   retryingThumbnailPlatform?: 'youtube' | 'facebook' | null;
   onRetryPlatform: (job: PublishingJobRecord, platform: PlatformId) => void;
@@ -189,6 +194,8 @@ export function UploadStudioForm({
   thumbnailWarnings,
   activeJob,
   secondaryJob,
+  allJobs = [],
+  onRefreshJobs,
   retryingPlatform,
   retryingThumbnailPlatform = null,
   onRetryPlatform,
@@ -197,11 +204,26 @@ export function UploadStudioForm({
   const isShort = modeType === 'short';
 
   const [editModalOpen, setEditModalOpen] = useState(false);
+  const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [draftYouTube, setDraftYouTube] = useState<YouTubeContentPayload>(youtube);
   const [draftFacebook, setDraftFacebook] = useState<FacebookContentPayload>(facebook);
   const [draftInstagram, setDraftInstagram] = useState<InstagramContentPayload>(instagram);
   const [draftYtPendingTag, setDraftYtPendingTag] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
+
+  useEffect(() => {
+    if (!editModalOpen) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setEditModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [editModalOpen]);
 
   const openEditAllModal = () => {
     setDraftYouTube({...youtube, tags: [...youtube.tags]});
@@ -970,6 +992,20 @@ export function UploadStudioForm({
             </span>
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={() => setStatusModalOpen(true)}
+          className="inline-flex h-12 w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#FFD02C] via-[#FFC107] to-[#F5B400] px-5 text-[#0A162E] shadow-[0_8px_20px_rgba(245,180,0,0.32)] transition hover:brightness-105 active:scale-[0.99] cursor-pointer"
+        >
+          <BarChart3 className="h-4.5 w-4.5 shrink-0 text-[#0A162E]" aria-hidden="true" />
+          <span className="font-display text-sm font-extrabold tracking-wide uppercase">
+            STATUS
+          </span>
+          <span className="text-xs font-semibold text-[#0A162E]/85">
+            Video / Reel Status
+          </span>
+        </button>
       </section>
 
       {/* Genuine non-Facebook thumbnail warnings only */}
@@ -1020,16 +1056,18 @@ export function UploadStudioForm({
       )}
 
       {/* SINGLE Working "Edit All Platforms" Popup Modal (exact mockup frame 3) */}
-      {editModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Edit All Platforms"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#0A162E]/70 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-        >
-          <div className="flex max-h-[92dvh] w-full max-w-lg flex-col rounded-t-3xl bg-white text-[#0F172A] shadow-[0_24px_60px_rgba(0,0,0,0.65)] sm:rounded-3xl overflow-hidden">
+      {editModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Edit All Platforms"
+            className="fixed inset-0 z-[60] flex flex-col justify-end overflow-hidden bg-[#0A162E]/70 px-0 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px_+_env(safe-area-inset-bottom))] backdrop-blur-xs sm:items-center sm:justify-center sm:px-4 sm:pt-4 lg:pb-4"
+          >
+            <div className="flex max-h-full min-h-0 w-full max-w-lg flex-col overflow-hidden rounded-t-3xl bg-white text-[#0F172A] shadow-[0_24px_60px_rgba(0,0,0,0.65)] sm:rounded-3xl">
             {/* Modal Header */}
-            <div className="flex items-start justify-between gap-3 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-5 py-4 text-white">
+            <div className="shrink-0 flex items-start justify-between gap-3 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-5 py-4 text-white">
               <div className="flex items-center gap-3 min-w-0">
                 <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shadow-[0_0_16px_rgba(255,106,0,0.45)]">
                   <Pencil className="h-5 w-5" aria-hidden="true" />
@@ -1054,7 +1092,7 @@ export function UploadStudioForm({
             </div>
 
             {/* Scrollable Body */}
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-5">
               {/* YouTube Section */}
               <div className="space-y-2.5">
                 <div className="flex items-center gap-2">
@@ -1347,20 +1385,45 @@ export function UploadStudioForm({
               </div>
             </div>
 
-            {/* Modal Footer: Save All */}
-            <div className="border-t border-slate-200 bg-white px-5 py-3.5">
+            {/* Sticky Bottom Footer: Always Visible Cancel & Save All */}
+            <div className="shrink-0 z-10 flex items-center gap-2.5 border-t border-slate-200 bg-white px-5 py-3">
+              <button
+                type="button"
+                onClick={() => setEditModalOpen(false)}
+                className="inline-flex h-12 shrink-0 items-center justify-center rounded-full border border-slate-300 bg-slate-100 px-5 font-display text-sm font-bold text-[#0A162E] hover:bg-slate-200 cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="button"
                 onClick={handleSaveAllModal}
-                className="btn-studio-orange inline-flex h-12 w-full items-center justify-center gap-2 rounded-full font-display text-sm font-extrabold cursor-pointer"
+                className="btn-studio-orange inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-full px-5 font-display text-sm font-extrabold cursor-pointer"
               >
                 <Check className="h-4 w-4 stroke-[3]" aria-hidden="true" />
                 <span>Save All</span>
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
+
+      {/* Responsive Publish Status Popup (Video Status & Reel Status) */}
+      <PublishStatusModal
+        isOpen={statusModalOpen}
+        initialTab={isShort ? 'reel' : 'video'}
+        onClose={() => setStatusModalOpen(false)}
+        activeJob={activeJob}
+        secondaryJob={secondaryJob}
+        jobs={allJobs}
+        previewThumbnailUrl={thumbnail?.previewObjectUrl ?? null}
+        youtubeProgress={youtubeProgress}
+        facebookProgress={facebookProgress}
+        instagramProgress={instagramProgress}
+        retryingPlatform={retryingPlatform}
+        onRetryPlatform={onRetryPlatform}
+        onRefreshStatus={onRefreshJobs}
+      />
 
       {/* Video Preview Modal */}
       {previewOpen && video && (

@@ -16,6 +16,110 @@ export type PersistentMediaBackendType =
   | 'persistent_disk'
   | 'ephemeral_local';
 
+export const R2_PREFIX_TEMP = 'temp/';
+export const R2_PREFIX_SCHEDULED = 'scheduled/';
+export const R2_PREFIX_PROCESSED = 'processed/';
+export const R2_PREFIX_PUBLISHED_BACKUP = 'published-backup/';
+export const R2_PREFIX_FAILED = 'failed/';
+export const LEGACY_PREFIX_IG_SCHEDULED = 'ig-scheduled/';
+
+export const ALLOWED_R2_PREFIXES = [
+  R2_PREFIX_TEMP,
+  R2_PREFIX_SCHEDULED,
+  R2_PREFIX_PROCESSED,
+  R2_PREFIX_PUBLISHED_BACKUP,
+  R2_PREFIX_FAILED,
+  LEGACY_PREFIX_IG_SCHEDULED,
+] as const;
+
+export const MIN_PRESIGNED_URL_TTL_SECONDS = 60;
+export const DEFAULT_PRESIGNED_URL_TTL_SECONDS = 1800; // 30 minutes
+export const MAX_PRESIGNED_URL_TTL_SECONDS = 3600; // 1 hour
+
+export function sanitizeR2KeySegment(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    return 'unknown';
+  }
+  return cleaned.slice(0, 128);
+}
+
+export function isAllowedR2ObjectKey(key: string): boolean {
+  if (!key || typeof key !== 'string') return false;
+  if (key.startsWith('/') || key.includes('\\') || key.includes('\0')) return false;
+  if (/[\x00-\x1F\x7F]/.test(key)) return false;
+  const segments = key.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.' || seg.length === 0)) return false;
+  return ALLOWED_R2_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+export function assertSafeObjectKey(key: string): string {
+  if (!key || typeof key !== 'string') {
+    throw new AppError('Cloud storage object key must be a non-empty string.', {
+      statusCode: 400,
+      code: 'CLOUD_STORAGE_INVALID_KEY',
+      expose: true,
+    });
+  }
+  if (
+    key.startsWith('/') ||
+    key.includes('\\') ||
+    key.includes('\0') ||
+    /[\x00-\x1F\x7F]/.test(key)
+  ) {
+    throw new AppError('Cloud storage object key contains disallowed characters.', {
+      statusCode: 400,
+      code: 'CLOUD_STORAGE_INVALID_KEY',
+      expose: true,
+    });
+  }
+  const segments = key.split('/');
+  if (segments.some((seg) => seg === '..' || seg === '.' || seg.length === 0)) {
+    throw new AppError('Cloud storage object key contains invalid path segments.', {
+      statusCode: 400,
+      code: 'CLOUD_STORAGE_INVALID_KEY',
+      expose: true,
+    });
+  }
+  return key;
+}
+
+export function buildR2JobPrefix(
+  prefix:
+    | typeof R2_PREFIX_TEMP
+    | typeof R2_PREFIX_SCHEDULED
+    | typeof R2_PREFIX_PROCESSED
+    | typeof R2_PREFIX_PUBLISHED_BACKUP
+    | typeof R2_PREFIX_FAILED
+    | typeof LEGACY_PREFIX_IG_SCHEDULED,
+  userId: string,
+  jobId: string
+): string {
+  return `${prefix}${sanitizeR2KeySegment(userId)}/${sanitizeR2KeySegment(jobId)}/`;
+}
+
+export function buildR2ObjectKeys(params: {
+  prefix:
+    | typeof R2_PREFIX_TEMP
+    | typeof R2_PREFIX_SCHEDULED
+    | typeof R2_PREFIX_PROCESSED
+    | typeof R2_PREFIX_PUBLISHED_BACKUP
+    | typeof R2_PREFIX_FAILED;
+  userId: string;
+  jobId: string;
+  fileName: string;
+  metaFileName?: string;
+}): {jobPrefix: string; objectKey: string; metaObjectKey: string} {
+  const jobPrefix = buildR2JobPrefix(params.prefix, params.userId, params.jobId);
+  const safeFile = sanitizeR2KeySegment(params.fileName);
+  const safeMeta = params.metaFileName ? sanitizeR2KeySegment(params.metaFileName) : `${safeFile}.meta.json`;
+  return {
+    jobPrefix,
+    objectKey: `${jobPrefix}${safeFile}`,
+    metaObjectKey: `${jobPrefix}${safeMeta}`,
+  };
+}
+
 export interface ObjectMetadataInfo {
   exists: boolean;
   sizeBytes: number;
@@ -35,6 +139,7 @@ export interface ObjectReadRange {
 export interface PersistentObjectStorageClient {
   readonly backend: 's3' | 'firebase_storage';
   readonly bucketName: string;
+  readonly isR2?: boolean;
   putObject(params: {
     key: string;
     body: Buffer | string;
@@ -54,6 +159,8 @@ export interface PersistentObjectStorageClient {
   getObjectBuffer(key: string, maxBytes?: number): Promise<Buffer | null>;
   deleteObject(key: string): Promise<boolean>;
   listObjects(prefix: string): Promise<ListedStorageObject[]>;
+  copyObject?(sourceKey: string, destinationKey: string): Promise<void>;
+  createPresignedGetUrl?(key: string, expiresInSeconds?: number): string;
 }
 
 let testCloudStorageOverride: PersistentObjectStorageClient | null = null;
@@ -145,12 +252,14 @@ export interface S3CompatibleClientConfig {
   region: string;
   endpoint?: string;
   forcePathStyle: boolean;
+  isR2?: boolean;
   fetchFn?: typeof fetch;
 }
 
 export class S3CompatibleObjectStorageClient implements PersistentObjectStorageClient {
   readonly backend = 's3' as const;
   readonly bucketName: string;
+  readonly isR2: boolean;
   private readonly accessKeyId: string;
   private readonly secretAccessKey: string;
   private readonly region: string;
@@ -160,6 +269,7 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
 
   constructor(config: S3CompatibleClientConfig) {
     this.bucketName = config.bucket;
+    this.isR2 = Boolean(config.isR2);
     this.accessKeyId = config.accessKeyId;
     this.secretAccessKey = config.secretAccessKey;
     this.region = config.region || 'auto';
@@ -284,7 +394,8 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
     contentType: string;
     sizeBytes: number;
   }): Promise<void> {
-    const target = this.buildRequestTarget(params.key);
+    const safeKey = assertSafeObjectKey(params.key);
+    const target = this.buildRequestTarget(safeKey);
     const usingFile = Boolean(params.filePath);
     const bufBody = usingFile
       ? null
@@ -331,7 +442,8 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
   }
 
   async headObject(key: string): Promise<ObjectMetadataInfo> {
-    const target = this.buildRequestTarget(key);
+    const safeKey = assertSafeObjectKey(key);
+    const target = this.buildRequestTarget(safeKey);
     const headers = this.signHeaders({
       method: 'HEAD',
       canonicalUri: target.canonicalUri,
@@ -366,7 +478,8 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
     key: string,
     range?: ObjectReadRange
   ): Promise<{stream: Readable; contentLength: number; totalBytes: number}> {
-    const target = this.buildRequestTarget(key);
+    const safeKey = assertSafeObjectKey(key);
+    const target = this.buildRequestTarget(safeKey);
     const extraHeaders: Record<string, string> = {};
     if (range) {
       extraHeaders.range = `bytes=${range.start}-${range.end}`;
@@ -403,7 +516,8 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
   }
 
   async getObjectBuffer(key: string, maxBytes = 1024 * 1024): Promise<Buffer | null> {
-    const target = this.buildRequestTarget(key);
+    const safeKey = assertSafeObjectKey(key);
+    const target = this.buildRequestTarget(safeKey);
     const headers = this.signHeaders({
       method: 'GET',
       canonicalUri: target.canonicalUri,
@@ -438,7 +552,8 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
   }
 
   async deleteObject(key: string): Promise<boolean> {
-    const target = this.buildRequestTarget(key);
+    const safeKey = assertSafeObjectKey(key);
+    const target = this.buildRequestTarget(safeKey);
     const headers = this.signHeaders({
       method: 'DELETE',
       canonicalUri: target.canonicalUri,
@@ -505,6 +620,94 @@ export class S3CompatibleObjectStorageClient implements PersistentObjectStorageC
     }
 
     return results;
+  }
+
+  async copyObject(sourceKey: string, destinationKey: string): Promise<void> {
+    const safeSource = assertSafeObjectKey(sourceKey);
+    const safeDestination = assertSafeObjectKey(destinationKey);
+    const target = this.buildRequestTarget(safeDestination);
+    const copySourceHeader = `/${encodeURIComponent(this.bucketName)}/${encodeS3ObjectKey(safeSource)}`;
+    const headers = this.signHeaders({
+      method: 'PUT',
+      canonicalUri: target.canonicalUri,
+      canonicalQuery: target.canonicalQuery,
+      host: target.url.host,
+      payloadHash: sha256Hex(''),
+      extraHeaders: {
+        'x-amz-copy-source': copySourceHeader,
+        'x-amz-metadata-directive': 'COPY',
+      },
+    });
+
+    const res = await this.fetchFn(target.url.toString(), {
+      method: 'PUT',
+      headers,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!res.ok) {
+      const errText = (await res.text().catch(() => '')).slice(0, 240);
+      throw new AppError(
+        `Cloud object storage copy failed (HTTP ${res.status})${errText ? `: ${errText}` : '.'}`,
+        {
+          statusCode: 502,
+          code: 'CLOUD_STORAGE_COPY_FAILED',
+          expose: true,
+        }
+      );
+    }
+  }
+
+  createPresignedGetUrl(
+    key: string,
+    expiresInSeconds: number = DEFAULT_PRESIGNED_URL_TTL_SECONDS
+  ): string {
+    const safeKey = assertSafeObjectKey(key);
+    const clampedTtl = Math.min(
+      MAX_PRESIGNED_URL_TTL_SECONDS,
+      Math.max(MIN_PRESIGNED_URL_TTL_SECONDS, Math.floor(expiresInSeconds))
+    );
+    const now = new Date();
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
+    const dateStamp = amzDate.slice(0, 8);
+    const credentialScope = `${dateStamp}/${this.region}/s3/aws4_request`;
+
+    const queryParams: Record<string, string> = {
+      'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+      'X-Amz-Credential': `${this.accessKeyId}/${credentialScope}`,
+      'X-Amz-Date': amzDate,
+      'X-Amz-Expires': String(clampedTtl),
+      'X-Amz-SignedHeaders': 'host',
+    };
+
+    const target = this.buildRequestTarget(safeKey, queryParams);
+    const canonicalHeaders = `host:${target.url.host}\n`;
+    const canonicalRequest = [
+      'GET',
+      target.canonicalUri,
+      target.canonicalQuery,
+      canonicalHeaders,
+      'host',
+      'UNSIGNED-PAYLOAD',
+    ].join('\n');
+
+    const stringToSign = [
+      'AWS4-HMAC-SHA256',
+      amzDate,
+      credentialScope,
+      sha256Hex(canonicalRequest),
+    ].join('\n');
+
+    const kDate = hmacSha256(`AWS4${this.secretAccessKey}`, dateStamp);
+    const kRegion = hmacSha256(kDate, this.region);
+    const kService = hmacSha256(kRegion, 's3');
+    const kSigning = hmacSha256(kService, 'aws4_request');
+    const signature = crypto
+      .createHmac('sha256', kSigning)
+      .update(stringToSign, 'utf8')
+      .digest('hex');
+
+    target.url.search = `${target.canonicalQuery}&X-Amz-Signature=${signature}`;
+    return target.url.toString();
   }
 }
 
@@ -640,6 +843,13 @@ class FirebaseStorageObjectClient implements PersistentObjectStorageClient {
       sizeBytes: Number(f.metadata?.size ?? 0),
     }));
   }
+
+  async copyObject(sourceKey: string, destinationKey: string): Promise<void> {
+    const safeSource = assertSafeObjectKey(sourceKey);
+    const safeDestination = assertSafeObjectKey(destinationKey);
+    const bucket = this.getBucket();
+    await bucket.file(safeSource).copy(bucket.file(safeDestination));
+  }
 }
 
 export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient | null {
@@ -654,8 +864,27 @@ export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient
     return null;
   }
 
+  // Primary: Cloudflare R2 via S3-compatible endpoint
+  if (
+    env.R2_ACCOUNT_ID &&
+    env.R2_ACCESS_KEY_ID &&
+    env.R2_SECRET_ACCESS_KEY &&
+    env.R2_BUCKET_NAME
+  ) {
+    return new S3CompatibleObjectStorageClient({
+      bucket: env.R2_BUCKET_NAME,
+      accessKeyId: env.R2_ACCESS_KEY_ID,
+      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
+      region: 'auto',
+      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
+      forcePathStyle: true,
+      isR2: true,
+    });
+  }
+
   if (env.S3_BUCKET && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) {
     const hasCustomEndpoint = Boolean(env.S3_ENDPOINT);
+    const inferredR2 = Boolean(env.S3_ENDPOINT?.includes('.r2.cloudflarestorage.com'));
     return new S3CompatibleObjectStorageClient({
       bucket: env.S3_BUCKET,
       accessKeyId: env.S3_ACCESS_KEY_ID,
@@ -663,6 +892,7 @@ export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient
       region: env.S3_REGION ?? 'auto',
       endpoint: env.S3_ENDPOINT,
       forcePathStyle: env.S3_FORCE_PATH_STYLE ?? hasCustomEndpoint,
+      isR2: inferredR2,
     });
   }
 

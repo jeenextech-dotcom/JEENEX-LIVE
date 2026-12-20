@@ -2275,6 +2275,19 @@ export default function App() {
     });
   }, []);
 
+  const handleRefreshPublishingJobs = useCallback(async () => {
+    const cloudJobs = await fetchUserPublishingJobsFromCloud(persisted.user.uid);
+    if (!cloudJobs) return;
+    setPersisted((prev) => {
+      const nextJobs = mergeJobs(prev.publishingJobs, cloudJobs);
+      return {
+        ...prev,
+        publishingJobs: nextJobs,
+        contentLibrary: nextJobs.map(buildContentLibraryFromJob),
+      };
+    });
+  }, [persisted.user.uid]);
+
   const handleResumeDraft = (job: PublishingJobRecord) => {
     setDraftToResume(job);
     if (job.sourceType === 'short') {
@@ -2570,6 +2583,8 @@ export default function App() {
             userId={persisted.user.uid}
             platforms={persisted.platforms}
             initialDraft={draftToResume}
+            publishingJobs={persisted.publishingJobs}
+            onRefreshJobs={handleRefreshPublishingJobs}
             onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onNavigate={navigateTo}
@@ -2583,6 +2598,8 @@ export default function App() {
             userId={persisted.user.uid}
             platforms={persisted.platforms}
             initialDraft={draftToResume}
+            publishingJobs={persisted.publishingJobs}
+            onRefreshJobs={handleRefreshPublishingJobs}
             onOpenConnectFlow={handleOpenConnectModal}
             onJobSaved={handlePublishingJobSaved}
             onNavigate={navigateTo}

@@ -180,6 +180,7 @@ export async function uploadVideoFileToInstagramRelay(params: {
   fileName: string;
   mimeType?: string;
   purpose?: 'immediate' | 'schedule';
+  unifiedRoute?: boolean;
   onProgress?: (progress: InstagramUploadProgress) => void;
   transport?: InstagramUploadTransport;
   retryDelayMs?: number;
@@ -191,20 +192,23 @@ export async function uploadVideoFileToInstagramRelay(params: {
   postPublishCleanupDelayHours?: number;
   storageBackend?: CloudStorageUsage['storageBackend'];
   verified?: boolean;
+  objectKey?: string;
+  bucketName?: string;
   storageUsage?: CloudStorageUsage;
 }> {
   const totalBytes = params.file.size;
   if (totalBytes <= 0) {
-    throw new Error('Selected video file is empty (0 bytes) and cannot be published to Instagram.');
+    throw new Error('Selected video file is empty (0 bytes) and cannot be published.');
   }
 
   const transport = params.transport ?? createInstagramBrowserXhrTransport();
   const retryDelayMs = params.retryDelayMs ?? 900;
   const resolvedMime = params.mimeType || params.file.type || 'video/mp4';
   const purposeQuery = params.purpose === 'schedule' ? '?purpose=schedule' : '';
+  const suffix = params.unifiedRoute ? '/media' : '/instagram/media';
   const endpointUrl = `${params.backendBaseUrl}/api/v1/publishing/jobs/${encodeURIComponent(
     params.jobId
-  )}/instagram/media${purposeQuery}`;
+  )}${suffix}${purposeQuery}`;
 
   params.onProgress?.({
     phase: 'preparing',

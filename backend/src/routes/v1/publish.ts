@@ -48,6 +48,7 @@ import {
   type PlatformPublishAdapters,
 } from '../../services/publishing/multiPlatformPublishService.js';
 import {
+  buildContentLibraryRecord,
   defaultPublishingStore,
   type PublishingStore,
 } from '../../services/publishing/publishingJobService.js';
@@ -56,7 +57,7 @@ import {
 } from '../../services/publishing/backgroundScheduler.js';
 import {
   cancelScheduledPublishingJob,
-  createInstagramScheduledJob,
+  createUnifiedScheduledJob,
   DEFAULT_SCHEDULE_TIMEZONE,
   formatCompactTickResponse,
   runInstagramScheduledPublishTick,
@@ -85,6 +86,9 @@ const videoFileReferenceSchema = z
       .default('local_device_reference'),
     deviceMediaId: z.string().trim().max(160).nullable().optional(),
     temporaryMediaUrl: z.string().trim().max(2000).nullable().optional(),
+    r2ObjectKey: z.string().trim().max(500).nullable().optional(),
+    r2CoverObjectKey: z.string().trim().max(500).nullable().optional(),
+    r2BucketName: z.string().trim().max(120).nullable().optional(),
   })
   .strict();
 
@@ -517,7 +521,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             storageDir: deps.ephemeralStorageDir,
           });
         }
-        const job = await createInstagramScheduledJob(
+        const job = await createUnifiedScheduledJob(
           {
             userId: req.authUser!.uid,
             idempotencyKey: body.idempotencyKey,
@@ -704,6 +708,7 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             publicRelayOrigin: deps.publicRelayOrigin,
             mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
             allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+            ephemeralStorageDir: deps.ephemeralStorageDir,
           }
         );
         sendSuccess(req, res, {
@@ -1223,82 +1228,108 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
     }
   );
 
-  router.post(
-    '/jobs/:jobId/instagram/media',
-    authMiddleware,
-    validateRequest({params: jobParamsSchema}),
-    async (req: Request, res: Response, next: NextFunction) => {
-      try {
-        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
-        const job = await store.getJobById(jobId);
-        if (!job || job.userId !== req.authUser!.uid) {
-          throw new NotFoundError('Publishing job was not found.');
-        }
-        if (!job.instagramContent.enabled) {
-          throw new AppError('Instagram is not enabled on this publishing job.', {
-            statusCode: 400,
-            code: 'INSTAGRAM_NOT_ENABLED_ON_JOB',
+  const handleStageJobVideo = async (
+    req: Request,
+    res: Response,
+    next: NextFunction,
+    requireInstagramEnabled: boolean
+  ) => {
+    try {
+      const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+      const job = await store.getJobById(jobId);
+      if (!job || job.userId !== req.authUser!.uid) {
+        throw new NotFoundError('Publishing job was not found.');
+      }
+      if (requireInstagramEnabled && !job.instagramContent.enabled) {
+        throw new AppError('Instagram is not enabled on this publishing job.', {
+          statusCode: 400,
+          code: 'INSTAGRAM_NOT_ENABLED_ON_JOB',
+          expose: true,
+        });
+      }
+      if (
+        requireInstagramEnabled &&
+        (job.platformStatuses.instagram === 'published' ||
+          job.platformStatuses.instagram === 'scheduled') &&
+        job.platformPostIds.instagram
+      ) {
+        throw new AppError(
+          'This publishing job already has a published Instagram Reel.',
+          {
+            statusCode: 409,
+            code: 'INSTAGRAM_ALREADY_PUBLISHED',
             expose: true,
-          });
-        }
-        if (
-          (job.platformStatuses.instagram === 'published' ||
-            job.platformStatuses.instagram === 'scheduled') &&
-          job.platformPostIds.instagram
-        ) {
-          throw new AppError(
-            'This publishing job already has a published Instagram Reel.',
-            {
-              statusCode: 409,
-              code: 'INSTAGRAM_ALREADY_PUBLISHED',
-              expose: true,
-            }
-          );
-        }
-
-        const fileName = decodeHeaderFileName(
-          req.header('x-file-name'),
-          job.videoFileReference.fileName
-        );
-        const mimeType =
-          req.header('content-type') || job.videoFileReference.mimeType;
-
-        const purposeParam =
-          typeof req.query.purpose === 'string' ? req.query.purpose : undefined;
-        const isScheduleStaging =
-          purposeParam === 'schedule' ||
-          (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
-        const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
-        const maxScheduleTtlMs = 30 * 24 * 60 * 60 * 1000;
-        const ttlMs = isScheduleStaging
-          ? Number.isFinite(scheduledMs)
-            ? Math.min(
-                maxScheduleTtlMs,
-                Math.max(
-                  EPHEMERAL_MEDIA_TTL_MS,
-                  scheduledMs - Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS
-                )
-              )
-            : maxScheduleTtlMs
-          : undefined;
-
-        const staged = await stageEphemeralInstagramVideoStream(
-          {
-            userId: req.authUser!.uid,
-            jobId,
-            fileName,
-            mimeType,
-            sourceStream: Buffer.isBuffer(req.body) ? req.body : req,
-          },
-          {
-            storageDir: deps.ephemeralStorageDir,
-            purpose: isScheduleStaging ? 'schedule' : 'immediate',
-            ttlMs,
           }
         );
+      }
 
-        let deliveryReady = false;
-        let deliveryWarning: string | null = null;
+      const fileName = decodeHeaderFileName(
+        req.header('x-file-name'),
+        job.videoFileReference.fileName
+      );
+      const mimeType =
+        req.header('content-type') || job.videoFileReference.mimeType;
+
+      const purposeParam =
+        typeof req.query.purpose === 'string' ? req.query.purpose : undefined;
+      const isScheduleStaging =
+        purposeParam === 'schedule' ||
+        (job.scheduleMode === 'scheduled' && Boolean(job.scheduledAt));
+      const scheduledMs = job.scheduledAt ? Date.parse(job.scheduledAt) : NaN;
+      const maxScheduleTtlMs = 30 * 24 * 60 * 60 * 1000;
+      const ttlMs = isScheduleStaging
+        ? Number.isFinite(scheduledMs)
+          ? Math.min(
+              maxScheduleTtlMs,
+              Math.max(
+                EPHEMERAL_MEDIA_TTL_MS,
+                scheduledMs - Date.now() + POST_PUBLISH_CLEANUP_DELAY_MS
+              )
+            )
+          : maxScheduleTtlMs
+        : undefined;
+
+      const staged = await stageEphemeralInstagramVideoStream(
+        {
+          userId: req.authUser!.uid,
+          jobId,
+          fileName,
+          mimeType,
+          sourceStream: Buffer.isBuffer(req.body) ? req.body : req,
+        },
+        {
+          storageDir: deps.ephemeralStorageDir,
+          purpose: isScheduleStaging ? 'schedule' : 'immediate',
+          ttlMs,
+        }
+      );
+
+      // Persist R2 object key metadata only (never video binaries) in Firestore
+      if (staged.objectKey || staged.bucketName) {
+        const updatedJob = {
+          ...job,
+          videoFileReference: {
+            ...job.videoFileReference,
+            fileSizeBytes: staged.fileSizeBytes || job.videoFileReference.fileSizeBytes,
+            mimeType: staged.mimeType || job.videoFileReference.mimeType,
+            ...(staged.objectKey ? {r2ObjectKey: staged.objectKey} : {}),
+            ...(staged.bucketName ? {r2BucketName: staged.bucketName} : {}),
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        await store.saveJob(updatedJob).catch(() => undefined);
+        await store
+          .upsertContentLibrary(buildContentLibraryRecord(updatedJob))
+          .catch(() => undefined);
+      }
+
+      let deliveryReady = Boolean(
+        staged.objectKey &&
+          (staged.storageBackend === 's3' ||
+            staged.storageBackend === 'firebase_storage')
+      );
+      let deliveryWarning: string | null = null;
+      if (!deliveryReady) {
         try {
           buildEphemeralInstagramDeliveryUrl({
             mediaId: staged.mediaId,
@@ -1314,27 +1345,45 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
               ? originErr.message
               : 'Public HTTPS backend origin is not configured yet.';
         }
-
-        const storageUsage = await getCloudStorageUsage({
-          userId: req.authUser!.uid,
-          storageDir: deps.ephemeralStorageDir,
-        }).catch(() => null);
-
-        sendSuccess(
-          req,
-          res,
-          {
-            ...staged,
-            deliveryReady,
-            ...(deliveryWarning ? {deliveryWarning} : {}),
-            postPublishCleanupDelayHours: 24,
-            ...(storageUsage ? {storageUsage} : {}),
-          },
-          201
-        );
-      } catch (error) {
-        next(error);
       }
+
+      const storageUsage = await getCloudStorageUsage({
+        userId: req.authUser!.uid,
+        storageDir: deps.ephemeralStorageDir,
+      }).catch(() => null);
+
+      sendSuccess(
+        req,
+        res,
+        {
+          ...staged,
+          deliveryReady,
+          ...(deliveryWarning ? {deliveryWarning} : {}),
+          postPublishCleanupDelayHours: 24,
+          ...(storageUsage ? {storageUsage} : {}),
+        },
+        201
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  router.post(
+    '/jobs/:jobId/media',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    (req: Request, res: Response, next: NextFunction) => {
+      void handleStageJobVideo(req, res, next, false);
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/instagram/media',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    (req: Request, res: Response, next: NextFunction) => {
+      void handleStageJobVideo(req, res, next, true);
     }
   );
 
@@ -1412,6 +1461,19 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
             ttlMs,
           }
         );
+
+        if (staged.objectKey || staged.bucketName) {
+          const updatedJob = {
+            ...job,
+            videoFileReference: {
+              ...job.videoFileReference,
+              ...(staged.objectKey ? {r2CoverObjectKey: staged.objectKey} : {}),
+              ...(staged.bucketName ? {r2BucketName: staged.bucketName} : {}),
+            },
+            updatedAt: new Date().toISOString(),
+          };
+          await store.saveJob(updatedJob).catch(() => undefined);
+        }
 
         sendSuccess(req, res, staged, 201);
       } catch (error) {

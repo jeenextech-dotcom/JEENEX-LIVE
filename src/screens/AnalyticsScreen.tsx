@@ -4,9 +4,12 @@ import {
   CalendarClock,
   CheckCircle2,
   Clapperboard,
+  Clock,
   ExternalLink,
+  Loader2,
   Radio,
   UploadCloud,
+  Video,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
 import type {
@@ -17,6 +20,10 @@ import type {
   ScheduledLiveItem,
 } from '../types/app';
 import type {PublishingJobRecord} from '../types/publishing';
+import {
+  DEFAULT_SCHEDULE_TIMEZONE,
+  formatScheduledDateTime,
+} from '../utils/scheduleTimezone';
 
 interface AnalyticsScreenProps {
   platforms: Record<PlatformId, PlatformAccount>;
@@ -35,16 +42,72 @@ export function AnalyticsScreen({
   schedules,
   onNavigate,
 }: AnalyticsScreenProps) {
+  const nowMs = Date.now();
+  const getJobScheduleIso = (job: PublishingJobRecord): string | null =>
+    job.scheduledAt ||
+    job.youtubeContent.publishAt ||
+    job.facebookContent.publishAt ||
+    job.instagramContent.publishAt ||
+    null;
+
+  const getJobTimezone = (job: PublishingJobRecord): string =>
+    job.scheduleTimezone ||
+    job.youtubeContent.scheduleTimezone ||
+    job.facebookContent.scheduleTimezone ||
+    job.instagramContent.scheduleTimezone ||
+    DEFAULT_SCHEDULE_TIMEZONE;
+
+  const isScheduledRecord = (job: PublishingJobRecord): boolean =>
+    Boolean(getJobScheduleIso(job)) ||
+    job.scheduleMode === 'scheduled' ||
+    job.overallStatus === 'scheduled' ||
+    job.overallStatus === 'reminder_pending';
+
+  const isPendingOrProcessing = (job: PublishingJobRecord): boolean =>
+    job.overallStatus === 'waiting' ||
+    job.overallStatus === 'publishing' ||
+    PLATFORM_IDS.some(
+      (p) =>
+        job.platformStatuses[p] === 'uploading' ||
+        job.platformStatuses[p] === 'processing'
+    );
+
   const totalJobs = publishingJobs.length;
   const publishedJobs = publishingJobs.filter(
     (j) => j.overallStatus === 'published'
   ).length;
-  const scheduledJobs = publishingJobs.filter(
-    (j) => j.overallStatus === 'scheduled' || j.overallStatus === 'reminder_pending'
-  ).length;
   const failedJobs = publishingJobs.filter(
-    (j) => j.overallStatus === 'failed' || j.overallStatus === 'partial_failed'
+    (j) =>
+      j.overallStatus === 'failed' ||
+      j.overallStatus === 'partial_failed' ||
+      j.overallStatus === 'integration_pending'
   ).length;
+  const pendingProcessingJobs = publishingJobs.filter(isPendingOrProcessing).length;
+
+  const totalScheduledVideos = publishingJobs.filter(
+    (j) => (j.sourceType === 'video' || j.sourceType === 'live_recording') && isScheduledRecord(j)
+  ).length;
+  const totalScheduledReels = publishingJobs.filter(
+    (j) => j.sourceType === 'short' && isScheduledRecord(j)
+  ).length;
+
+  const upcomingScheduledJobItems = publishingJobs
+    .filter((j) => {
+      if (j.overallStatus !== 'scheduled' && j.overallStatus !== 'reminder_pending') {
+        return false;
+      }
+      const iso = getJobScheduleIso(j);
+      if (!iso) return false;
+      const ts = Date.parse(iso);
+      return Number.isNaN(ts) || ts >= nowMs;
+    })
+    .sort((a, b) => {
+      const aTs = Date.parse(getJobScheduleIso(a) ?? '') || 0;
+      const bTs = Date.parse(getJobScheduleIso(b) ?? '') || 0;
+      return aTs - bTs;
+    });
+
+  const upcomingScheduledCount = upcomingScheduledJobItems.length + schedules.length;
 
   const attempted = publishedJobs + failedJobs;
   const successRate =
@@ -102,47 +165,131 @@ export function AnalyticsScreen({
         </div>
       </section>
 
-      {/* Real Computed KPI Strip */}
-      <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <div className="studio-glass rounded-2xl p-4">
-          <p className="text-xs font-semibold text-[#64748B]">Published Successfully</p>
-          <p className="mt-1.5 font-mono text-2xl font-extrabold text-emerald-600 tabular-nums">
-            {publishedJobs}
-          </p>
-          <p className="mt-1 text-[11px] text-[#64748B] tabular-nums">
-            {videoCount} videos · {shortCount} Shorts/Reels
-          </p>
+      {/* Scheduling Statistics */}
+      <section className="studio-glass rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CalendarClock className="h-4 w-4 text-[#FF6A00]" aria-hidden="true" />
+            <h3 className="font-display text-base font-bold text-[#0A162E]">
+              Scheduling Statistics
+            </h3>
+          </div>
+          <span className="text-[11px] font-semibold text-[#64748B] tabular-nums">
+            Success rate: {successRate} · {totalJobs} records · {liveHistory.length} live
+          </span>
         </div>
 
-        <div className="studio-glass rounded-2xl p-4">
-          <p className="text-xs font-semibold text-[#64748B]">Publish Success Rate</p>
-          <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#0A162E] tabular-nums">
-            {successRate}
-          </p>
-          <p className="mt-1 text-[11px] text-[#64748B] tabular-nums">
-            {totalJobs} total records
-          </p>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
+          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#475569]">
+              <Video className="h-3.5 w-3.5 text-[#0B2E6E]" aria-hidden="true" />
+              <span>Total Scheduled Videos</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#0A162E] tabular-nums">
+              {totalScheduledVideos}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+              {videoCount} total video records
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#475569]">
+              <Clapperboard className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
+              <span>Total Scheduled Reels</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#0A162E] tabular-nums">
+              {totalScheduledReels}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+              {shortCount} total short/reel records
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-blue-200/80 bg-blue-50/70 p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#0B3B8C]">
+              <Clock className="h-3.5 w-3.5 text-[#1D4ED8]" aria-hidden="true" />
+              <span>Upcoming Scheduled Posts</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#1D4ED8] tabular-nums">
+              {upcomingScheduledCount}
+            </p>
+            <p className="mt-0.5 text-[11px] text-[#0B3B8C]/80 tabular-nums">
+              {upcomingScheduledJobItems.length} uploads · {schedules.length} live
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/70 p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-800">
+              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+              <span>Published Successfully</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-emerald-700 tabular-nums">
+              {publishedJobs}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-rose-200/80 bg-rose-50/70 p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-800">
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-600" aria-hidden="true" />
+              <span>Failed Publishing</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-rose-700 tabular-nums">
+              {failedJobs}
+            </p>
+          </div>
+
+          <div className="rounded-2xl border border-amber-200/80 bg-amber-50/70 p-3.5">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-900">
+              <Loader2 className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
+              <span>Pending / Processing</span>
+            </div>
+            <p className="mt-1.5 font-mono text-2xl font-extrabold text-amber-800 tabular-nums">
+              {pendingProcessingJobs}
+            </p>
+          </div>
         </div>
 
-        <div className="studio-glass rounded-2xl p-4">
-          <p className="text-xs font-semibold text-[#64748B]">Scheduled Queue</p>
-          <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#FF6A00] tabular-nums">
-            {scheduledJobs + schedules.length}
-          </p>
-          <p className="mt-1 text-[11px] text-[#64748B] tabular-nums">
-            {scheduledJobs} uploads · {schedules.length} live streams
-          </p>
-        </div>
-
-        <div className="studio-glass rounded-2xl p-4">
-          <p className="text-xs font-semibold text-[#64748B]">Live Broadcasts</p>
-          <p className="mt-1.5 font-mono text-2xl font-extrabold text-[#0A162E] tabular-nums">
-            {liveHistory.length}
-          </p>
-          <p className="mt-1 text-[11px] text-[#64748B]">
-            {failedJobs > 0 ? `${failedJobs} jobs need retry` : 'All completed jobs healthy'}
-          </p>
-        </div>
+        {/* Upcoming Scheduled Items List with Date & Time */}
+        {upcomingScheduledJobItems.length > 0 && (
+          <div className="border-t border-[#E2E8F0] pt-4 space-y-2">
+            <h4 className="font-display text-xs font-bold uppercase tracking-wider text-[#475569]">
+              Upcoming Scheduled Queue
+            </h4>
+            <div className="space-y-2">
+              {upcomingScheduledJobItems.slice(0, 6).map((job) => {
+                const title =
+                  job.youtubeContent.title ||
+                  job.facebookContent.title ||
+                  job.instagramContent.caption.slice(0, 48) ||
+                  job.videoFileReference.fileName;
+                const schedIso = getJobScheduleIso(job);
+                const schedTz = getJobTimezone(job);
+                return (
+                  <div
+                    key={job.jobId}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-bold text-[#0A162E]">
+                        {title}
+                      </p>
+                      <p className="text-[11px] text-[#64748B] capitalize">
+                        {job.sourceType === 'short' ? 'Reel / Short' : 'Video'}
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-[#FFF7E6] px-2.5 py-1 text-[11px] font-semibold text-amber-900 tabular-nums">
+                      <CalendarClock className="h-3.5 w-3.5 shrink-0 text-amber-700" aria-hidden="true" />
+                      <span>
+                        {schedIso ? formatScheduledDateTime(schedIso, schedTz) : 'Scheduled'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Per-Platform Real Output */}
@@ -262,7 +409,7 @@ export function AnalyticsScreen({
                 <tr className="border-b border-[#E2E8F0] text-[11px] uppercase tracking-wider text-[#64748B]">
                   <th className="py-2.5 pr-3">Content</th>
                   <th className="py-2.5 px-3">Type</th>
-                  <th className="py-2.5 px-3">Date</th>
+                  <th className="py-2.5 px-3">Date / Scheduled</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 pl-3 text-right">Links</th>
                 </tr>
@@ -280,7 +427,10 @@ export function AnalyticsScreen({
                     job.publishedUrls.instagram;
                   const isFailed =
                     job.overallStatus === 'failed' ||
-                    job.overallStatus === 'partial_failed';
+                    job.overallStatus === 'partial_failed' ||
+                    job.overallStatus === 'integration_pending';
+                  const schedIso = getJobScheduleIso(job);
+                  const schedTz = getJobTimezone(job);
 
                   return (
                     <tr key={job.jobId} className="hover:bg-[#F8FAFC]">
@@ -291,7 +441,9 @@ export function AnalyticsScreen({
                         {job.sourceType.replace('_', ' ')}
                       </td>
                       <td className="py-3 px-3 font-mono text-[#64748B] tabular-nums whitespace-nowrap">
-                        {new Date(job.createdAt).toLocaleDateString()}
+                        {schedIso
+                          ? formatScheduledDateTime(schedIso, schedTz)
+                          : new Date(job.createdAt).toLocaleDateString()}
                       </td>
                       <td className="py-3 px-3">
                         <span

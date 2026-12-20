@@ -624,7 +624,7 @@ function toWireInstagramContent(
   };
 }
 
-export async function createInstagramScheduledJobViaBackend(params: {
+export async function createUnifiedScheduledJobViaBackend(params: {
   idempotencyKey?: string;
   sourceType: PublishingSourceType;
   videoFileReference: VideoFileReference;
@@ -640,7 +640,7 @@ export async function createInstagramScheduledJobViaBackend(params: {
   const baseUrl = params.authOverride?.baseUrl ?? getBackendApiBaseUrl();
   const idToken = params.authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
   if (!baseUrl || !idToken) {
-    throw new Error('Backend API authentication is required for Instagram scheduling.');
+    throw new Error('Backend API authentication is required for scheduled publishing.');
   }
 
   const response = await fetch(`${baseUrl}/api/v1/publishing/jobs/schedule`, {
@@ -654,12 +654,9 @@ export async function createInstagramScheduledJobViaBackend(params: {
       sourceType: params.sourceType,
       videoFileReference: params.videoFileReference,
       thumbnailReference: params.thumbnailReference,
-      youtubeContent: {...params.youtubeContent, enabled: false},
-      facebookContent: {...params.facebookContent, enabled: false},
-      instagramContent: toWireInstagramContent({
-        ...params.instagramContent,
-        enabled: true,
-      }),
+      youtubeContent: params.youtubeContent,
+      facebookContent: params.facebookContent,
+      instagramContent: toWireInstagramContent(params.instagramContent),
       scheduledAt: params.scheduledAt,
       scheduleTimezone: params.scheduleTimezone || 'Asia/Kolkata',
       instagramScheduleFallback: params.instagramScheduleFallback,
@@ -668,7 +665,7 @@ export async function createInstagramScheduledJobViaBackend(params: {
 
   if (!response.ok) {
     throw new Error(
-      await parseBackendErrorMessage(response, 'Failed to schedule Instagram Reel')
+      await parseBackendErrorMessage(response, 'Failed to create scheduled publishing job')
     );
   }
 
@@ -677,9 +674,30 @@ export async function createInstagramScheduledJobViaBackend(params: {
     data?: {job?: PublishingJobRecord};
   };
   if (!json.success || !json.data?.job) {
-    throw new Error('Backend returned an invalid scheduled Instagram job payload.');
+    throw new Error('Backend returned an invalid scheduled job payload.');
   }
   return json.data.job;
+}
+
+export async function createInstagramScheduledJobViaBackend(params: {
+  idempotencyKey?: string;
+  sourceType: PublishingSourceType;
+  videoFileReference: VideoFileReference;
+  thumbnailReference: ThumbnailReference | null;
+  youtubeContent: YouTubeContentPayload;
+  facebookContent: FacebookContentPayload;
+  instagramContent: InstagramContentPayload;
+  scheduledAt: string;
+  scheduleTimezone: string;
+  instagramScheduleFallback: 'auto' | 'reminder';
+  authOverride?: {baseUrl: string; idToken: string};
+}): Promise<PublishingJobRecord> {
+  return createUnifiedScheduledJobViaBackend({
+    ...params,
+    youtubeContent: {...params.youtubeContent, enabled: false},
+    facebookContent: {...params.facebookContent, enabled: false},
+    instagramContent: {...params.instagramContent, enabled: true},
+  });
 }
 
 export async function reschedulePublishingJobViaBackend(
@@ -1952,6 +1970,110 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       return scheduleInstagramPart('');
     }
 
+    // Unified multi-platform scheduling via Cloudflare R2:
+    // Upload video once to R2 and let the backend scheduler publish YT, FB, and IG at due time.
+    const unifiedScheduleAt =
+      params.mode === 'publish'
+        ? (params.instagramContent.enabled && params.instagramContent.publishAt?.trim()) ||
+          (params.youtubeContent.enabled && params.youtubeContent.publishAt?.trim()) ||
+          (params.facebookContent.enabled && params.facebookContent.publishAt?.trim()) ||
+          null
+        : null;
+    const allEnabledAreScheduled =
+      Boolean(unifiedScheduleAt) &&
+      (!params.youtubeContent.enabled || Boolean(params.youtubeContent.publishAt?.trim())) &&
+      (!params.facebookContent.enabled || Boolean(params.facebookContent.publishAt?.trim())) &&
+      (!params.instagramContent.enabled || Boolean(params.instagramContent.publishAt?.trim()));
+
+    if (allEnabledAreScheduled && hasYouTubeOrFacebook && videoFile) {
+      const unifiedTimezone =
+        params.instagramContent.scheduleTimezone ||
+        params.youtubeContent.scheduleTimezone ||
+        params.facebookContent.scheduleTimezone ||
+        'Asia/Kolkata';
+      const trimmedUrl = params.instagramContent.temporaryMediaUrl?.trim() || null;
+      const unifiedVideoRef: VideoFileReference = {
+        ...params.videoFileReference,
+        storageProvider: trimmedUrl ? 'external_url' : 'local_device_reference',
+        temporaryMediaUrl: trimmedUrl,
+      };
+
+      const unifiedJob = await createUnifiedScheduledJobViaBackend({
+        idempotencyKey: params.idempotencyKey,
+        sourceType: params.sourceType,
+        videoFileReference: unifiedVideoRef,
+        thumbnailReference: params.thumbnailReference,
+        youtubeContent: params.youtubeContent,
+        facebookContent: params.facebookContent,
+        instagramContent: params.instagramContent,
+        scheduledAt: unifiedScheduleAt!,
+        scheduleTimezone: unifiedTimezone,
+        instagramScheduleFallback: 'auto',
+        authOverride,
+      });
+      await linkDeviceMediaToJob(params.userId, deviceMediaIds, unifiedJob.jobId);
+
+      if (!trimmedUrl) {
+        try {
+          const stagedResult = await uploadVideoFileToInstagramRelay({
+            backendBaseUrl: baseUrl,
+            jobId: unifiedJob.jobId,
+            idToken,
+            file: videoFile,
+            fileName: videoFile.name || params.videoFileReference.fileName,
+            mimeType: videoFile.type || params.videoFileReference.mimeType,
+            purpose: 'schedule',
+            unifiedRoute: true,
+            onProgress: params.onInstagramProgress,
+          });
+          if (stagedResult.verified === false) {
+            throw new Error(
+              'Scheduled video could not be verified in cloud storage. Please try again.'
+            );
+          }
+          if (params.instagramContent.enabled && thumbnailFile) {
+            try {
+              const preparedIgCover = await normalizeThumbnailForPlatform(thumbnailFile, {
+                targetMime: 'image/jpeg',
+                maxBytes: 8 * 1024 * 1024,
+                maxWidth: 1920,
+                maxHeight: 1920,
+              });
+              await uploadThumbnailFileToInstagramRelay({
+                backendBaseUrl: baseUrl,
+                jobId: unifiedJob.jobId,
+                idToken,
+                file: preparedIgCover,
+                fileName: preparedIgCover.name || 'cover.jpg',
+                purpose: 'schedule',
+              });
+            } catch (coverErr) {
+              const warnMsg =
+                coverErr instanceof Error
+                  ? `Custom Instagram cover could not be staged (${coverErr.message}); your schedule was saved.`
+                  : 'Custom Instagram cover could not be staged; your schedule was saved.';
+              params.onInstagramThumbnailWarning?.(warnMsg);
+            }
+          }
+          if (stagedResult.objectKey || stagedResult.bucketName) {
+            return {
+              ...unifiedJob,
+              videoFileReference: {
+                ...unifiedJob.videoFileReference,
+                ...(stagedResult.objectKey ? {r2ObjectKey: stagedResult.objectKey} : {}),
+                ...(stagedResult.bucketName ? {r2BucketName: stagedResult.bucketName} : {}),
+              },
+            };
+          }
+        } catch (stageError) {
+          await cancelPublishingJobViaBackend(unifiedJob.jobId, authOverride).catch(() => null);
+          throw stageError;
+        }
+      }
+
+      return unifiedJob;
+    }
+
     if (isInstagramScheduledPublish && hasYouTubeOrFacebook) {
       const scheduledAtMs = Date.parse(params.instagramContent.publishAt ?? '');
       if (Number.isNaN(scheduledAtMs) || scheduledAtMs - Date.now() < 2 * 60 * 1000) {
@@ -2396,9 +2518,12 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
 
   if (baseUrl && idToken) {
     try {
-      const deferYouTube = Boolean(shouldUploadYouTube && videoFile);
-      const deferFacebook = Boolean(shouldUploadFacebook && videoFile);
-      const deferInstagram = Boolean(shouldUploadInstagram && videoFile);
+      const hasCloudStagedVideo = Boolean(job.videoFileReference.r2ObjectKey);
+      const useCloudRetryOnly =
+        (job.scheduleMode === 'scheduled' || hasCloudStagedVideo) && !videoFile;
+      const deferYouTube = Boolean(!useCloudRetryOnly && shouldUploadYouTube && videoFile);
+      const deferFacebook = Boolean(!useCloudRetryOnly && shouldUploadFacebook && videoFile);
+      const deferInstagram = Boolean(!useCloudRetryOnly && shouldUploadInstagram && videoFile);
       if (deferYouTube) {
         options.onYouTubeProgress?.({
           phase: 'initiating',
