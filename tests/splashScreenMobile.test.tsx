@@ -8,20 +8,16 @@ import {SplashScreen} from '../src/screens/SplashScreen.tsx';
 
 (globalThis as unknown as {React?: typeof React}).React = React;
 
-test('Mobile Welcome Screen renders approved studio background, original logo, copy, CTA, footer, and desktop fallback', () => {
+test('3D Splash Screen renders portrait 9:16 WebGL mount, exact branding copy, CTA, platform markers, and footer credits', () => {
   const html = renderToStaticMarkup(<SplashScreen onContinue={() => undefined} />);
 
-  // Mobile (< md) and Desktop (>= md) containers coexist cleanly
-  assert.match(html, /class="[^"]*\bflex md:hidden\b[^"]*\bh-\[100dvh\]/);
-  assert.match(html, /class="[^"]*\bhidden md:flex\b[^"]*\bmin-h-screen\b/);
-
-  // Approved Reference Image 2 studio background & original JEENEX logo
-  assert.ok(html.includes('/assets/aistudio/Neon_Live_Broadcast_Studio_Template_a90a8d5f.png'));
-  assert.ok(html.includes('/jeenex-logo.png'));
+  // Full-height responsive 9:16 portrait stage
+  assert.match(html, /h-\[100dvh\]/);
+  assert.match(html, /md:aspect-\[9\/16\]/);
+  assert.match(html, /Interactive 3D JEENEX LIVE studio splash scene/);
 
   // Exact required brand copy & footer text
-  assert.ok(html.includes('JEENEX '));
-  assert.ok(html.includes('LIVE'));
+  assert.ok(html.includes('JEENEX LIVE'));
   assert.ok(html.includes('One App.'));
   assert.ok(html.includes('Live Everywhere.'));
   assert.ok(html.includes('Enter Creator Studio'));
@@ -30,51 +26,48 @@ test('Mobile Welcome Screen renders approved studio background, original logo, c
   assert.ok(html.includes('Developed by'));
   assert.ok(html.includes('JITENDRA GOVIND GOAR'));
 
-  // Platform icons
+  // Accessible platform markers for 3D YouTube, Facebook, Instagram icons
   assert.ok(html.includes('aria-label="YouTube"'));
   assert.ok(html.includes('aria-label="Facebook"'));
   assert.ok(html.includes('aria-label="Instagram"'));
 
-  // Continuous GPU lighting overlay classes
-  for (const cls of [
-    'welcome-edge-wave-left',
-    'welcome-edge-wave-right',
-    'welcome-trail-blue',
-    'welcome-trail-orange',
-    'welcome-led-pulse',
-    'welcome-equip-glint-left',
-    'welcome-equip-glint-right',
-    'welcome-stage-orbit',
-    'welcome-halo-pulse',
-    'welcome-cta-shimmer',
-  ]) {
-    assert.ok(html.includes(cls), `Missing expected lighting class: ${cls}`);
-  }
+  // No backdrop-blur over the active WebGL canvas
+  assert.doesNotMatch(html, /backdrop-blur/);
 });
 
-test('Public assets referenced by Mobile Welcome Screen exist on disk and keyframes exist in index.css', () => {
-  const bgPath = path.resolve(
-    process.cwd(),
-    'public/assets/aistudio/Neon_Live_Broadcast_Studio_Template_a90a8d5f.png'
+test('3D Splash Screen uses real Three.js procedural scene modules with cleanup and reduced-motion support', () => {
+  const sceneSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/splash3d/buildSplashScene.ts'),
+    'utf8'
   );
-  const logoPath = path.resolve(process.cwd(), 'public/jeenex-logo.png');
-  const cssPath = path.resolve(process.cwd(), 'src/index.css');
+  const texSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/components/splash3d/splashTextures.ts'),
+    'utf8'
+  );
 
-  assert.equal(fs.existsSync(bgPath), true);
-  assert.equal(fs.existsSync(logoPath), true);
+  // Real 3D geometry & PBR environment reflections
+  assert.ok(sceneSrc.includes('RoomEnvironment'));
+  assert.ok(sceneSrc.includes('ExtrudeGeometry'));
+  assert.ok(sceneSrc.includes('LatheGeometry'));
+  assert.ok(sceneSrc.includes('TubeGeometry'));
+  assert.ok(sceneSrc.includes('InstancedMesh'));
+  assert.ok(sceneSrc.includes('SRGBColorSpace'));
+  assert.ok(sceneSrc.includes('ACESFilmicToneMapping'));
+  assert.ok(sceneSrc.includes('detectSoftwareGl'));
+  assert.ok(sceneSrc.includes('prefers-reduced-motion: reduce'));
+  assert.ok(sceneSrc.includes('webglcontextlost'));
+  assert.ok(sceneSrc.includes('renderer.dispose()'));
 
-  const css = fs.readFileSync(cssPath, 'utf8');
-  for (const keyframe of [
-    '@keyframes welcomeTrailBlue',
-    '@keyframes welcomeTrailOrange',
-    '@keyframes welcomeLedPulse',
-    '@keyframes welcomeEquipGlint',
-    '@keyframes welcomeEdgeWave',
-    '@keyframes welcomeStageOrbit',
-    '@keyframes welcomeHaloPulse',
-    '@keyframes welcomeCtaShimmer',
-    '@media (prefers-reduced-motion: reduce)',
-  ]) {
-    assert.ok(css.includes(keyframe), `Missing CSS rule: ${keyframe}`);
-  }
+  // Exact original JEENEX "J" logo asset loaded inside the 3D central badge
+  assert.ok(sceneSrc.includes('/jeenex-logo.png'));
+  assert.ok(sceneSrc.includes('TextureLoader'));
+  assert.ok(sceneSrc.includes('pedestalFloorGlow'));
+
+  // Procedural canvas textures
+  assert.ok(texSrc.includes('createPedestalFloorGlowTexture'));
+  assert.ok(texSrc.includes('createJeenexWordmarkTexture'));
+  assert.ok(texSrc.includes('createLiveBadgeLabelTexture'));
+  assert.ok(texSrc.includes('createInstagramGradientTexture'));
+  assert.ok(texSrc.includes('createLedGridTexture'));
+  assert.ok(texSrc.includes('createCameraLiveScreenTexture'));
 });

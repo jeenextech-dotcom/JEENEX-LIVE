@@ -480,7 +480,7 @@ export function AppShell({
         {!hideBottomBar && (
           <nav
             aria-label="Mobile Navigation"
-            className="fixed bottom-0 left-0 right-0 z-30 grid h-[68px] grid-cols-5 gap-1 rounded-t-2xl border-t border-[#FF8533]/25 bg-[#060E23]/95 px-2 py-2 text-white backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.65)] lg:hidden"
+            className="fixed bottom-0 left-0 right-0 z-30 grid h-[68px] grid-cols-5 gap-1 rounded-t-2xl border-t border-[#FF8533]/25 bg-[#060E23]/95 px-1.5 py-1.5 text-white backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.65)] lg:hidden"
           >
             {MOBILE_NAV_ITEMS.map(({screen, shortLabel, icon: Icon}) => {
               const active = isMobileNavActive(screen, currentScreen);
@@ -489,13 +489,13 @@ export function AppShell({
                   key={screen}
                   type="button"
                   onClick={() => handleNavClick(screen)}
-                  className={`flex min-h-[44px] flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                  className={`flex min-h-[54px] flex-col items-center justify-center gap-0.5 rounded-xl text-[12px] leading-tight font-bold transition-all cursor-pointer ${
                     active
                       ? 'bg-gradient-to-b from-[#FF8000] to-[#FF4D00] text-white shadow-[0_6px_18px_rgba(255,106,0,0.52),inset_0_1px_0_rgba(255,255,255,0.3)]'
                       : 'text-slate-300 hover:bg-white/5 hover:text-white'
                   }`}
                 >
-                  <Icon className="h-[19px] w-[19px]" aria-hidden="true" />
+                  <Icon className="h-[22px] w-[22px]" aria-hidden="true" />
                   <span className="truncate max-w-full px-0.5">{shortLabel}</span>
                 </button>
               );

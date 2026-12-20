@@ -1,3 +1,4 @@
+import {useId} from 'react';
 import {PlatformId} from '../types/app';
 
 interface JeenexLogoProps {
@@ -8,20 +9,20 @@ interface JeenexLogoProps {
 export function JeenexLogo({size = 'md', showTagline = false}: JeenexLogoProps) {
   if (size === 'sm') {
     return (
-      <div className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
-        <span className="relative flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white p-0.5 ring-2 ring-[#FF6A00]/65 shadow-[0_0_16px_rgba(255,106,0,0.42)]">
+      <div className="inline-flex items-center gap-2 whitespace-nowrap shrink-0">
+        <span className="relative flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-[10px] bg-white p-0.5 ring-2 ring-[#FF6A00]/65 shadow-[0_0_16px_rgba(255,106,0,0.42)]">
           <img
             src="/jeenex-logo.png"
             alt="JEENEX LIVE Logo"
-            className="h-full w-full rounded-[10px] object-contain"
+            className="h-full w-full rounded-[8px] object-contain"
           />
         </span>
-        <span className="inline-flex items-center gap-1 font-display text-[17px] font-extrabold tracking-tight text-white">
+        <span className="inline-flex items-center gap-1 font-display text-[15px] font-extrabold tracking-tight text-white">
           <span>JEENEX</span>
           <span className="text-[#FF6A00]">LIVE</span>
           <svg
             viewBox="0 0 24 24"
-            className="h-4 w-4 text-[#FF2E2E] drop-shadow-[0_0_8px_rgba(255,46,46,0.65)]"
+            className="h-3.5 w-3.5 text-[#FF2E2E] drop-shadow-[0_0_8px_rgba(255,46,46,0.65)]"
             fill="currentColor"
             aria-hidden="true"
           >
@@ -60,6 +61,7 @@ interface PlatformIconProps {
 }
 
 export function PlatformIcon({platform, size = 'md'}: PlatformIconProps) {
+  const uniqueId = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const dim =
     size === 'sm'
       ? 'h-6 w-6 rounded-md'
@@ -100,7 +102,7 @@ export function PlatformIcon({platform, size = 'md'}: PlatformIconProps) {
     );
   }
 
-  const igGradId = `ig-grad-${size}`;
+  const igGradId = `ig-grad-${size}-${uniqueId}`;
   return (
     <span
       className={`inline-flex ${dim} items-center justify-center overflow-hidden shrink-0 shadow-[0_4px_14px_rgba(225,48,108,0.42)]`}
