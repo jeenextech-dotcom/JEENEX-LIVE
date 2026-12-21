@@ -13,6 +13,7 @@ import {
   assertPersistentStorageReadyForSchedule,
   buildEphemeralInstagramDeliveryUrl,
   cleanupUnusedOrDueMedia,
+  deleteAllMediaForDeletedHistoryJob,
   EPHEMERAL_MEDIA_TTL_MS,
   getCloudStorageUsage,
   openEphemeralMediaForDelivery,
@@ -50,6 +51,7 @@ import {
 import {
   buildContentLibraryRecord,
   defaultPublishingStore,
+  isJobProtectedFromHistoryDeletion,
   type PublishingStore,
 } from '../../services/publishing/publishingJobService.js';
 import {
@@ -676,6 +678,146 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           ephemeralStorageDir: deps.ephemeralStorageDir,
         });
         sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.delete(
+    '/jobs',
+    authMiddleware,
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const userId = req.authUser!.uid;
+        if (typeof store.deleteJob !== 'function') {
+          throw new AppError('History deletion is not supported by the current store.', {
+            statusCode: 503,
+            code: 'HISTORY_DELETE_UNAVAILABLE',
+            expose: true,
+          });
+        }
+
+        const nowMs = Date.now();
+        const deletedJobIds: string[] = [];
+        const failedJobIds: string[] = [];
+        const seenProtectedIds = new Set<string>();
+        let deletedCloudObjects = 0;
+        let deletedLocalFiles = 0;
+
+        const jobs = await store.listJobsByUser(userId, 200);
+        for (const job of jobs) {
+          if (job.userId !== userId) continue;
+          if (isJobProtectedFromHistoryDeletion(job, nowMs)) {
+            seenProtectedIds.add(job.jobId);
+            continue;
+          }
+
+          try {
+            const mediaResult = await deleteAllMediaForDeletedHistoryJob(userId, job.jobId, {
+              explicitKeys: [
+                job.videoFileReference?.r2ObjectKey,
+                job.videoFileReference?.r2CoverObjectKey,
+              ],
+              storageDir: deps.ephemeralStorageDir,
+            });
+            deletedCloudObjects += mediaResult.deletedCloudObjects;
+            deletedLocalFiles += mediaResult.deletedLocalFiles;
+
+            const deleted = await store.deleteJob(job.jobId, userId);
+            if (deleted) {
+              deletedJobIds.push(job.jobId);
+            }
+          } catch (error) {
+            failedJobIds.push(job.jobId);
+            logger.warn('Failed clearing publishing history job', {
+              jobId: job.jobId,
+              error: error instanceof Error ? error.message : 'Unknown error',
+            });
+          }
+        }
+
+        await store
+          .appendAuditLog(userId, 'publishing_history_cleared', {
+            deletedCount: deletedJobIds.length,
+            skippedProtectedCount: seenProtectedIds.size,
+            failedCount: failedJobIds.length,
+            deletedCloudObjects,
+            deletedLocalFiles,
+          })
+          .catch(() => undefined);
+
+        sendSuccess(req, res, {
+          deletedJobIds,
+          skippedProtectedCount: seenProtectedIds.size,
+          failedJobIds,
+          deletedCloudObjects,
+          deletedLocalFiles,
+        });
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.delete(
+    '/jobs/:jobId',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const userId = req.authUser!.uid;
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        if (typeof store.deleteJob !== 'function') {
+          throw new AppError('History deletion is not supported by the current store.', {
+            statusCode: 503,
+            code: 'HISTORY_DELETE_UNAVAILABLE',
+            expose: true,
+          });
+        }
+
+        const job = await store.getJobById(jobId);
+        if (!job || job.userId !== userId) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+
+        if (isJobProtectedFromHistoryDeletion(job, Date.now())) {
+          throw new AppError(
+            'Active or scheduled publishing jobs cannot be deleted from history. Cancel the schedule first or wait until publishing completes.',
+            {
+              statusCode: 409,
+              code: 'JOB_ACTIVE_OR_SCHEDULED',
+              expose: true,
+            }
+          );
+        }
+
+        const mediaResult = await deleteAllMediaForDeletedHistoryJob(userId, job.jobId, {
+          explicitKeys: [
+            job.videoFileReference?.r2ObjectKey,
+            job.videoFileReference?.r2CoverObjectKey,
+          ],
+          storageDir: deps.ephemeralStorageDir,
+        });
+
+        const deleted = await store.deleteJob(job.jobId, userId);
+        if (!deleted) {
+          throw new NotFoundError('Publishing job was not found.');
+        }
+
+        await store
+          .appendAuditLog(userId, 'publishing_job_deleted', {
+            jobId: job.jobId,
+            deletedCloudObjects: mediaResult.deletedCloudObjects,
+            deletedLocalFiles: mediaResult.deletedLocalFiles,
+          })
+          .catch(() => undefined);
+
+        sendSuccess(req, res, {
+          deletedJobId: job.jobId,
+          deletedCloudObjects: mediaResult.deletedCloudObjects,
+          deletedLocalFiles: mediaResult.deletedLocalFiles,
+        });
       } catch (error) {
         next(error);
       }

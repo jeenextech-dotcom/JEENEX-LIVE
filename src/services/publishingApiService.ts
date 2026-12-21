@@ -379,6 +379,99 @@ export async function cancelPublishingJobViaBackend(
   return json.success && json.data?.job ? json.data.job : null;
 }
 
+export interface DeletePublishingJobResult {
+  deletedJobId: string;
+  deletedCloudObjects: number;
+  deletedLocalFiles: number;
+  notFoundOnServer?: boolean;
+}
+
+export interface ClearPublishingHistoryResult {
+  deletedJobIds: string[];
+  skippedProtectedCount: number;
+  failedJobIds: string[];
+  deletedCloudObjects: number;
+  deletedLocalFiles: number;
+}
+
+export async function deletePublishingJobViaBackend(
+  jobId: string,
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<DeletePublishingJobResult | null> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) return null;
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(jobId)}`,
+    {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+  if (response.status === 404) {
+    return {
+      deletedJobId: jobId,
+      deletedCloudObjects: 0,
+      deletedLocalFiles: 0,
+      notFoundOnServer: true,
+    };
+  }
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to delete publishing history item')
+    );
+  }
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: Partial<DeletePublishingJobResult>;
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Failed to delete publishing history item');
+  }
+  return {
+    deletedJobId: json.data.deletedJobId ?? jobId,
+    deletedCloudObjects: json.data.deletedCloudObjects ?? 0,
+    deletedLocalFiles: json.data.deletedLocalFiles ?? 0,
+  };
+}
+
+export async function clearPublishingHistoryViaBackend(
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<ClearPublishingHistoryResult | null> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) return null;
+
+  const response = await fetch(`${baseUrl}/api/v1/publishing/jobs`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to clear publishing history')
+    );
+  }
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: Partial<ClearPublishingHistoryResult>;
+  };
+  if (!json.success || !json.data) {
+    throw new Error('Failed to clear publishing history');
+  }
+  return {
+    deletedJobIds: Array.isArray(json.data.deletedJobIds) ? json.data.deletedJobIds : [],
+    skippedProtectedCount: json.data.skippedProtectedCount ?? 0,
+    failedJobIds: Array.isArray(json.data.failedJobIds) ? json.data.failedJobIds : [],
+    deletedCloudObjects: json.data.deletedCloudObjects ?? 0,
+    deletedLocalFiles: json.data.deletedLocalFiles ?? 0,
+  };
+}
+
 export async function catchUpDueInstagramJobsViaBackend(
   authOverride?: {baseUrl: string; idToken: string}
 ): Promise<{

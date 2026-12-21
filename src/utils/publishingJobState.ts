@@ -310,3 +310,27 @@ export function formatShortPlatformStatusLabel(
       return 'Skipped';
   }
 }
+
+export function isJobProtectedFromHistoryDeletion(
+  job: Pick<PublishingJobRecord, 'overallStatus' | 'platformStatuses'>
+): boolean {
+  const activeOverallStatuses = new Set<JobOverallStatus>([
+    'scheduled',
+    'reminder_pending',
+    'publishing',
+    'waiting',
+  ]);
+  if (activeOverallStatuses.has(job.overallStatus)) {
+    return true;
+  }
+  const activePlatformStatuses = new Set<PlatformPublishStatus>([
+    'scheduled',
+    'reminder_pending',
+    'uploading',
+    'processing',
+    'waiting',
+  ]);
+  return PUBLISHING_PLATFORM_ORDER.some((platform) =>
+    activePlatformStatuses.has(job.platformStatuses[platform])
+  );
+}

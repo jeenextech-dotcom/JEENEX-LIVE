@@ -1,5 +1,7 @@
 import {useEffect, useMemo, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
+  AlertTriangle,
   CalendarClock,
   Clapperboard,
   ExternalLink,
@@ -9,6 +11,7 @@ import {
   MoreVertical,
   Radio,
   RefreshCw,
+  Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -25,6 +28,8 @@ import type {InstagramUploadProgress} from '../services/instagramService';
 import {retryFailedPlatformsOnJob} from '../services/multiPlatformPublishService';
 import {
   cancelPublishingJobViaBackend,
+  clearPublishingHistoryViaBackend,
+  deletePublishingJobViaBackend,
   reschedulePublishingJobViaBackend,
   retryPlatformThumbnailOnly,
 } from '../services/publishingApiService';
@@ -49,6 +54,7 @@ import {
   filterRetryablePlatforms,
   formatOverallJobStatusLabel,
   formatShortPlatformStatusLabel,
+  isJobProtectedFromHistoryDeletion,
 } from '../utils/publishingJobState';
 
 type ContentFilter =
@@ -66,6 +72,7 @@ interface PublishingHistoryScreenProps {
   liveHistory: HistorySessionItem[];
   platforms: Record<PlatformId, PlatformAccount>;
   onJobUpdated: (job: PublishingJobRecord) => void;
+  onJobsDeleted?: (deletedJobIds: string[]) => void;
   onRefreshJobs?: () => Promise<void> | void;
   onResumeDraft: (job: PublishingJobRecord) => void;
   onNavigate: (screen: AppScreen) => void;
@@ -114,6 +121,7 @@ export function PublishingHistoryScreen({
   liveHistory,
   platforms,
   onJobUpdated,
+  onJobsDeleted,
   onRefreshJobs,
   onResumeDraft,
   onNavigate,
@@ -230,6 +238,47 @@ export function PublishingHistoryScreen({
   const [rescheduleMediaUrl, setRescheduleMediaUrl] = useState('');
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
   const [isRescheduling, setIsRescheduling] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState<
+    {mode: 'single'; job: PublishingJobRecord} | {mode: 'all'} | null
+  >(null);
+  const [isDeletingHistory, setIsDeletingHistory] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const deletableJobs = useMemo(
+    () => jobs.filter((job) => !isJobProtectedFromHistoryDeletion(job)),
+    [jobs]
+  );
+  const protectedJobCount = jobs.length - deletableJobs.length;
+
+  // Lock background page scroll while any History modal/dialog is open on mobile.
+  useEffect(() => {
+    const anyOpen = Boolean(selectedJob || rescheduleTarget || deleteDialog);
+    if (!anyOpen || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [selectedJob, rescheduleTarget, deleteDialog]);
+
+  // Close topmost modal on Escape.
+  useEffect(() => {
+    const anyOpen = Boolean(selectedJob || rescheduleTarget || deleteDialog);
+    if (!anyOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (deleteDialog && !isDeletingHistory) {
+        setDeleteDialog(null);
+        setDeleteError(null);
+      } else if (rescheduleTarget && !isRescheduling) {
+        setRescheduleTarget(null);
+      } else if (selectedJob) {
+        setSelectedJob(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedJob, rescheduleTarget, deleteDialog, isDeletingHistory, isRescheduling]);
 
   const openRescheduleModal = (job: PublishingJobRecord) => {
     const tz = job.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
@@ -438,6 +487,70 @@ export function PublishingHistoryScreen({
     }
   };
 
+  const handleConfirmDeleteHistory = async () => {
+    if (!deleteDialog || isDeletingHistory) return;
+    setDeleteError(null);
+    setIsDeletingHistory(true);
+    try {
+      if (deleteDialog.mode === 'single') {
+        const targetJob = deleteDialog.job;
+        const result = await deletePublishingJobViaBackend(targetJob.jobId);
+        if (!result) {
+          throw new Error(
+            'Sign in and connect to the backend service to delete history and cloud media.'
+          );
+        }
+        onJobsDeleted?.([result.deletedJobId]);
+        if (selectedJob?.jobId === result.deletedJobId) {
+          setSelectedJob(null);
+        }
+        setDeleteDialog(null);
+        onNotify(
+          result.deletedCloudObjects > 0
+            ? `Deleted history item and ${result.deletedCloudObjects} cloud media file(s).`
+            : 'History item deleted.'
+        );
+      } else {
+        const result = await clearPublishingHistoryViaBackend();
+        if (!result) {
+          throw new Error(
+            'Sign in and connect to the backend service to clear history and cloud media.'
+          );
+        }
+        if (result.deletedJobIds.length > 0) {
+          onJobsDeleted?.(result.deletedJobIds);
+          if (selectedJob && result.deletedJobIds.includes(selectedJob.jobId)) {
+            setSelectedJob(null);
+          }
+        }
+        setDeleteDialog(null);
+        const parts: string[] = [
+          `Cleared ${result.deletedJobIds.length} history item(s)`,
+        ];
+        if (result.deletedCloudObjects > 0) {
+          parts.push(`removed ${result.deletedCloudObjects} cloud media file(s)`);
+        }
+        if (result.skippedProtectedCount > 0) {
+          parts.push(
+            `preserved ${result.skippedProtectedCount} active scheduled job(s)`
+          );
+        }
+        if (result.failedJobIds.length > 0) {
+          parts.push(`${result.failedJobIds.length} item(s) could not be deleted`);
+        }
+        onNotify(`${parts.join(' · ')}.`);
+      }
+    } catch (error) {
+      setDeleteError(
+        error instanceof Error
+          ? error.message
+          : 'Unable to delete publishing history.'
+      );
+    } finally {
+      setIsDeletingHistory(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Glowing Hero Header & Quick Create Actions */}
@@ -488,6 +601,19 @@ export function PublishingHistoryScreen({
                 Refresh
               </button>
             )}
+            <button
+              type="button"
+              disabled={deletableJobs.length === 0 || isDeletingHistory}
+              onClick={() => {
+                setDeleteError(null);
+                setDeleteDialog({mode: 'all'});
+              }}
+              aria-label="Clear publishing history"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-300/45 bg-rose-500/20 px-3 text-xs font-bold text-rose-50 backdrop-blur-xs hover:bg-rose-500/35 disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Clear History
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('upload_video')}
@@ -601,9 +727,9 @@ export function PublishingHistoryScreen({
                         type="button"
                         onClick={() => setSelectedJob(job)}
                         aria-label={`Details for ${displayTitle}`}
-                        className="rounded-lg p-1 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] shrink-0 cursor-pointer"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
                       >
-                        <MoreVertical className="h-4 w-4" aria-hidden="true" />
+                        <MoreVertical className="h-4.5 w-4.5" aria-hidden="true" />
                       </button>
                     </div>
 
@@ -836,239 +962,387 @@ export function PublishingHistoryScreen({
         </section>
       )}
 
-      {/* Inspect / Retry Job Detail Modal */}
-      {selectedJob && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="job-detail-modal-title"
-        >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-6 text-[#0F172A] shadow-2xl sm:rounded-2xl space-y-5">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="job-detail-modal-title"
-                  className="font-display text-lg font-extrabold text-[#0A162E]"
-                >
-                  {selectedJob.youtubeContent.title ||
-                    selectedJob.facebookContent.title ||
-                    selectedJob.videoFileReference.fileName}
-                </h2>
-                <p className="text-xs text-[#64748B]">
-                  {selectedJob.sourceType.replace('_', ' ')} ·{' '}
-                  {selectedJob.videoFileReference.fileName}
-                </p>
-              </div>
+      {/* Inspect / Retry / Delete Job Detail Modal (Portaled above mobile bottom nav) */}
+      {selectedJob &&
+        (() => {
+          const isProtected = isJobProtectedFromHistoryDeletion(selectedJob);
+          const detailModal = (
+            <div
+              className="fixed inset-0 z-[60] flex items-end justify-center overflow-hidden bg-[#020617]/78 px-0 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom))] backdrop-blur-xs sm:items-center sm:px-4 sm:pt-4 lg:pb-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="job-detail-modal-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) setSelectedJob(null);
+              }}
+            >
+              <div className="flex max-h-full min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white text-[#0F172A] shadow-2xl sm:rounded-2xl">
+                <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-5 py-4 sm:px-6">
+                  <div className="min-w-0">
+                    <h2
+                      id="job-detail-modal-title"
+                      className="font-display text-lg font-extrabold text-[#0A162E] break-words"
+                    >
+                      {selectedJob.youtubeContent.title ||
+                        selectedJob.facebookContent.title ||
+                        selectedJob.videoFileReference.fileName}
+                    </h2>
+                    <p className="text-xs text-[#64748B] truncate">
+                      {selectedJob.sourceType.replace('_', ' ')} ·{' '}
+                      {selectedJob.videoFileReference.fileName}
+                    </p>
+                  </div>
 
-              <button
-                type="button"
-                onClick={() => setSelectedJob(null)}
-                aria-label="Close publishing detail modal"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            {deviceMediaState === 'found' && devicePreviewUrl ? (
-              <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
-                <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#0A162E]">
-                  <HardDrive className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
-                  Stored on this device (Browser IndexedDB)
-                </p>
-                <video
-                  src={devicePreviewUrl}
-                  controls
-                  playsInline
-                  className="max-h-56 w-full rounded-xl bg-black object-contain"
-                />
-              </div>
-            ) : deviceMediaState === 'missing' ? (
-              <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-[#64748B]">
-                Video binary is stored on device only. Publishing history and post links remain preserved.
-              </p>
-            ) : null}
-
-            <PublishStatusCard
-              job={selectedJob}
-              retryingPlatform={
-                retryingJobId === selectedJob.jobId ? retryingPlatform : null
-              }
-              retryingThumbnailPlatform={retryingThumbnailPlatform}
-              youtubeUploadProgress={youtubeProgress}
-              facebookUploadProgress={facebookProgress}
-              instagramUploadProgress={instagramProgress}
-              onRetryPlatform={handleRetryPlatform}
-              onRetryThumbnailOnly={handleRetryThumbnailOnly}
-            />
-
-            {selectedJob.instagramContent.enabled &&
-              (selectedJob.platformStatuses.instagram === 'scheduled' ||
-                selectedJob.platformStatuses.instagram === 'reminder_pending' ||
-                (selectedJob.platformStatuses.instagram === 'failed' &&
-                  Boolean(selectedJob.scheduledAt))) && (
-                <div className="flex justify-end">
                   <button
                     type="button"
-                    onClick={() => openRescheduleModal(selectedJob)}
-                    className="btn-studio-navy inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                    onClick={() => setSelectedJob(null)}
+                    aria-label="Close publishing detail modal"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
                   >
-                    <CalendarClock className="h-4 w-4" aria-hidden="true" />
-                    Reschedule Instagram Reel
+                    <X className="h-5 w-5" />
                   </button>
                 </div>
-              )}
-          </div>
-        </div>
-      )}
 
-      {/* Reschedule Instagram Reel Modal */}
-      {rescheduleTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-xs sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reschedule-ig-modal-title"
-        >
-          <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 text-[#0F172A] shadow-2xl sm:rounded-2xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="reschedule-ig-modal-title"
-                  className="font-display text-base font-extrabold text-[#0A162E]"
-                >
-                  Reschedule Instagram Reel
-                </h2>
-                <p className="text-xs text-[#64748B]">
-                  Update Date, Time (IST default), or HTTPS video URL
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setRescheduleTarget(null)}
-                aria-label="Close reschedule modal"
-                className="flex h-9 w-9 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-5 pt-4 pb-6 space-y-4 sm:px-6">
+                  {deviceMediaState === 'found' && devicePreviewUrl ? (
+                    <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+                      <p className="flex items-center gap-1.5 text-[11px] font-bold text-[#0A162E]">
+                        <HardDrive className="h-3.5 w-3.5 text-[#FF6A00]" aria-hidden="true" />
+                        Stored on this device (Browser IndexedDB)
+                      </p>
+                      <video
+                        src={devicePreviewUrl}
+                        controls
+                        playsInline
+                        className="max-h-56 w-full rounded-xl bg-black object-contain"
+                      />
+                    </div>
+                  ) : deviceMediaState === 'missing' ? (
+                    <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-[#64748B]">
+                      Video binary is stored on device only. Publishing history and post links remain preserved.
+                    </p>
+                  ) : null}
 
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-              <div>
-                <label className="block text-[11px] font-bold text-[#0A162E]">
-                  Date
-                </label>
-                <input
-                  type="date"
-                  value={rescheduleDate}
-                  onChange={(e) => setRescheduleDate(e.target.value)}
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-[#0A162E]">
-                  Time
-                </label>
-                <input
-                  type="time"
-                  value={rescheduleTime}
-                  onChange={(e) => setRescheduleTime(e.target.value)}
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold text-[#0A162E]">
-                  Time Zone
-                </label>
-                <select
-                  value={rescheduleTimezone}
-                  onChange={(e) => setRescheduleTimezone(e.target.value)}
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs cursor-pointer"
-                >
-                  {SUPPORTED_TIMEZONES.map((tz) => (
-                    <option key={tz.value} value={tz.value}>
-                      {tz.label}
-                    </option>
-                  ))}
-                </select>
+                  <PublishStatusCard
+                    job={selectedJob}
+                    retryingPlatform={
+                      retryingJobId === selectedJob.jobId ? retryingPlatform : null
+                    }
+                    retryingThumbnailPlatform={retryingThumbnailPlatform}
+                    youtubeUploadProgress={youtubeProgress}
+                    facebookUploadProgress={facebookProgress}
+                    instagramUploadProgress={instagramProgress}
+                    onRetryPlatform={handleRetryPlatform}
+                    onRetryThumbnailOnly={handleRetryThumbnailOnly}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E2E8F0] pt-3">
+                    {isProtected ? (
+                      <p className="text-[11px] font-semibold text-[#475569]">
+                        Active scheduled or publishing job — cancel before deleting from history.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError(null);
+                          setDeleteDialog({mode: 'single', job: selectedJob});
+                        }}
+                        className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        Delete from History
+                      </button>
+                    )}
+
+                    {selectedJob.instagramContent.enabled &&
+                      (selectedJob.platformStatuses.instagram === 'scheduled' ||
+                        selectedJob.platformStatuses.instagram === 'reminder_pending' ||
+                        (selectedJob.platformStatuses.instagram === 'failed' &&
+                          Boolean(selectedJob.scheduledAt))) && (
+                        <button
+                          type="button"
+                          onClick={() => openRescheduleModal(selectedJob)}
+                          className="btn-studio-navy inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                        >
+                          <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                          Reschedule Instagram Reel
+                        </button>
+                      )}
+                  </div>
+                </div>
               </div>
             </div>
+          );
+          return typeof document !== 'undefined'
+            ? createPortal(detailModal, document.body)
+            : detailModal;
+        })()}
 
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0A162E] p-1">
-              <button
-                type="button"
-                onClick={() => setRescheduleMode('auto')}
-                className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
-                  rescheduleMode === 'auto'
-                    ? 'bg-[#FF6A00] text-white'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Auto Publish
-              </button>
-              <button
-                type="button"
-                onClick={() => setRescheduleMode('reminder')}
-                className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
-                  rescheduleMode === 'reminder'
-                    ? 'bg-white text-[#0A162E]'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Scheduled Reminder
-              </button>
-            </div>
+      {/* Reschedule Instagram Reel Modal (Portaled above mobile bottom nav) */}
+      {rescheduleTarget &&
+        (() => {
+          const rescheduleModal = (
+            <div
+              className="fixed inset-0 z-[60] flex items-end justify-center overflow-hidden bg-[#020617]/78 px-0 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom))] backdrop-blur-xs sm:items-center sm:px-4 sm:pt-4 lg:pb-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="reschedule-ig-modal-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget && !isRescheduling) {
+                  setRescheduleTarget(null);
+                }
+              }}
+            >
+              <div className="flex max-h-full min-h-0 w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white text-[#0F172A] shadow-2xl sm:rounded-2xl">
+                <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-5 py-4">
+                  <div>
+                    <h2
+                      id="reschedule-ig-modal-title"
+                      className="font-display text-base font-extrabold text-[#0A162E]"
+                    >
+                      Reschedule Instagram Reel
+                    </h2>
+                    <p className="text-xs text-[#64748B]">
+                      Update Date, Time (IST default), or HTTPS video URL
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRescheduleTarget(null)}
+                    aria-label="Close reschedule modal"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
 
-            {rescheduleMode === 'auto' && (
-              <div>
-                <label className="block text-[11px] font-bold text-[#0A162E]">
-                  Optional Public HTTPS MP4/MOV Video URL
-                </label>
-                <input
-                  type="url"
-                  value={rescheduleMediaUrl}
-                  onChange={(e) => setRescheduleMediaUrl(e.target.value)}
-                  placeholder="https://cdn.example.com/reels/my_reel.mp4 (leave blank to use saved device video)"
-                  className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
-                />
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y px-5 pt-4 pb-5 space-y-4">
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0A162E]">
+                        Date
+                      </label>
+                      <input
+                        type="date"
+                        value={rescheduleDate}
+                        onChange={(e) => setRescheduleDate(e.target.value)}
+                        className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0A162E]">
+                        Time
+                      </label>
+                      <input
+                        type="time"
+                        value={rescheduleTime}
+                        onChange={(e) => setRescheduleTime(e.target.value)}
+                        className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0A162E]">
+                        Time Zone
+                      </label>
+                      <select
+                        value={rescheduleTimezone}
+                        onChange={(e) => setRescheduleTimezone(e.target.value)}
+                        className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs cursor-pointer"
+                      >
+                        {SUPPORTED_TIMEZONES.map((tz) => (
+                          <option key={tz.value} value={tz.value}>
+                            {tz.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-[#0A162E] p-1">
+                    <button
+                      type="button"
+                      onClick={() => setRescheduleMode('auto')}
+                      className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
+                        rescheduleMode === 'auto'
+                          ? 'bg-[#FF6A00] text-white'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Auto Publish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRescheduleMode('reminder')}
+                      className={`h-8 rounded-lg px-2 text-[11px] font-bold cursor-pointer ${
+                        rescheduleMode === 'reminder'
+                          ? 'bg-white text-[#0A162E]'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      Scheduled Reminder
+                    </button>
+                  </div>
+
+                  {rescheduleMode === 'auto' && (
+                    <div>
+                      <label className="block text-[11px] font-bold text-[#0A162E]">
+                        Optional Public HTTPS MP4/MOV Video URL
+                      </label>
+                      <input
+                        type="url"
+                        value={rescheduleMediaUrl}
+                        onChange={(e) => setRescheduleMediaUrl(e.target.value)}
+                        placeholder="https://cdn.example.com/reels/my_reel.mp4 (leave blank to use saved device video)"
+                        className="studio-input mt-1 h-9 w-full rounded-lg px-2.5 text-xs"
+                      />
+                    </div>
+                  )}
+
+                  {rescheduleError && (
+                    <p role="alert" className="text-xs font-semibold text-rose-600">
+                      {rescheduleError}
+                    </p>
+                  )}
+
+                  <div className="flex items-center gap-2.5 pt-1">
+                    <button
+                      type="button"
+                      disabled={isRescheduling}
+                      onClick={() => setRescheduleTarget(null)}
+                      className="h-10 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRescheduling}
+                      onClick={() => void handleConfirmReschedule()}
+                      className="btn-studio-orange inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
+                    >
+                      {isRescheduling ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          Saving...
+                        </>
+                      ) : (
+                        'Save Schedule'
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
-            )}
+            </div>
+          );
+          return typeof document !== 'undefined'
+            ? createPortal(rescheduleModal, document.body)
+            : rescheduleModal;
+        })()}
 
-            {rescheduleError && (
-              <p role="alert" className="text-xs font-semibold text-rose-600">
-                {rescheduleError}
-              </p>
-            )}
+      {/* Delete / Clear History Confirmation Dialog */}
+      {deleteDialog &&
+        (() => {
+          const confirmModal = (
+            <div
+              className="fixed inset-0 z-[70] flex items-center justify-center overflow-hidden bg-[#020617]/80 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xs lg:pb-4"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="delete-history-modal-title"
+              onClick={(event) => {
+                if (event.target === event.currentTarget && !isDeletingHistory) {
+                  setDeleteDialog(null);
+                  setDeleteError(null);
+                }
+              }}
+            >
+              <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white p-5 text-[#0F172A] shadow-2xl space-y-4">
+                <div className="flex items-start gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                    <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <h2
+                      id="delete-history-modal-title"
+                      className="font-display text-base font-extrabold text-[#0A162E]"
+                    >
+                      {deleteDialog.mode === 'single'
+                        ? 'Delete History Item?'
+                        : 'Clear Publishing History?'}
+                    </h2>
+                    <p className="mt-1 text-xs leading-relaxed text-[#475569]">
+                      {deleteDialog.mode === 'single' ? (
+                        <>
+                          This permanently deletes this history record and its associated media files from Cloudflare R2. Posts already published on YouTube, Facebook, or Instagram will not be removed.
+                        </>
+                      ) : (
+                        <>
+                          This permanently deletes{' '}
+                          <span className="font-bold text-[#0A162E]">
+                            {deletableJobs.length}
+                          </span>{' '}
+                          completed or inactive history item(s) and their associated media files from Cloudflare R2.
+                          {protectedJobCount > 0 && (
+                            <>
+                              {' '}
+                              <span className="font-bold text-[#0A162E]">
+                                {protectedJobCount}
+                              </span>{' '}
+                              active scheduled or publishing job(s) will be kept safe and not deleted.
+                            </>
+                          )}
+                        </>
+                      )}
+                    </p>
+                  </div>
+                </div>
 
-            <div className="flex items-center gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={isRescheduling}
-                onClick={() => setRescheduleTarget(null)}
-                className="h-10 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={isRescheduling}
-                onClick={() => void handleConfirmReschedule()}
-                className="btn-studio-orange inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-bold disabled:opacity-60 cursor-pointer"
-              >
-                {isRescheduling ? (
-                  <>
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    Saving...
-                  </>
-                ) : (
-                  'Save Schedule'
+                {deleteError && (
+                  <p
+                    role="alert"
+                    className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+                  >
+                    {deleteError}
+                  </p>
                 )}
-              </button>
+
+                <div className="flex items-center gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    disabled={isDeletingHistory}
+                    onClick={() => {
+                      setDeleteDialog(null);
+                      setDeleteError(null);
+                    }}
+                    className="h-10 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isDeletingHistory}
+                    onClick={() => void handleConfirmDeleteHistory()}
+                    className="inline-flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                  >
+                    {isDeletingHistory ? (
+                      <>
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        Deleting...
+                      </>
+                    ) : (
+                      <>
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {deleteDialog.mode === 'single' ? 'Delete Item' : 'Clear History'}
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          );
+          return typeof document !== 'undefined'
+            ? createPortal(confirmModal, document.body)
+            : confirmModal;
+        })()}
     </div>
   );
 }

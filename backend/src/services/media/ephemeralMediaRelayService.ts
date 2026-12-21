@@ -16,6 +16,7 @@ import {
   isProductionEnvironment,
   LEGACY_PREFIX_IG_SCHEDULED,
   R2_PREFIX_FAILED,
+  R2_PREFIX_PROCESSED,
   R2_PREFIX_PUBLISHED_BACKUP,
   R2_PREFIX_SCHEDULED,
   R2_PREFIX_TEMP,
@@ -1341,6 +1342,106 @@ export async function deleteEphemeralInstagramMediaForJob(
     }
   }
   return deletedCount;
+}
+
+export interface DeletedHistoryMediaResult {
+  deletedCloudObjects: number;
+  deletedLocalFiles: number;
+  cloudConfigured: boolean;
+}
+
+function getAllHistoryMediaPrefixes(userId: string, jobId: string): string[] {
+  return [
+    buildR2JobPrefix(R2_PREFIX_SCHEDULED, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_PROCESSED, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_FAILED, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_PUBLISHED_BACKUP, userId, jobId),
+    buildR2JobPrefix(R2_PREFIX_TEMP, userId, jobId),
+    buildR2JobPrefix(LEGACY_PREFIX_IG_SCHEDULED, userId, jobId),
+  ];
+}
+
+function isAuthorizedHistoryObjectKey(key: string, allowedPrefixes: string[]): boolean {
+  if (!key || !isAllowedR2ObjectKey(key)) return false;
+  if (key.includes('..') || key.includes('\\')) return false;
+  const segments = key.split('/');
+  if (segments.some((seg) => seg === '.' || seg === '..' || seg.length === 0)) {
+    return false;
+  }
+  return allowedPrefixes.some((prefix) => key.startsWith(prefix));
+}
+
+/**
+ * Removes all local staged media and Cloudflare R2 / cloud storage objects belonging
+ * strictly to the specified (userId, jobId) pair. Any unrelated file, other job's media,
+ * or other user's key is rejected before deletion.
+ */
+export async function deleteAllMediaForDeletedHistoryJob(
+  userId: string,
+  jobId: string,
+  options?: {
+    explicitKeys?: Array<string | null | undefined>;
+    storageDir?: string;
+  }
+): Promise<DeletedHistoryMediaResult> {
+  const safeUserId = userId.trim();
+  const safeJobId = jobId.trim();
+  if (!safeUserId || !safeJobId) {
+    return {
+      deletedCloudObjects: 0,
+      deletedLocalFiles: 0,
+      cloudConfigured: Boolean(getConfiguredCloudStorageClient()),
+    };
+  }
+
+  const deletedLocalFiles = await deleteEphemeralInstagramMediaForJob(
+    safeUserId,
+    safeJobId,
+    undefined,
+    options?.storageDir
+  );
+
+  const cloud = getConfiguredCloudStorageClient();
+  if (!cloud) {
+    return {
+      deletedCloudObjects: 0,
+      deletedLocalFiles,
+      cloudConfigured: false,
+    };
+  }
+
+  const allowedPrefixes = getAllHistoryMediaPrefixes(safeUserId, safeJobId);
+  const keysToDelete = new Set<string>();
+
+  for (const prefix of allowedPrefixes) {
+    const objects = await cloud.listObjects(prefix);
+    for (const obj of objects) {
+      if (isAuthorizedHistoryObjectKey(obj.key, allowedPrefixes)) {
+        keysToDelete.add(obj.key);
+      }
+    }
+  }
+
+  for (const rawKey of options?.explicitKeys ?? []) {
+    const candidate = typeof rawKey === 'string' ? rawKey.trim() : '';
+    if (candidate && isAuthorizedHistoryObjectKey(candidate, allowedPrefixes)) {
+      keysToDelete.add(candidate);
+    }
+  }
+
+  let deletedCloudObjects = 0;
+  for (const key of keysToDelete) {
+    const deleted = await cloud.deleteObject(key);
+    if (deleted) {
+      deletedCloudObjects += 1;
+    }
+  }
+
+  return {
+    deletedCloudObjects,
+    deletedLocalFiles,
+    cloudConfigured: true,
+  };
 }
 
 export function getStagedEphemeralMediaForJob(

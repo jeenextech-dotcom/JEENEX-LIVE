@@ -10,6 +10,7 @@ import type {PublishingJobRecord} from '../src/types/publishing.ts';
 import {
   createUniqueIdempotencyKey,
   filterRetryablePlatforms,
+  isJobProtectedFromHistoryDeletion,
   mergePublishingJobLists,
   pickNewerJob,
 } from '../src/utils/publishingJobState.ts';
@@ -224,7 +225,8 @@ test('PublishStatusModal prevents stale 0% progress or other-job progress from c
     />
   );
 
-  assert.match(html, /Job ID: job-current/);
+  assert.doesNotMatch(html, /Job ID:/);
+  assert.doesNotMatch(html, /job-current/);
   assert.match(html, /PUBLISHED SUCCESSFULLY/);
   assert.doesNotMatch(html, /Stale initiating event/);
   assert.doesNotMatch(html, /Other job upload/);
@@ -358,4 +360,78 @@ test('filterRetryablePlatforms never includes published, scheduled, reminder_pen
     filterRetryablePlatforms(completedWithoutPostId, ['youtube', 'facebook', 'instagram']),
     []
   );
+});
+
+test('isJobProtectedFromHistoryDeletion protects active scheduled/in-flight jobs and Clear History button reflects deletable items', () => {
+  const scheduledJob = makeJob({
+    jobId: 'job-sched-protect',
+    overallStatus: 'scheduled',
+    platformStatuses: {
+      youtube: 'not_selected',
+      facebook: 'not_selected',
+      instagram: 'scheduled',
+    },
+  });
+  const publishingJob = makeJob({
+    jobId: 'job-pub-active',
+    overallStatus: 'publishing',
+    platformStatuses: {
+      youtube: 'uploading',
+      facebook: 'not_selected',
+      instagram: 'not_selected',
+    },
+  });
+  const completedJob = makeJob({
+    jobId: 'job-done-del',
+    overallStatus: 'published',
+    platformStatuses: {
+      youtube: 'published',
+      facebook: 'not_selected',
+      instagram: 'not_selected',
+    },
+  });
+  const failedJob = makeJob({
+    jobId: 'job-failed-del',
+    overallStatus: 'failed',
+    platformStatuses: {
+      youtube: 'failed',
+      facebook: 'not_selected',
+      instagram: 'not_selected',
+    },
+  });
+
+  assert.equal(isJobProtectedFromHistoryDeletion(scheduledJob), true);
+  assert.equal(isJobProtectedFromHistoryDeletion(publishingJob), true);
+  assert.equal(isJobProtectedFromHistoryDeletion(completedJob), false);
+  assert.equal(isJobProtectedFromHistoryDeletion(failedJob), false);
+
+  const mixedHtml = renderToStaticMarkup(
+    <PublishingHistoryScreen
+      jobs={[scheduledJob, completedJob]}
+      liveHistory={[]}
+      platforms={buildPlatforms()}
+      onJobUpdated={() => {}}
+      onJobsDeleted={() => {}}
+      onResumeDraft={() => {}}
+      onNavigate={() => {}}
+      onNotify={() => {}}
+    />
+  );
+  assert.match(mixedHtml, /Clear History/);
+  assert.match(mixedHtml, /aria-label="Details for /);
+  assert.doesNotMatch(mixedHtml, /disabled=""[^>]*aria-label="Clear publishing history"/);
+
+  const onlyActiveHtml = renderToStaticMarkup(
+    <PublishingHistoryScreen
+      jobs={[scheduledJob]}
+      liveHistory={[]}
+      platforms={buildPlatforms()}
+      onJobUpdated={() => {}}
+      onJobsDeleted={() => {}}
+      onResumeDraft={() => {}}
+      onNavigate={() => {}}
+      onNotify={() => {}}
+    />
+  );
+  assert.match(onlyActiveHtml, /disabled=""[^>]*aria-label="Clear publishing history"/);
 });

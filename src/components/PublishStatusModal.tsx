@@ -1,4 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   AlertCircle,
   BarChart3,
@@ -358,14 +359,24 @@ export function PublishStatusModal({
     lastActiveJobIdRef.current = nextActiveId;
   }, [activeJob?.jobId, activeJob?.sourceType]);
 
-  // Escape key closes modal
+  // Escape key closes modal & lock background scroll while open on mobile
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const previousOverflow =
+      typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (typeof document !== 'undefined') {
+        document.body.style.overflow = previousOverflow;
+      }
+    };
   }, [isOpen, onClose]);
 
   const allJobs = useMemo(
@@ -496,7 +507,7 @@ export function PublishStatusModal({
     }
   };
 
-  return (
+  const modalMarkup = (
     <div
       role="dialog"
       aria-modal="true"
@@ -504,9 +515,9 @@ export function PublishStatusModal({
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#060E23]/75 p-3 backdrop-blur-xs sm:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center overflow-hidden bg-[#060E23]/75 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xs sm:px-4 sm:pt-4 lg:pb-4"
     >
-      <div className="flex max-h-[90dvh] w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white text-[#0F172A] shadow-[0_24px_60px_rgba(0,0,0,0.6)]">
+      <div className="flex max-h-full min-h-0 w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white text-[#0F172A] shadow-[0_24px_60px_rgba(0,0,0,0.6)]">
         {/* Dark Navy/Blue Header */}
         <header className="shrink-0 bg-gradient-to-r from-[#0A162E] via-[#0B2E6E] to-[#083B8A] px-4 py-3.5 text-white sm:px-5">
           <div className="flex items-center justify-between gap-3">
@@ -605,7 +616,7 @@ export function PublishStatusModal({
         </header>
 
         {/* Scrollable White Content Area */}
-        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain bg-white px-4 py-4 space-y-3.5 sm:px-5">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain touch-pan-y bg-white px-4 pt-4 pb-5 space-y-3.5 sm:px-5">
           {!selectedJob ? (
             <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-8 text-center space-y-2">
               <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[#0B2E6E]/10 text-[#0B2E6E]">
@@ -701,9 +712,6 @@ export function PublishStatusModal({
                     )}
                     <p className="border-t border-amber-200/70 pt-1 text-[10px] font-bold text-[#0A162E]">
                       Status: {resolveJobOverallLabel(selectedJob.overallStatus)}
-                    </p>
-                    <p className="font-mono text-[9px] text-amber-800/80 break-all">
-                      Job ID: {selectedJob.jobId}
                     </p>
                   </div>
                 </div>
@@ -932,4 +940,8 @@ export function PublishStatusModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalMarkup, document.body)
+    : modalMarkup;
 }

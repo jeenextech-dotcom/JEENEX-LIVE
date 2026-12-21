@@ -45,6 +45,41 @@ export function isScheduleLockActive(
   return lockAge < lockTtlMs;
 }
 
+/**
+ * Returns true if a job must be protected from history deletion (active scheduled,
+ * pending reminder, queued/in-flight publishing, or currently locked by the scheduler).
+ */
+export function isJobProtectedFromHistoryDeletion(
+  job: Pick<
+    PublishingJobRecord,
+    'overallStatus' | 'platformStatuses' | 'executionLockId' | 'lockedAt'
+  >,
+  nowMs: number = Date.now()
+): boolean {
+  if (isScheduleLockActive(job, nowMs)) {
+    return true;
+  }
+  const activeOverallStatuses = new Set<string>([
+    'scheduled',
+    'reminder_pending',
+    'publishing',
+    'waiting',
+  ]);
+  if (activeOverallStatuses.has(job.overallStatus)) {
+    return true;
+  }
+  const activePlatformStatuses = new Set<PlatformPublishStatus>([
+    'scheduled',
+    'reminder_pending',
+    'uploading',
+    'processing',
+    'waiting',
+  ]);
+  return ALL_PLATFORMS.some((platform) =>
+    activePlatformStatuses.has(job.platformStatuses[platform])
+  );
+}
+
 export function isPlatformEnabledInJob(
   job: PublishingJobRecord,
   platform: PlatformId
@@ -244,6 +279,7 @@ export interface PublishingStore {
     lockTtlMs: number
   ): Promise<PublishingJobRecord | null>;
   saveJob(job: PublishingJobRecord): Promise<void>;
+  deleteJob?(jobId: string, userId: string): Promise<boolean>;
   upsertContentLibrary(item: ContentLibraryRecord): Promise<void>;
   appendAuditLog(userId: string, action: string, metadata: Record<string, unknown>): Promise<void>;
 }
@@ -560,6 +596,26 @@ export class FirestorePublishingStore implements PublishingStore {
   async saveJob(job: PublishingJobRecord): Promise<void> {
     const db = this.getDb();
     await db.collection('publishing_jobs').doc(job.jobId).set(job, {merge: true});
+  }
+
+  async deleteJob(jobId: string, userId: string): Promise<boolean> {
+    const db = this.getDb();
+    const jobRef = db.collection('publishing_jobs').doc(jobId);
+    const contentRef = db.collection('content_library').doc(jobId);
+
+    return db.runTransaction(async (tx) => {
+      const jobSnap = await tx.get(jobRef);
+      if (!jobSnap.exists) {
+        return false;
+      }
+      const existing = jobSnap.data() as PublishingJobRecord;
+      if (existing.userId !== userId) {
+        return false;
+      }
+      tx.delete(jobRef);
+      tx.delete(contentRef);
+      return true;
+    });
   }
 
   async upsertContentLibrary(item: ContentLibraryRecord): Promise<void> {

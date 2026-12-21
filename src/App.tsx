@@ -2281,6 +2281,19 @@ export default function App() {
     });
   }, [persisted.user.uid]);
 
+  const handlePublishingJobsDeleted = useCallback((deletedJobIds: string[]) => {
+    if (deletedJobIds.length === 0) return;
+    const deletedSet = new Set(deletedJobIds);
+    setPersisted((prev) => {
+      const nextJobs = prev.publishingJobs.filter((job) => !deletedSet.has(job.jobId));
+      return {
+        ...prev,
+        publishingJobs: nextJobs,
+        contentLibrary: nextJobs.map(buildContentLibraryFromJob),
+      };
+    });
+  }, []);
+
   const handleResumeDraft = (job: PublishingJobRecord) => {
     setDraftToResume(job);
     if (job.sourceType === 'short') {
@@ -2564,6 +2577,7 @@ export default function App() {
             liveHistory={persisted.history}
             platforms={persisted.platforms}
             onJobUpdated={handlePublishingJobSaved}
+            onJobsDeleted={handlePublishingJobsDeleted}
             onRefreshJobs={handleRefreshPublishingJobs}
             onResumeDraft={handleResumeDraft}
             onNavigate={navigateTo}
@@ -2607,6 +2621,7 @@ export default function App() {
             liveHistory={persisted.history}
             platforms={persisted.platforms}
             onJobUpdated={handlePublishingJobSaved}
+            onJobsDeleted={handlePublishingJobsDeleted}
             onRefreshJobs={handleRefreshPublishingJobs}
             onResumeDraft={handleResumeDraft}
             onNavigate={navigateTo}
