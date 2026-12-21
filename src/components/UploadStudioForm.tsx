@@ -869,9 +869,6 @@ export function UploadStudioForm({
             {igScheduleMode === 'auto' ? (
               <p className="flex items-start gap-1.5 text-[11px] leading-relaxed text-emerald-800">
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                <span>
-                  Automatically uploads scheduled video to cloud storage, verifies HTTPS delivery for Instagram, retains failed posts for retry, and auto-cleans 24 hours after publishing.
-                </span>
               </p>
             ) : (
               <p className="text-[11px] text-slate-600">
