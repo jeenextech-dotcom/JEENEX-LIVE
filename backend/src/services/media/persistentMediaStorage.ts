@@ -852,9 +852,231 @@ class FirebaseStorageObjectClient implements PersistentObjectStorageClient {
   }
 }
 
+export interface PersistentStorageDiagnostics {
+  activeBackend: PersistentMediaBackendType;
+  persistentStorageConfigured: boolean;
+  r2Configured: boolean;
+  r2PartialConfig: boolean;
+  r2EndpointSource: 'R2_ENDPOINT' | 'R2_ACCOUNT_ID' | 'none';
+  r2MissingVars: string[];
+  envLoadError: boolean;
+  reason: string | null;
+}
+
+let lastLoggedStorageWarningKey: string | null = null;
+
+function warnOnceForStorageConfig(key: string, message: string, meta?: Record<string, unknown>): void {
+  if (lastLoggedStorageWarningKey === key) {
+    return;
+  }
+  lastLoggedStorageWarningKey = key;
+  logger.warn(message, meta);
+}
+
+export function resolveR2Endpoint(
+  accountId: string | undefined,
+  explicitEndpoint: string | undefined,
+  bucketName: string | undefined
+): {
+  endpoint: string | null;
+  source: 'R2_ENDPOINT' | 'R2_ACCOUNT_ID' | 'none';
+  invalidReason: string | null;
+} {
+  const cleanedExplicit = explicitEndpoint?.trim();
+  if (cleanedExplicit) {
+    let parsed: URL;
+    try {
+      parsed = new URL(cleanedExplicit);
+    } catch {
+      return {
+        endpoint: null,
+        source: 'none',
+        invalidReason: 'R2_ENDPOINT is not a valid URL.',
+      };
+    }
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      !parsed.hostname.toLowerCase().endsWith('.r2.cloudflarestorage.com')
+    ) {
+      return {
+        endpoint: null,
+        source: 'none',
+        invalidReason:
+          'R2_ENDPOINT must be a valid https://<account>.r2.cloudflarestorage.com URL without credentials, query parameters, or fragments.',
+      };
+    }
+
+    let pathname = parsed.pathname.replace(/\/+$/, '');
+    if (bucketName) {
+      const escapedBucket = encodeURIComponent(bucketName);
+      if (pathname === `/${bucketName}` || pathname === `/${escapedBucket}`) {
+        pathname = '';
+      }
+    }
+
+    return {
+      endpoint: pathname && pathname !== '/' ? `${parsed.origin}${pathname}` : parsed.origin,
+      source: 'R2_ENDPOINT',
+      invalidReason: null,
+    };
+  }
+
+  const cleanedAccountId = accountId?.trim();
+  if (cleanedAccountId) {
+    return {
+      endpoint: `https://${cleanedAccountId}.r2.cloudflarestorage.com`,
+      source: 'R2_ACCOUNT_ID',
+      invalidReason: null,
+    };
+  }
+
+  return {
+    endpoint: null,
+    source: 'none',
+    invalidReason: null,
+  };
+}
+
+function inspectR2Configuration(): {
+  client: S3CompatibleObjectStorageClient | null;
+  r2Configured: boolean;
+  r2PartialConfig: boolean;
+  r2EndpointSource: 'R2_ENDPOINT' | 'R2_ACCOUNT_ID' | 'none';
+  r2MissingVars: string[];
+  envLoadError: boolean;
+  reason: string | null;
+} {
+  let env;
+  try {
+    env = getEnv();
+  } catch (error) {
+    const errName = error instanceof Error ? error.name : 'EnvError';
+    warnOnceForStorageConfig(
+      `env_load_error:${errName}`,
+      'Cloudflare R2 storage could not initialize because environment validation failed.',
+      {errorType: errName}
+    );
+    return {
+      client: null,
+      r2Configured: false,
+      r2PartialConfig: false,
+      r2EndpointSource: 'none',
+      r2MissingVars: [],
+      envLoadError: true,
+      reason: 'Backend environment configuration failed validation.',
+    };
+  }
+
+  const hasAnyR2Var = Boolean(
+    env.R2_ACCOUNT_ID ||
+      env.R2_ENDPOINT ||
+      env.R2_ACCESS_KEY_ID ||
+      env.R2_SECRET_ACCESS_KEY ||
+      env.R2_BUCKET_NAME
+  );
+
+  const resolvedEndpoint = resolveR2Endpoint(
+    env.R2_ACCOUNT_ID,
+    env.R2_ENDPOINT,
+    env.R2_BUCKET_NAME
+  );
+
+  const missingVars: string[] = [];
+  if (!resolvedEndpoint.endpoint) missingVars.push('R2_ACCOUNT_ID or R2_ENDPOINT');
+  if (!env.R2_ACCESS_KEY_ID) missingVars.push('R2_ACCESS_KEY_ID');
+  if (!env.R2_SECRET_ACCESS_KEY) missingVars.push('R2_SECRET_ACCESS_KEY');
+  if (!env.R2_BUCKET_NAME) missingVars.push('R2_BUCKET_NAME');
+
+  if (missingVars.length > 0) {
+    if (hasAnyR2Var) {
+      const reason =
+        resolvedEndpoint.invalidReason ??
+        `Missing required Cloudflare R2 environment variable(s): ${missingVars.join(', ')}.`;
+      warnOnceForStorageConfig(
+        `r2_partial:${missingVars.join(',')}:${resolvedEndpoint.invalidReason ?? ''}`,
+        'Cloudflare R2 storage is partially configured and cannot be initialized.',
+        {
+          missingVars,
+          hasInvalidEndpoint: Boolean(resolvedEndpoint.invalidReason),
+        }
+      );
+      return {
+        client: null,
+        r2Configured: false,
+        r2PartialConfig: true,
+        r2EndpointSource: 'none',
+        r2MissingVars: missingVars,
+        envLoadError: false,
+        reason,
+      };
+    }
+
+    return {
+      client: null,
+      r2Configured: false,
+      r2PartialConfig: false,
+      r2EndpointSource: 'none',
+      r2MissingVars: missingVars,
+      envLoadError: false,
+      reason: 'Cloudflare R2 environment variables are not set.',
+    };
+  }
+
+  try {
+    const client = new S3CompatibleObjectStorageClient({
+      bucket: env.R2_BUCKET_NAME!,
+      accessKeyId: env.R2_ACCESS_KEY_ID!,
+      secretAccessKey: env.R2_SECRET_ACCESS_KEY!,
+      region: 'auto',
+      endpoint: resolvedEndpoint.endpoint!,
+      forcePathStyle: true,
+      isR2: true,
+    });
+    lastLoggedStorageWarningKey = null;
+    return {
+      client,
+      r2Configured: true,
+      r2PartialConfig: false,
+      r2EndpointSource: resolvedEndpoint.source,
+      r2MissingVars: [],
+      envLoadError: false,
+      reason: null,
+    };
+  } catch (error) {
+    const errName = error instanceof Error ? error.name : 'ClientInitError';
+    warnOnceForStorageConfig(
+      `r2_init_error:${errName}`,
+      'Cloudflare R2 S3-compatible client failed to initialize.',
+      {errorType: errName}
+    );
+    return {
+      client: null,
+      r2Configured: false,
+      r2PartialConfig: true,
+      r2EndpointSource: 'none',
+      r2MissingVars: [],
+      envLoadError: false,
+      reason: 'Cloudflare R2 client initialization failed.',
+    };
+  }
+}
+
 export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient | null {
   if (testCloudStorageOverride) {
     return testCloudStorageOverride;
+  }
+
+  // Primary: Cloudflare R2 via S3-compatible endpoint (supports R2_ENDPOINT or R2_ACCOUNT_ID)
+  const r2Status = inspectR2Configuration();
+  if (r2Status.client) {
+    return r2Status.client;
+  }
+  if (r2Status.envLoadError) {
+    return null;
   }
 
   let env;
@@ -862,24 +1084,6 @@ export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient
     env = getEnv();
   } catch {
     return null;
-  }
-
-  // Primary: Cloudflare R2 via S3-compatible endpoint
-  if (
-    env.R2_ACCOUNT_ID &&
-    env.R2_ACCESS_KEY_ID &&
-    env.R2_SECRET_ACCESS_KEY &&
-    env.R2_BUCKET_NAME
-  ) {
-    return new S3CompatibleObjectStorageClient({
-      bucket: env.R2_BUCKET_NAME,
-      accessKeyId: env.R2_ACCESS_KEY_ID,
-      secretAccessKey: env.R2_SECRET_ACCESS_KEY,
-      region: 'auto',
-      endpoint: `https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com`,
-      forcePathStyle: true,
-      isR2: true,
-    });
   }
 
   if (env.S3_BUCKET && env.S3_ACCESS_KEY_ID && env.S3_SECRET_ACCESS_KEY) {
@@ -904,6 +1108,36 @@ export function getConfiguredCloudStorageClient(): PersistentObjectStorageClient
   }
 
   return null;
+}
+
+export function getPersistentStorageDiagnostics(
+  explicitStorageDir?: string
+): PersistentStorageDiagnostics {
+  if (testCloudStorageOverride) {
+    return {
+      activeBackend: testCloudStorageOverride.backend,
+      persistentStorageConfigured: true,
+      r2Configured: Boolean(testCloudStorageOverride.isR2),
+      r2PartialConfig: false,
+      r2EndpointSource: testCloudStorageOverride.isR2 ? 'R2_ENDPOINT' : 'none',
+      r2MissingVars: [],
+      envLoadError: false,
+      reason: null,
+    };
+  }
+
+  const r2Status = inspectR2Configuration();
+  const activeBackend = resolveActiveMediaStorageBackend(explicitStorageDir);
+  return {
+    activeBackend,
+    persistentStorageConfigured: activeBackend !== 'ephemeral_local',
+    r2Configured: r2Status.r2Configured,
+    r2PartialConfig: r2Status.r2PartialConfig,
+    r2EndpointSource: r2Status.r2EndpointSource,
+    r2MissingVars: r2Status.r2MissingVars,
+    envLoadError: r2Status.envLoadError,
+    reason: activeBackend === 'ephemeral_local' ? r2Status.reason : null,
+  };
 }
 
 export function resolveActiveMediaStorageBackend(

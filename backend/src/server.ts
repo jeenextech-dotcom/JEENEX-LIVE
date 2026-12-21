@@ -4,6 +4,7 @@ import {closePool} from './db/pool.js';
 import {getSharedLiveSessionCoordinator} from './services/live/liveSessionService.js';
 import {attachLiveWebSocketServer} from './services/live/liveWebSocketServer.js';
 import {cleanupOrphanedEphemeralRelayDirectory} from './services/media/ephemeralMediaRelayService.js';
+import {getPersistentStorageDiagnostics} from './services/media/persistentMediaStorage.js';
 import {
   registerSharedBackgroundScheduler,
   startInstagramBackgroundScheduler,
@@ -18,6 +19,8 @@ async function bootstrap(): Promise<void> {
   const coordinator = getSharedLiveSessionCoordinator();
   let backgroundScheduler: InstagramBackgroundSchedulerHandle | null = null;
 
+  const storageStatus = getPersistentStorageDiagnostics();
+
   const server = app.listen(env.PORT, '0.0.0.0', () => {
     logger.info('JEENEX LIVE backend server started', {
       port: env.PORT,
@@ -25,7 +28,20 @@ async function bootstrap(): Promise<void> {
       apiVersion: env.API_VERSION,
       databaseConfigured: Boolean(env.DATABASE_URL),
       allowedOriginsCount: env.FRONTEND_ORIGINS.length,
+      persistentStorageConfigured: storageStatus.persistentStorageConfigured,
+      mediaStorageBackend: storageStatus.activeBackend,
+      r2Configured: storageStatus.r2Configured,
+      r2EndpointSource: storageStatus.r2EndpointSource,
     });
+
+    if (env.NODE_ENV === 'production' && !storageStatus.persistentStorageConfigured) {
+      logger.warn('Persistent media storage is not configured in production', {
+        r2PartialConfig: storageStatus.r2PartialConfig,
+        r2MissingVars: storageStatus.r2MissingVars,
+        envLoadError: storageStatus.envLoadError,
+        reason: storageStatus.reason,
+      });
+    }
 
     if (env.NODE_ENV !== 'test') {
       backgroundScheduler = startInstagramBackgroundScheduler();

@@ -3,6 +3,7 @@ import {getEnv} from '../../config/env.js';
 import {getFirebaseAdminStatus} from '../../config/firebaseAdmin.js';
 import {isTokenEncryptionConfigured} from '../../security/tokenEncryption.js';
 import {detectFfmpegRelayCapabilities} from '../../services/live/ffmpegRelayService.js';
+import {getPersistentStorageDiagnostics} from '../../services/media/persistentMediaStorage.js';
 import {
   getFacebookLoginConfigState,
   isFacebookOAuthConfigured,
@@ -33,6 +34,7 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
   const env = getEnv();
   const firebase = getFirebaseAdminStatus();
   const relayCaps = await detectFfmpegRelayCapabilities();
+  const storageDiagnostics = getPersistentStorageDiagnostics();
   const fbConfigState = getFacebookLoginConfigState();
   const facebookCustomScopesConfigured = Boolean(env.FACEBOOK_OAUTH_SCOPES?.length);
   const facebookAuthMode = fbConfigState.usableConfigId
@@ -80,6 +82,9 @@ statusRouter.get('/status', async (req: Request, res: Response) => {
       liveRelayConfigured: relayCaps.available,
       liveRelayRtmpsSupported: relayCaps.rtmpsSupported,
       liveRelayReason: relayCaps.reason,
+      persistentStorageConfigured: storageDiagnostics.persistentStorageConfigured,
+      r2Configured: storageDiagnostics.r2Configured,
+      mediaStorageBackend: storageDiagnostics.activeBackend,
     },
   });
 });

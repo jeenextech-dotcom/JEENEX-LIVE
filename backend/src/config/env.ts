@@ -157,6 +157,12 @@ function stripOuterQuotes(rawValue: string | undefined): string | undefined {
   return cleaned || undefined;
 }
 
+function normalizeR2EndpointEnv(rawValue: string | undefined): string | undefined {
+  const cleaned = stripOuterQuotes(rawValue);
+  if (!cleaned) return undefined;
+  return cleaned.replace(/\/+$/, '') || undefined;
+}
+
 const rawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(4000),
@@ -417,6 +423,28 @@ const rawEnvSchema = z.object({
     .refine((val) => !val || /^[a-zA-Z0-9_-]{8,128}$/.test(val), {
       message: 'R2_ACCOUNT_ID must contain only valid account ID characters.',
     }),
+  R2_ENDPOINT: z
+    .string()
+    .optional()
+    .transform((val) => normalizeR2EndpointEnv(val))
+    .refine(
+      (val) => {
+        if (!val) return true;
+        try {
+          const parsed = new URL(val);
+          if (parsed.protocol !== 'https:') return false;
+          if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+          const host = parsed.hostname.toLowerCase();
+          return host.endsWith('.r2.cloudflarestorage.com');
+        } catch {
+          return false;
+        }
+      },
+      {
+        message:
+          'R2_ENDPOINT must be a valid https://<account>.r2.cloudflarestorage.com URL without credentials, query parameters, or fragments.',
+      }
+    ),
   R2_ACCESS_KEY_ID: z
     .string()
     .optional()
@@ -489,6 +517,7 @@ export interface AppEnv {
   S3_SECRET_ACCESS_KEY?: string;
   S3_FORCE_PATH_STYLE?: boolean;
   R2_ACCOUNT_ID?: string;
+  R2_ENDPOINT?: string;
   R2_ACCESS_KEY_ID?: string;
   R2_SECRET_ACCESS_KEY?: string;
   R2_BUCKET_NAME?: string;
@@ -560,6 +589,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     S3_SECRET_ACCESS_KEY: parsed.S3_SECRET_ACCESS_KEY,
     S3_FORCE_PATH_STYLE: parsed.S3_FORCE_PATH_STYLE,
     R2_ACCOUNT_ID: parsed.R2_ACCOUNT_ID,
+    R2_ENDPOINT: parsed.R2_ENDPOINT,
     R2_ACCESS_KEY_ID: parsed.R2_ACCESS_KEY_ID,
     R2_SECRET_ACCESS_KEY: parsed.R2_SECRET_ACCESS_KEY,
     R2_BUCKET_NAME: parsed.R2_BUCKET_NAME,

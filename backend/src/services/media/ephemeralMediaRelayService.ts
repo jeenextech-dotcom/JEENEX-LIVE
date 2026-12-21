@@ -11,6 +11,7 @@ import {
   buildR2JobPrefix,
   DEFAULT_PRESIGNED_URL_TTL_SECONDS,
   getConfiguredCloudStorageClient,
+  getPersistentStorageDiagnostics,
   isAllowedR2ObjectKey,
   isProductionEnvironment,
   LEGACY_PREFIX_IG_SCHEDULED,
@@ -144,26 +145,32 @@ export function resolveConfiguredMediaQuotaBytes(explicitQuotaBytes?: number): n
 export function assertPersistentStorageReadyForSchedule(options?: {
   storageDir?: string;
 }): PersistentMediaBackendType {
-  const activeBackend = resolveActiveMediaStorageBackend(options?.storageDir);
-  if (activeBackend === 'ephemeral_local' && isProductionEnvironment()) {
+  const diagnostics = getPersistentStorageDiagnostics(options?.storageDir);
+  if (diagnostics.activeBackend === 'ephemeral_local' && isProductionEnvironment()) {
+    const r2Hint = diagnostics.r2PartialConfig && diagnostics.r2MissingVars.length > 0
+      ? ` Missing Cloudflare R2 variable(s): ${diagnostics.r2MissingVars.join(', ')}.`
+      : '';
     throw new AppError(
-      'Persistent media storage is required for scheduled publishing in production (temporary /tmp storage is wiped on Render restarts). Configure Cloudflare R2 (R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME), S3-compatible storage, FIREBASE_STORAGE_BUCKET, or a mounted Render disk via MEDIA_STORAGE_DIR.',
+      `Persistent media storage is required for scheduled publishing in production (temporary /tmp storage is wiped on Render restarts). Configure Cloudflare R2 (R2_ACCOUNT_ID or R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME), S3-compatible storage, FIREBASE_STORAGE_BUCKET, or a mounted Render disk via MEDIA_STORAGE_DIR.${r2Hint}`,
       {
         statusCode: 503,
         code: 'PERSISTENT_MEDIA_STORAGE_NOT_CONFIGURED',
         details: {
           requiredOptions: [
-            'R2_ACCOUNT_ID + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY + R2_BUCKET_NAME (Cloudflare R2)',
+            '(R2_ACCOUNT_ID or R2_ENDPOINT) + R2_ACCESS_KEY_ID + R2_SECRET_ACCESS_KEY + R2_BUCKET_NAME (Cloudflare R2)',
             'S3_BUCKET + S3_ACCESS_KEY_ID + S3_SECRET_ACCESS_KEY (+ S3_ENDPOINT)',
             'FIREBASE_STORAGE_BUCKET (uses existing Firebase Admin credentials)',
             'MEDIA_STORAGE_DIR pointing to a mounted persistent disk outside /tmp',
           ],
+          r2PartialConfig: diagnostics.r2PartialConfig,
+          r2MissingVars: diagnostics.r2MissingVars,
+          envLoadError: diagnostics.envLoadError,
         },
         expose: true,
       }
     );
   }
-  return activeBackend;
+  return diagnostics.activeBackend;
 }
 
 export interface ParsedByteRange {

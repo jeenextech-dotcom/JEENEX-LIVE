@@ -4,17 +4,20 @@ import {Readable} from 'node:stream';
 import test from 'node:test';
 import {parseEnv, resetEnvCacheForTests} from '../src/config/env.js';
 import {
+  assertPersistentStorageReadyForSchedule,
   stageEphemeralInstagramVideoStream,
 } from '../src/services/media/ephemeralMediaRelayService.js';
 import {
   assertSafeObjectKey,
   getConfiguredCloudStorageClient,
+  getPersistentStorageDiagnostics,
   isAllowedR2ObjectKey,
   MAX_PRESIGNED_URL_TTL_SECONDS,
   MIN_PRESIGNED_URL_TTL_SECONDS,
   R2_PREFIX_FAILED,
   R2_PREFIX_PUBLISHED_BACKUP,
   R2_PREFIX_SCHEDULED,
+  resolveR2Endpoint,
   S3CompatibleObjectStorageClient,
   setPersistentCloudStorageForTests,
   type PersistentObjectStorageClient,
@@ -221,6 +224,7 @@ class InMemoryPublishingStore implements PublishingStore {
 test('R2 env vars derive Cloudflare R2 endpoint, auto region, and path-style client', () => {
   const prevEnv = {
     R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ENDPOINT: process.env.R2_ENDPOINT,
     R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
     R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
     R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
@@ -236,6 +240,7 @@ test('R2 env vars derive Cloudflare R2 endpoint, auto region, and path-style cli
     assert.equal(parsed.R2_ACCOUNT_ID, 'abcdef1234567890');
     assert.equal(parsed.R2_BUCKET_NAME, 'jeenex-live-media');
 
+    delete process.env.R2_ENDPOINT;
     process.env.R2_ACCOUNT_ID = 'abcdef1234567890';
     process.env.R2_ACCESS_KEY_ID = 'test-r2-access-key';
     process.env.R2_SECRET_ACCESS_KEY = 'test-r2-secret-key';
@@ -257,6 +262,139 @@ test('R2 env vars derive Cloudflare R2 endpoint, auto region, and path-style cli
         'https://abcdef1234567890.r2.cloudflarestorage.com/jeenex-live-media/scheduled/user1/job1/source.mp4?'
       )
     );
+  } finally {
+    setPersistentCloudStorageForTests(null);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    resetEnvCacheForTests();
+  }
+});
+
+test('R2 initializes from R2_ENDPOINT without R2_ACCOUNT_ID, takes precedence, and strips bucket suffix', () => {
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    FRONTEND_URL: process.env.FRONTEND_URL,
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ENDPOINT: process.env.R2_ENDPOINT,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
+  };
+  try {
+    // 1. R2_ENDPOINT only (no R2_ACCOUNT_ID), with trailing slash + accidental bucket path
+    delete process.env.R2_ACCOUNT_ID;
+    process.env.NODE_ENV = 'production';
+    process.env.FRONTEND_URL = 'https://jeenex-live.example.com';
+    process.env.R2_ENDPOINT =
+      '"https://abcdef1234567890.r2.cloudflarestorage.com/jeenex-live-media/"';
+    process.env.R2_ACCESS_KEY_ID = 'test-r2-access-key';
+    process.env.R2_SECRET_ACCESS_KEY = 'test-r2-secret-key';
+    process.env.R2_BUCKET_NAME = 'jeenex-live-media';
+    resetEnvCacheForTests();
+    setPersistentCloudStorageForTests(null);
+
+    assert.equal(assertPersistentStorageReadyForSchedule(), 's3');
+    const diagnostics = getPersistentStorageDiagnostics();
+    assert.equal(diagnostics.r2Configured, true);
+    assert.equal(diagnostics.persistentStorageConfigured, true);
+    assert.equal(diagnostics.r2EndpointSource, 'R2_ENDPOINT');
+    assert.deepEqual(diagnostics.r2MissingVars, []);
+
+    const client = getConfiguredCloudStorageClient();
+    assert.ok(client);
+    const signedUrl = client.createPresignedGetUrl?.(
+      'scheduled/user1/job1/source.mp4',
+      900
+    );
+    assert.ok(signedUrl);
+    assert.ok(
+      signedUrl.startsWith(
+        'https://abcdef1234567890.r2.cloudflarestorage.com/jeenex-live-media/scheduled/user1/job1/source.mp4?'
+      )
+    );
+    assert.ok(!signedUrl.includes('/jeenex-live-media/jeenex-live-media/'));
+
+    // 2. Explicit jurisdiction R2_ENDPOINT overrides R2_ACCOUNT_ID
+    process.env.R2_ACCOUNT_ID = 'abcdef1234567890';
+    process.env.R2_ENDPOINT = 'https://abcdef1234567890.eu.r2.cloudflarestorage.com/';
+    resetEnvCacheForTests();
+    const euClient = getConfiguredCloudStorageClient();
+    assert.ok(euClient);
+    const euUrl = euClient.createPresignedGetUrl?.('scheduled/u1/j1/source.mp4', 900);
+    assert.ok(
+      euUrl?.startsWith(
+        'https://abcdef1234567890.eu.r2.cloudflarestorage.com/jeenex-live-media/scheduled/u1/j1/source.mp4?'
+      )
+    );
+  } finally {
+    setPersistentCloudStorageForTests(null);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    resetEnvCacheForTests();
+  }
+});
+
+test('R2_ENDPOINT rejects insecure/invalid URLs and partial config reports only missing var names', () => {
+  assert.throws(() =>
+    parseEnv({
+      NODE_ENV: 'test',
+      R2_ENDPOINT: 'http://abcdef1234567890.r2.cloudflarestorage.com',
+    })
+  );
+  assert.throws(() =>
+    parseEnv({
+      NODE_ENV: 'test',
+      R2_ENDPOINT: 'https://user:pass@abcdef1234567890.r2.cloudflarestorage.com',
+    })
+  );
+  assert.throws(() =>
+    parseEnv({
+      NODE_ENV: 'test',
+      R2_ENDPOINT: 'https://abcdef1234567890.r2.cloudflarestorage.com?foo=bar',
+    })
+  );
+  assert.throws(() =>
+    parseEnv({
+      NODE_ENV: 'test',
+      R2_ENDPOINT: 'https://example.com',
+    })
+  );
+  assert.equal(
+    resolveR2Endpoint(undefined, 'http://localhost:9000', 'jeenex-live-media').endpoint,
+    null
+  );
+
+  const prevEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    R2_ACCOUNT_ID: process.env.R2_ACCOUNT_ID,
+    R2_ENDPOINT: process.env.R2_ENDPOINT,
+    R2_ACCESS_KEY_ID: process.env.R2_ACCESS_KEY_ID,
+    R2_SECRET_ACCESS_KEY: process.env.R2_SECRET_ACCESS_KEY,
+    R2_BUCKET_NAME: process.env.R2_BUCKET_NAME,
+  };
+  try {
+    process.env.NODE_ENV = 'test';
+    delete process.env.R2_ACCOUNT_ID;
+    delete process.env.R2_ENDPOINT;
+    process.env.R2_ACCESS_KEY_ID = 'super-sensitive-access-key-value';
+    delete process.env.R2_SECRET_ACCESS_KEY;
+    process.env.R2_BUCKET_NAME = 'jeenex-live-media';
+    resetEnvCacheForTests();
+    setPersistentCloudStorageForTests(null);
+
+    assert.equal(getConfiguredCloudStorageClient(), null);
+    const diag = getPersistentStorageDiagnostics();
+    assert.equal(diag.r2Configured, false);
+    assert.equal(diag.r2PartialConfig, true);
+    assert.deepEqual(diag.r2MissingVars, [
+      'R2_ACCOUNT_ID or R2_ENDPOINT',
+      'R2_SECRET_ACCESS_KEY',
+    ]);
+    assert.ok(!JSON.stringify(diag).includes('super-sensitive-access-key-value'));
   } finally {
     setPersistentCloudStorageForTests(null);
     for (const [k, v] of Object.entries(prevEnv)) {
