@@ -19,6 +19,12 @@ import {
   DEFAULT_SCHEDULE_TIMEZONE,
   formatScheduledDateTime,
 } from '../utils/scheduleTimezone';
+import {
+  doesProgressMatchJob,
+  formatOverallJobStatusLabel,
+  isPlatformFailedStatus,
+  isTerminalPlatformStatus,
+} from '../utils/publishingJobState';
 import {PlatformIcon} from './BrandLogo';
 
 interface PublishStatusCardProps {
@@ -115,9 +121,14 @@ export function PublishStatusCard({
   );
 
   const getActiveProgressForPlatform = (platform: PlatformId) => {
+    const status = job.platformStatuses[platform];
+    if (isTerminalPlatformStatus(status) || isPlatformFailedStatus(status)) {
+      return null;
+    }
     if (
       platform === 'youtube' &&
       youtubeUploadProgress &&
+      doesProgressMatchJob(youtubeUploadProgress.jobId, job.jobId, true) &&
       ['initiating', 'uploading', 'thumbnail', 'finalizing'].includes(
         youtubeUploadProgress.phase
       )
@@ -127,6 +138,7 @@ export function PublishStatusCard({
     if (
       platform === 'facebook' &&
       facebookUploadProgress &&
+      doesProgressMatchJob(facebookUploadProgress.jobId, job.jobId, true) &&
       ['initiating', 'uploading', 'thumbnail', 'finalizing'].includes(
         facebookUploadProgress.phase
       )
@@ -136,6 +148,7 @@ export function PublishStatusCard({
     if (
       platform === 'instagram' &&
       instagramUploadProgress &&
+      doesProgressMatchJob(instagramUploadProgress.jobId, job.jobId, true) &&
       ['preparing', 'uploading', 'ready', 'publishing'].includes(
         instagramUploadProgress.phase
       )
@@ -145,7 +158,8 @@ export function PublishStatusCard({
     return null;
   };
 
-  // Compute overall percentage across selected platforms
+  // Compute honest overall completion percentage across selected platforms.
+  // Never inflate failed, cancelled, or waiting platforms to 100% or fake percentages.
   const overallPercent = (() => {
     if (selectedPlatforms.length === 0) return 0;
     const sum = selectedPlatforms.reduce((acc, platform) => {
@@ -154,18 +168,14 @@ export function PublishStatusCard({
       if (
         status === 'published' ||
         status === 'scheduled' ||
-        status === 'reminder_pending' ||
-        status === 'failed' ||
-        status === 'cancelled'
+        status === 'reminder_pending'
       ) {
         return acc + 100;
       }
-      if (prog) {
-        return acc + Math.max(0, Math.min(99, prog.percent));
+      if (prog && Number.isFinite(prog.percent)) {
+        return acc + Math.max(0, Math.min(99, Math.round(prog.percent)));
       }
-      if (status === 'processing') return acc + 75;
-      if (status === 'uploading') return acc + 35;
-      return acc + 10;
+      return acc;
     }, 0);
     return Math.round(sum / selectedPlatforms.length);
   })();
@@ -177,12 +187,23 @@ export function PublishStatusCard({
     );
   });
 
+  const hasAnySucceededPlatform = selectedPlatforms.some((p) => {
+    const s = job.platformStatuses[p];
+    return s === 'published' || s === 'scheduled' || s === 'reminder_pending';
+  });
+
   const allDone =
     selectedPlatforms.length > 0 &&
     selectedPlatforms.every((p) =>
-      ['published', 'scheduled', 'reminder_pending', 'failed', 'cancelled', 'draft'].includes(
-        job.platformStatuses[p]
-      )
+      [
+        'published',
+        'scheduled',
+        'reminder_pending',
+        'failed',
+        'integration_pending',
+        'cancelled',
+        'draft',
+      ].includes(job.platformStatuses[p])
     );
 
   const ringRadius = 46;
@@ -221,13 +242,16 @@ export function PublishStatusCard({
         </h3>
         <p className="text-xs text-slate-500">
           {allDone
-            ? `Job complete · Status: ${job.overallStatus.replace(/_/g, ' ')}`
+            ? `Job complete · Status: ${formatOverallJobStatusLabel(job.overallStatus)}`
             : 'Uploading and publishing your video...'}
+        </p>
+        <p className="font-mono text-[10px] text-slate-400 break-all">
+          Job ID: {job.jobId}
         </p>
       </div>
 
       {/* Circular Progress Ring (exact mockup style) */}
-      {(hasAnyActiveProgress || overallPercent > 0) && (
+      {(hasAnyActiveProgress || hasAnySucceededPlatform) && (
         <div className="flex flex-col items-center justify-center py-1">
           <div className="relative h-28 w-28">
             <svg viewBox="0 0 112 112" className="h-full w-full -rotate-90">
@@ -247,7 +271,11 @@ export function PublishStatusCard({
                 stroke={
                   job.overallStatus === 'published' || job.overallStatus === 'scheduled'
                     ? '#10B981'
-                    : '#FF6A00'
+                    : job.overallStatus === 'partial_failed'
+                      ? '#D97706'
+                      : job.overallStatus === 'failed'
+                        ? '#DC2626'
+                        : '#FF6A00'
                 }
                 strokeWidth="10"
                 strokeLinecap="round"
@@ -308,14 +336,12 @@ export function PublishStatusCard({
             );
 
             const barPercent = activeProgress
-              ? activeProgress.percent
-              : status === 'published' || status === 'scheduled'
+              ? Math.max(0, Math.min(100, Math.round(activeProgress.percent)))
+              : status === 'published' ||
+                  status === 'scheduled' ||
+                  status === 'reminder_pending'
                 ? 100
-                : status === 'processing'
-                  ? 75
-                  : status === 'uploading'
-                    ? 40
-                    : 0;
+                : 0;
 
             return (
               <div

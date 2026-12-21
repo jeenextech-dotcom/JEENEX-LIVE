@@ -45,6 +45,11 @@ import {
   utcIsoToLocalInputs,
   validateScheduledPublishTime,
 } from '../utils/scheduleTimezone';
+import {
+  filterRetryablePlatforms,
+  formatOverallJobStatusLabel,
+  formatShortPlatformStatusLabel,
+} from '../utils/publishingJobState';
 
 type ContentFilter =
   | 'all'
@@ -61,6 +66,7 @@ interface PublishingHistoryScreenProps {
   liveHistory: HistorySessionItem[];
   platforms: Record<PlatformId, PlatformAccount>;
   onJobUpdated: (job: PublishingJobRecord) => void;
+  onRefreshJobs?: () => Promise<void> | void;
   onResumeDraft: (job: PublishingJobRecord) => void;
   onNavigate: (screen: AppScreen) => void;
   onNotify: (msg: string) => void;
@@ -108,13 +114,16 @@ export function PublishingHistoryScreen({
   liveHistory,
   platforms,
   onJobUpdated,
+  onRefreshJobs,
   onResumeDraft,
   onNavigate,
   onNotify,
 }: PublishingHistoryScreenProps) {
   const [filter, setFilter] = useState<ContentFilter>('all');
   const [selectedJob, setSelectedJob] = useState<PublishingJobRecord | null>(null);
+  const [isRefreshingHistory, setIsRefreshingHistory] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [retryingThumbnailPlatform, setRetryingThumbnailPlatform] = useState<
     'youtube' | 'facebook' | null
   >(null);
@@ -123,6 +132,30 @@ export function PublishingHistoryScreen({
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [devicePreviewUrl, setDevicePreviewUrl] = useState<string | null>(null);
   const [deviceMediaState, setDeviceMediaState] = useState<'idle' | 'found' | 'missing'>('idle');
+
+  // Refresh latest backend job statuses whenever Publishing History opens.
+  useEffect(() => {
+    if (!onRefreshJobs) return;
+    let active = true;
+    setIsRefreshingHistory(true);
+    void Promise.resolve(onRefreshJobs())
+      .catch(() => undefined)
+      .finally(() => {
+        if (active) setIsRefreshingHistory(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [onRefreshJobs]);
+
+  // Keep the open detail modal synced with the freshest record in jobs[].
+  useEffect(() => {
+    if (!selectedJob) return;
+    const latest = jobs.find((j) => j.jobId === selectedJob.jobId);
+    if (latest && latest !== selectedJob) {
+      setSelectedJob(latest);
+    }
+  }, [jobs, selectedJob]);
 
   useEffect(() => {
     let active = true;
@@ -318,12 +351,21 @@ export function PublishingHistoryScreen({
     job: PublishingJobRecord,
     platform: PlatformId
   ) => {
+    const allowed = filterRetryablePlatforms(job, [platform], {
+      allowInFlightOrPending: true,
+    });
+    if (allowed.length === 0) {
+      onNotify(`${platform} has already succeeded and will not be republished.`);
+      return;
+    }
+
     setRetryingPlatform(platform);
+    setRetryingJobId(job.jobId);
     if (platform === 'youtube') setYoutubeProgress(null);
     if (platform === 'facebook') setFacebookProgress(null);
     if (platform === 'instagram') setInstagramProgress(null);
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+      const updated = await retryFailedPlatformsOnJob(job, allowed, platforms, {
         onYouTubeProgress: setYoutubeProgress,
         onYouTubeThumbnailWarning: onNotify,
         onFacebookProgress: setFacebookProgress,
@@ -332,10 +374,17 @@ export function PublishingHistoryScreen({
         onInstagramThumbnailWarning: onNotify,
       });
       onJobUpdated(updated);
-      setSelectedJob(updated);
+      setSelectedJob((prev) => (prev?.jobId === updated.jobId ? updated : prev));
       onNotify(`Retried ${platform} publishing`);
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} publishing.`
+      );
     } finally {
       setRetryingPlatform(null);
+      setRetryingJobId(null);
     }
   };
 
@@ -419,6 +468,26 @@ export function PublishingHistoryScreen({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onRefreshJobs && (
+              <button
+                type="button"
+                disabled={isRefreshingHistory}
+                onClick={() => {
+                  setIsRefreshingHistory(true);
+                  void Promise.resolve(onRefreshJobs())
+                    .catch(() => undefined)
+                    .finally(() => setIsRefreshingHistory(false));
+                }}
+                aria-label="Refresh publishing history"
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/25 bg-white/10 px-3 text-xs font-bold text-white backdrop-blur-xs hover:bg-white/20 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isRefreshingHistory ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                Refresh
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigate('upload_video')}
@@ -538,42 +607,57 @@ export function PublishingHistoryScreen({
                       </button>
                     </div>
 
-                    {/* Platform Icon Cluster + Colored Status Badge */}
-                    <div className="flex flex-wrap items-center gap-2">
-                      <div className="flex items-center gap-1">
-                        {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map(
-                          (pid) => {
-                            const st = job.platformStatuses[pid];
-                            if (st === 'not_selected') return null;
-                            const url = job.publishedUrls[pid];
-                            return url ? (
-                              <a
-                                key={pid}
-                                href={url}
-                                target="_blank"
-                                rel="noreferrer"
-                                title={`Open ${pid}`}
-                                className="inline-flex items-center rounded-md hover:opacity-80"
-                              >
-                                <PlatformIcon platform={pid} size="sm" />
-                              </a>
-                            ) : (
-                              <span
-                                key={pid}
-                                title={`${pid}: ${st.replace('_', ' ')}`}
-                                className="inline-flex scale-90"
-                              >
-                                <PlatformIcon platform={pid} size="sm" />
-                              </span>
-                            );
-                          }
-                        )}
-                      </div>
+                    {/* Separate Per-Platform Statuses + Overall Status Badge */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['youtube', 'facebook', 'instagram'] as PlatformId[]).map(
+                        (pid) => {
+                          const st = job.platformStatuses[pid];
+                          if (st === 'not_selected') return null;
+                          const url = job.publishedUrls[pid];
+                          const toneClass =
+                            st === 'published'
+                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                              : st === 'scheduled' || st === 'reminder_pending'
+                                ? 'border-blue-200 bg-blue-50 text-blue-700'
+                                : st === 'failed'
+                                  ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                  : st === 'integration_pending'
+                                    ? 'border-amber-200 bg-amber-50 text-amber-800'
+                                    : 'border-slate-200 bg-slate-50 text-slate-600';
+                          const content = (
+                            <>
+                              <PlatformIcon platform={pid} size="sm" />
+                              <span className="capitalize">{pid === 'youtube' ? 'YT' : pid === 'facebook' ? 'FB' : 'IG'}:</span>
+                              <span>{formatShortPlatformStatusLabel(st)}</span>
+                            </>
+                          );
+                          return url ? (
+                            <a
+                              key={pid}
+                              href={url}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={`Open ${pid}`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold hover:opacity-85 ${toneClass}`}
+                            >
+                              {content}
+                            </a>
+                          ) : (
+                            <span
+                              key={pid}
+                              title={`${pid}: ${formatShortPlatformStatusLabel(st)}`}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${toneClass}`}
+                            >
+                              {content}
+                            </span>
+                          );
+                        }
+                      )}
 
                       <span
-                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold capitalize ${statusBadgeClass}`}
+                        className={`rounded-md px-2 py-0.5 text-[10px] font-bold ${statusBadgeClass}`}
                       >
-                        {job.overallStatus.replace('_', ' ')}
+                        {formatOverallJobStatusLabel(job.overallStatus)}
                       </span>
                     </div>
 
@@ -808,7 +892,9 @@ export function PublishingHistoryScreen({
 
             <PublishStatusCard
               job={selectedJob}
-              retryingPlatform={retryingPlatform}
+              retryingPlatform={
+                retryingJobId === selectedJob.jobId ? retryingPlatform : null
+              }
               retryingThumbnailPlatform={retryingThumbnailPlatform}
               youtubeUploadProgress={youtubeProgress}
               facebookUploadProgress={facebookProgress}

@@ -5,6 +5,7 @@ import type {
   InstagramUploadSessionPayload,
   PlatformId,
   PlatformPublishOutcome,
+  PlatformPublishStatus,
   PublishingJobRecord,
   PublishingSourceType,
   ThumbnailReference,
@@ -122,6 +123,16 @@ function isPlatformAlreadyCompleted(
   return (
     (status === 'published' || status === 'scheduled') &&
     Boolean(job.platformPostIds[platform])
+  );
+}
+
+function isPlatformNonRetryable(status: PlatformPublishStatus): boolean {
+  return (
+    status === 'not_selected' ||
+    status === 'published' ||
+    status === 'scheduled' ||
+    status === 'reminder_pending' ||
+    status === 'cancelled'
   );
 }
 
@@ -433,6 +444,12 @@ async function executePlatformsConcurrently(
     if (!platform || !settled) {
       continue;
     }
+    if (
+      isPlatformAlreadyCompleted(job, platform) ||
+      isPlatformNonRetryable(job.platformStatuses[platform])
+    ) {
+      continue;
+    }
     const prevRetry = job.retryInformation[platform];
 
     if (settled.status === 'fulfilled') {
@@ -731,7 +748,11 @@ export async function retryPublishingJobPlatformsWithSession(
           ? job.facebookContent.enabled
           : job.instagramContent.enabled;
     const status = job.platformStatuses[platform];
-    if (!enabled || isPlatformAlreadyCompleted(job, platform)) {
+    if (
+      !enabled ||
+      isPlatformNonRetryable(status) ||
+      isPlatformAlreadyCompleted(job, platform)
+    ) {
       return false;
     }
     return (

@@ -29,6 +29,7 @@ export const INSTAGRAM_STAGE_LABELS: Record<InstagramUploadPhase, string> = {
 };
 
 export interface InstagramUploadProgress {
+  jobId?: string;
   phase: InstagramUploadPhase;
   stageLabel: string;
   percent: number;

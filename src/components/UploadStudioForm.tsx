@@ -130,6 +130,7 @@ interface UploadStudioFormProps {
   allJobs?: PublishingJobRecord[];
   onRefreshJobs?: () => Promise<void> | void;
   retryingPlatform: PlatformId | null;
+  retryingJobId?: string | null;
   retryingThumbnailPlatform?: 'youtube' | 'facebook' | null;
   onRetryPlatform: (job: PublishingJobRecord, platform: PlatformId) => void;
   onRetryThumbnailOnly?: (
@@ -197,6 +198,7 @@ export function UploadStudioForm({
   allJobs = [],
   onRefreshJobs,
   retryingPlatform,
+  retryingJobId = null,
   retryingThumbnailPlatform = null,
   onRetryPlatform,
   onRetryThumbnailOnly,
@@ -1028,7 +1030,11 @@ export function UploadStudioForm({
         <div className="space-y-3">
           <PublishStatusCard
             job={activeJob}
-            retryingPlatform={retryingPlatform}
+            retryingPlatform={
+              !retryingJobId || retryingJobId === activeJob.jobId
+                ? retryingPlatform
+                : null
+            }
             retryingThumbnailPlatform={retryingThumbnailPlatform}
             youtubeUploadProgress={youtubeProgress}
             facebookUploadProgress={facebookProgress}
@@ -1039,8 +1045,13 @@ export function UploadStudioForm({
           {secondaryJob && (
             <PublishStatusCard
               job={secondaryJob}
-              retryingPlatform={retryingPlatform}
+              retryingPlatform={
+                retryingJobId === secondaryJob.jobId ? retryingPlatform : null
+              }
               retryingThumbnailPlatform={retryingThumbnailPlatform}
+              youtubeUploadProgress={youtubeProgress}
+              facebookUploadProgress={facebookProgress}
+              instagramUploadProgress={instagramProgress}
               onRetryPlatform={onRetryPlatform}
               onRetryThumbnailOnly={onRetryThumbnailOnly}
             />
@@ -1421,6 +1432,7 @@ export function UploadStudioForm({
         facebookProgress={facebookProgress}
         instagramProgress={instagramProgress}
         retryingPlatform={retryingPlatform}
+        retryingJobId={retryingJobId}
         onRetryPlatform={onRetryPlatform}
         onRefreshStatus={onRefreshJobs}
       />

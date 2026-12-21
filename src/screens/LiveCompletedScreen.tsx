@@ -31,6 +31,10 @@ import type {
   PublishingJobRecord,
   YouTubeContentPayload,
 } from '../types/publishing';
+import {
+  createUniqueIdempotencyKey,
+  filterRetryablePlatforms,
+} from '../utils/publishingJobState';
 
 interface LiveCompletedScreenProps {
   userId: string;
@@ -96,12 +100,16 @@ export function LiveCompletedScreen({
   const [activeJob, setActiveJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [youtubeProgress, setYoutubeProgress] = useState<YouTubeUploadProgress | null>(null);
   const [facebookProgress, setFacebookProgress] = useState<FacebookUploadProgress | null>(null);
   const [instagramProgress, setInstagramProgress] = useState<InstagramUploadProgress | null>(null);
   const [thumbnailWarnings, setThumbnailWarnings] = useState<
     Partial<Record<PlatformId, string>>
   >({});
+  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(() =>
+    createUniqueIdempotencyKey(`live_${context.sessionId}`)
+  );
 
   useEffect(() => {
     setYoutubeContent((prev) => ({
@@ -225,7 +233,9 @@ export function LiveCompletedScreen({
       }
     }
 
+    const submitIdempotencyKey = `${sessionIdempotencyKey}_${mode}`;
     setIsSubmitting(true);
+    setActiveJob(null);
     setYoutubeProgress(null);
     setFacebookProgress(null);
     setInstagramProgress(null);
@@ -233,7 +243,7 @@ export function LiveCompletedScreen({
     try {
       const result = await publishToSelectedPlatforms({
         userId,
-        idempotencyKey: `live_${context.sessionId}_${mode}`,
+        idempotencyKey: submitIdempotencyKey,
         mode,
         sourceType: 'live_recording',
         videoFileReference: effectiveVideoRef,
@@ -259,10 +269,16 @@ export function LiveCompletedScreen({
       });
       setActiveJob(result);
       onJobSaved(result);
+      setSessionIdempotencyKey(createUniqueIdempotencyKey(`live_${context.sessionId}`));
       onNotify(
         mode === 'draft'
           ? 'Live recording draft saved to My Content'
           : 'Live recording publish job submitted'
+      );
+    } catch (error) {
+      setSessionIdempotencyKey(createUniqueIdempotencyKey(`live_${context.sessionId}`));
+      setValidationError(
+        error instanceof Error ? error.message : 'Unable to submit live recording job.'
       );
     } finally {
       setIsSubmitting(false);
@@ -270,7 +286,16 @@ export function LiveCompletedScreen({
   };
 
   const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
+    const allowed = filterRetryablePlatforms(job, [platform], {
+      allowInFlightOrPending: true,
+    });
+    if (allowed.length === 0) {
+      onNotify(`${platform} has already succeeded and will not be republished.`);
+      return;
+    }
+
     setRetryingPlatform(platform);
+    setRetryingJobId(job.jobId);
     setThumbnailWarnings((prev) => {
       const next = {...prev};
       delete next[platform];
@@ -286,7 +311,7 @@ export function LiveCompletedScreen({
       setInstagramProgress(null);
     }
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+      const updated = await retryFailedPlatformsOnJob(job, allowed, platforms, {
         localVideoFile: video?.file,
         localThumbnailFile: thumbnail?.file,
         onYouTubeProgress: setYoutubeProgress,
@@ -302,11 +327,20 @@ export function LiveCompletedScreen({
           onNotify(warn);
         },
       });
-      setActiveJob(updated);
+      if (activeJob?.jobId === updated.jobId) {
+        setActiveJob(updated);
+      }
       onJobSaved(updated);
       onNotify(`Retried ${platform} publishing`);
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} publishing.`
+      );
     } finally {
       setRetryingPlatform(null);
+      setRetryingJobId(null);
     }
   };
 
@@ -377,7 +411,16 @@ export function LiveCompletedScreen({
             sourceType="live_recording"
             video={video}
             thumbnail={thumbnail}
-            onVideoSelected={setVideo}
+            onVideoSelected={(next) => {
+              setVideo(next);
+              setActiveJob(null);
+              setYoutubeProgress(null);
+              setFacebookProgress(null);
+              setInstagramProgress(null);
+              setThumbnailWarnings({});
+              setValidationError(null);
+              setSessionIdempotencyKey(createUniqueIdempotencyKey(`live_${context.sessionId}`));
+            }}
             onThumbnailSelected={setThumbnail}
           />
 
@@ -538,7 +581,9 @@ export function LiveCompletedScreen({
             <div className="space-y-3">
               <PublishStatusCard
                 job={activeJob}
-                retryingPlatform={retryingPlatform}
+                retryingPlatform={
+                  retryingJobId === activeJob.jobId ? retryingPlatform : null
+                }
                 youtubeUploadProgress={youtubeProgress}
                 facebookUploadProgress={facebookProgress}
                 instagramUploadProgress={instagramProgress}

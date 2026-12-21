@@ -65,6 +65,7 @@ import {
   sanitizeDownloadFileName,
   saveFinalizedRecording,
 } from './services/recordingsLibraryStorage';
+import {mergePublishingJobLists} from './utils/publishingJobState';
 import {LiveSpeechCaptioner} from './services/liveSpeechCaptioner';
 import {
   buildLiveWebSocketUrl,
@@ -213,12 +214,7 @@ function mergeJobs(
   localJobs: PublishingJobRecord[],
   cloudJobs: PublishingJobRecord[]
 ): PublishingJobRecord[] {
-  const map = new Map<string, PublishingJobRecord>();
-  for (const j of localJobs) map.set(j.jobId, j);
-  for (const j of cloudJobs) map.set(j.jobId, j);
-  return Array.from(map.values()).sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt)
-  );
+  return mergePublishingJobLists(localJobs, cloudJobs);
 }
 
 export default function App() {
@@ -2263,10 +2259,7 @@ export default function App() {
 
   const handlePublishingJobSaved = useCallback((job: PublishingJobRecord) => {
     setPersisted((prev) => {
-      const exists = prev.publishingJobs.some((j) => j.jobId === job.jobId);
-      const nextJobs = exists
-        ? prev.publishingJobs.map((j) => (j.jobId === job.jobId ? job : j))
-        : [job, ...prev.publishingJobs];
+      const nextJobs = mergePublishingJobLists(prev.publishingJobs, [job]);
       return {
         ...prev,
         publishingJobs: nextJobs,
@@ -2571,6 +2564,7 @@ export default function App() {
             liveHistory={persisted.history}
             platforms={persisted.platforms}
             onJobUpdated={handlePublishingJobSaved}
+            onRefreshJobs={handleRefreshPublishingJobs}
             onResumeDraft={handleResumeDraft}
             onNavigate={navigateTo}
             onNotify={showToast}
@@ -2613,6 +2607,7 @@ export default function App() {
             liveHistory={persisted.history}
             platforms={persisted.platforms}
             onJobUpdated={handlePublishingJobSaved}
+            onRefreshJobs={handleRefreshPublishingJobs}
             onResumeDraft={handleResumeDraft}
             onNavigate={navigateTo}
             onNotify={showToast}

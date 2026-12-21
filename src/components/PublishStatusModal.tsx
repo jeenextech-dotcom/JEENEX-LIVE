@@ -29,6 +29,13 @@ import {
   getTimezoneShortLabel,
   isValidIanaTimezone,
 } from '../utils/scheduleTimezone';
+import {
+  doesProgressMatchJob,
+  formatOverallJobStatusLabel,
+  isPlatformFailedStatus,
+  isTerminalPlatformStatus,
+  mergePublishingJobLists,
+} from '../utils/publishingJobState';
 import {PlatformIcon} from './BrandLogo';
 
 export type PublishStatusTab = 'video' | 'reel';
@@ -45,6 +52,7 @@ export interface PublishStatusModalProps {
   facebookProgress?: FacebookUploadProgress | null;
   instagramProgress?: InstagramUploadProgress | null;
   retryingPlatform?: PlatformId | null;
+  retryingJobId?: string | null;
   onRetryPlatform?: (job: PublishingJobRecord, platform: PlatformId) => void;
   onRefreshStatus?: () => Promise<void> | void;
 }
@@ -63,7 +71,10 @@ type DisplayPlatformState =
   | 'Processing'
   | 'Publishing'
   | 'Scheduled Successfully'
+  | 'Reminder Pending'
   | 'Published Successfully'
+  | 'Attention Needed'
+  | 'Cancelled'
   | 'Failed';
 
 interface ActiveProgressInfo {
@@ -74,14 +85,22 @@ interface ActiveProgressInfo {
 
 function getRealProgress(
   platform: PlatformId,
+  jobId: string,
+  status: PlatformPublishStatus,
   isActiveProgressJob: boolean,
   youtubeProgress?: YouTubeUploadProgress | null,
   facebookProgress?: FacebookUploadProgress | null,
   instagramProgress?: InstagramUploadProgress | null
 ): ActiveProgressInfo | null {
-  if (!isActiveProgressJob) return null;
+  // Never let stale upload progress override a terminal or failed platform status.
+  if (isTerminalPlatformStatus(status) || isPlatformFailedStatus(status)) {
+    return null;
+  }
 
   if (platform === 'youtube' && youtubeProgress) {
+    if (!doesProgressMatchJob(youtubeProgress.jobId, jobId, isActiveProgressJob)) {
+      return null;
+    }
     const activePhases = ['initiating', 'uploading', 'thumbnail', 'finalizing'];
     if (
       activePhases.includes(youtubeProgress.phase) &&
@@ -98,6 +117,9 @@ function getRealProgress(
   }
 
   if (platform === 'facebook' && facebookProgress) {
+    if (!doesProgressMatchJob(facebookProgress.jobId, jobId, isActiveProgressJob)) {
+      return null;
+    }
     const activePhases = ['initiating', 'uploading', 'thumbnail', 'finalizing'];
     if (
       activePhases.includes(facebookProgress.phase) &&
@@ -114,6 +136,9 @@ function getRealProgress(
   }
 
   if (platform === 'instagram' && instagramProgress) {
+    if (!doesProgressMatchJob(instagramProgress.jobId, jobId, isActiveProgressJob)) {
+      return null;
+    }
     const activePhases = ['preparing', 'uploading', 'ready', 'publishing'];
     if (
       activePhases.includes(instagramProgress.phase) &&
@@ -136,6 +161,24 @@ function resolvePlatformDisplayState(
   status: PlatformPublishStatus,
   activeProgress: ActiveProgressInfo | null
 ): DisplayPlatformState {
+  // Authoritative terminal & failure states always win over transient progress snapshots.
+  switch (status) {
+    case 'published':
+      return 'Published Successfully';
+    case 'scheduled':
+      return 'Scheduled Successfully';
+    case 'reminder_pending':
+      return 'Reminder Pending';
+    case 'cancelled':
+      return 'Cancelled';
+    case 'failed':
+      return 'Failed';
+    case 'integration_pending':
+      return 'Attention Needed';
+    default:
+      break;
+  }
+
   if (activeProgress) {
     if (activeProgress.phase === 'publishing' || activeProgress.phase === 'finalizing') {
       return 'Publishing';
@@ -147,19 +190,10 @@ function resolvePlatformDisplayState(
   }
 
   switch (status) {
-    case 'published':
-      return 'Published Successfully';
-    case 'scheduled':
-    case 'reminder_pending':
-      return 'Scheduled Successfully';
     case 'uploading':
       return 'Uploading';
     case 'processing':
       return 'Processing';
-    case 'failed':
-    case 'integration_pending':
-    case 'cancelled':
-      return 'Failed';
     case 'waiting':
     case 'draft':
     default:
@@ -168,25 +202,7 @@ function resolvePlatformDisplayState(
 }
 
 function resolveJobOverallLabel(status: JobOverallStatus): string {
-  switch (status) {
-    case 'published':
-      return 'Published Successfully';
-    case 'scheduled':
-    case 'reminder_pending':
-      return 'Scheduled Successfully';
-    case 'publishing':
-      return 'Publishing';
-    case 'waiting':
-      return 'Waiting';
-    case 'failed':
-    case 'partial_failed':
-    case 'integration_pending':
-    case 'cancelled':
-      return 'Failed';
-    case 'draft':
-    default:
-      return 'Draft';
-  }
+  return formatOverallJobStatusLabel(status);
 }
 
 function formatScheduleBreakdown(
@@ -289,21 +305,7 @@ function dedupeAndSortJobs(
   secondaryJob?: PublishingJobRecord | null,
   jobs: PublishingJobRecord[] = []
 ): PublishingJobRecord[] {
-  const map = new Map<string, PublishingJobRecord>();
-  const add = (job?: PublishingJobRecord | null) => {
-    if (!job || !job.jobId) return;
-    const prev = map.get(job.jobId);
-    if (!prev || Date.parse(job.updatedAt) >= Date.parse(prev.updatedAt)) {
-      map.set(job.jobId, job);
-    }
-  };
-  for (const job of jobs) add(job);
-  add(secondaryJob);
-  add(activeJob);
-
-  return Array.from(map.values()).sort(
-    (a, b) => Date.parse(b.updatedAt || b.createdAt) - Date.parse(a.updatedAt || a.createdAt)
-  );
+  return mergePublishingJobLists(jobs, [secondaryJob, activeJob]);
 }
 
 export function PublishStatusModal({
@@ -318,6 +320,7 @@ export function PublishStatusModal({
   facebookProgress = null,
   instagramProgress = null,
   retryingPlatform = null,
+  retryingJobId = null,
   onRetryPlatform,
   onRefreshStatus,
 }: PublishStatusModalProps) {
@@ -331,6 +334,7 @@ export function PublishStatusModal({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const refreshFnRef = useRef(onRefreshStatus);
   refreshFnRef.current = onRefreshStatus;
+  const lastActiveJobIdRef = useRef<string | null>(activeJob?.jobId ?? null);
 
   // Reset to current screen's tab whenever modal opens
   useEffect(() => {
@@ -338,6 +342,21 @@ export function PublishStatusModal({
       setActiveTab(initialTab);
     }
   }, [isOpen, initialTab]);
+
+  // Whenever a brand-new activeJob is created, focus that exact job in the popup
+  // so stale previously selected jobs are never shown instead.
+  useEffect(() => {
+    const nextActiveId = activeJob?.jobId ?? null;
+    if (nextActiveId && nextActiveId !== lastActiveJobIdRef.current) {
+      const targetTab: PublishStatusTab =
+        activeJob?.sourceType === 'short' ? 'reel' : 'video';
+      setSelectedJobIdByTab((prev) => ({
+        ...prev,
+        [targetTab]: nextActiveId,
+      }));
+    }
+    lastActiveJobIdRef.current = nextActiveId;
+  }, [activeJob?.jobId, activeJob?.sourceType]);
 
   // Escape key closes modal
   useEffect(() => {
@@ -683,6 +702,9 @@ export function PublishStatusModal({
                     <p className="border-t border-amber-200/70 pt-1 text-[10px] font-bold text-[#0A162E]">
                       Status: {resolveJobOverallLabel(selectedJob.overallStatus)}
                     </p>
+                    <p className="font-mono text-[9px] text-amber-800/80 break-all">
+                      Job ID: {selectedJob.jobId}
+                    </p>
                   </div>
                 </div>
               </div>
@@ -698,6 +720,8 @@ export function PublishStatusModal({
                     const status = selectedJob.platformStatuses[platform];
                     const activeProgress = getRealProgress(
                       platform,
+                      selectedJob.jobId,
+                      status,
                       isSelectedJobActiveUpload,
                       youtubeProgress,
                       facebookProgress,
@@ -708,10 +732,10 @@ export function PublishStatusModal({
                     const retryInfo = selectedJob.retryInformation[platform];
                     const isFailed =
                       status === 'failed' ||
-                      status === 'integration_pending' ||
-                      status === 'cancelled';
+                      status === 'integration_pending';
                     const isRetryingThis =
-                      retryingPlatform === platform && isSelectedJobActiveUpload;
+                      retryingPlatform === platform &&
+                      (!retryingJobId || retryingJobId === selectedJob.jobId);
                     const updatedLabel = formatUpdatedTimestamp(
                       retryInfo?.lastAttemptAt || selectedJob.completedAt || selectedJob.updatedAt,
                       scheduleTz
@@ -722,9 +746,11 @@ export function PublishStatusModal({
                         ? 'text-emerald-700'
                         : displayState === 'Failed'
                           ? 'text-rose-700'
-                          : displayState === 'Scheduled Successfully'
-                            ? 'text-[#0B4DA2]'
-                            : 'text-[#0B4DA2]';
+                          : displayState === 'Attention Needed'
+                            ? 'text-amber-800'
+                            : displayState === 'Cancelled'
+                              ? 'text-slate-600'
+                              : 'text-[#0B4DA2]';
 
                     return (
                       <div key={platform} className="px-3.5 py-3 space-y-1.5">
@@ -741,11 +767,18 @@ export function PublishStatusModal({
                               <div className={`flex flex-wrap items-center gap-1.5 text-xs font-bold ${statusColorClass}`}>
                                 {displayState === 'Published Successfully' ? (
                                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                                ) : displayState === 'Failed' ? (
-                                  <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-                                ) : displayState === 'Scheduled Successfully' ? (
+                                ) : displayState === 'Failed' || displayState === 'Attention Needed' ? (
+                                  <AlertCircle
+                                    className={`h-4 w-4 shrink-0 ${
+                                      displayState === 'Attention Needed'
+                                        ? 'text-amber-600'
+                                        : 'text-rose-600'
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                ) : displayState === 'Scheduled Successfully' || displayState === 'Reminder Pending' ? (
                                   <Calendar className="h-3.5 w-3.5 shrink-0 text-[#0B4DA2]" aria-hidden="true" />
-                                ) : displayState === 'Waiting' ? (
+                                ) : displayState === 'Waiting' || displayState === 'Cancelled' ? (
                                   <Clock className="h-3.5 w-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                                 ) : (
                                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#1D4ED8]" aria-hidden="true" />
@@ -806,7 +839,7 @@ export function PublishStatusModal({
                               </a>
                             )}
 
-                            {isFailed && onRetryPlatform && status !== 'cancelled' && (
+                            {isFailed && onRetryPlatform && (
                               <button
                                 type="button"
                                 disabled={isRetryingThis || retryingPlatform !== null}
@@ -849,7 +882,9 @@ export function PublishStatusModal({
                     <AlertCircle className="h-5 w-5 shrink-0 text-rose-600 mt-0.5" aria-hidden="true" />
                     <div className="min-w-0">
                       <p className="font-display text-sm font-extrabold uppercase tracking-wide text-rose-800">
-                        FAILED
+                        {selectedJob.overallStatus === 'partial_failed'
+                          ? 'PARTIALLY FAILED'
+                          : 'FAILED'}
                       </p>
                       <p className="text-xs text-rose-800/90">
                         {failedPlatforms.map((p) => PLATFORM_LABEL[p]).join(', ')} failed.

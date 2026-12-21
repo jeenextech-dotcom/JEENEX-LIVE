@@ -21,6 +21,7 @@ export type YouTubeUploadPhase =
   | 'failed';
 
 export interface YouTubeUploadProgress {
+  jobId?: string;
   phase: YouTubeUploadPhase;
   percent: number;
   bytesUploaded: number;

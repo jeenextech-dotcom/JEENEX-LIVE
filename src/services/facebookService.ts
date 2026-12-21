@@ -22,6 +22,7 @@ export type FacebookUploadPhase =
   | 'failed';
 
 export interface FacebookUploadProgress {
+  jobId?: string;
   phase: FacebookUploadPhase;
   percent: number;
   bytesUploaded: number;

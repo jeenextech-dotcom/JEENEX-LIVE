@@ -243,7 +243,7 @@ test('PublishStatusModal shows FAILED error details and Retry button ONLY for fa
     />
   );
 
-  assert.match(html, />FAILED</);
+  assert.match(html, />PARTIALLY FAILED</);
   assert.match(html, /Instagram media container rejected codec/);
   assert.match(html, /Retry Failed Platform Only/);
   assert.match(html, /Already-published platforms will not be republished/);

@@ -37,6 +37,10 @@ import {
   truncateYouTubeTitle,
   type ManualPlatformEdits,
 } from '../utils/uploadFormCopyAll';
+import {
+  createUniqueIdempotencyKey,
+  filterRetryablePlatforms,
+} from '../utils/publishingJobState';
 
 interface ShortsUploadScreenProps {
   userId: string;
@@ -175,6 +179,7 @@ export function ShortsUploadScreen({
   const [secondaryJob, setSecondaryJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [retryingThumbnailPlatform, setRetryingThumbnailPlatform] = useState<
     'youtube' | 'facebook' | null
   >(null);
@@ -185,8 +190,8 @@ export function ShortsUploadScreen({
     Partial<Record<PlatformId, string>>
   >({});
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
-  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(
-    () => `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(() =>
+    createUniqueIdempotencyKey('short')
   );
 
   useEffect(() => {
@@ -525,7 +530,9 @@ export function ShortsUploadScreen({
         (nextInstagram.enabled && nextInstagram.publishAt)
     );
 
+    const submitIdempotencyKey = `${sessionIdempotencyKey}_${mode}`;
     setIsSubmitting(true);
+    setActiveJob(null);
     setSecondaryJob(null);
     setYoutubeProgress(null);
     setFacebookProgress(null);
@@ -534,7 +541,7 @@ export function ShortsUploadScreen({
     try {
       const result = await publishToSelectedPlatforms({
         userId,
-        idempotencyKey: `${sessionIdempotencyKey}_${mode}`,
+        idempotencyKey: submitIdempotencyKey,
         mode,
         sourceType: 'short',
         videoFileReference: effectiveVideoRef,
@@ -567,6 +574,7 @@ export function ShortsUploadScreen({
       });
       setActiveJob(result);
       onJobSaved(result);
+      setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
       onNotify(
         mode === 'draft'
           ? 'Short / Reel draft saved'
@@ -575,9 +583,7 @@ export function ShortsUploadScreen({
             : 'Shorts / Reels publishing job submitted'
       );
     } catch (error) {
-      setSessionIdempotencyKey(
-        `short_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-      );
+      setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
       setValidationError(
         error instanceof Error ? error.message : 'Unable to submit Shorts / Reels job.'
       );
@@ -587,7 +593,16 @@ export function ShortsUploadScreen({
   };
 
   const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
+    const allowed = filterRetryablePlatforms(job, [platform], {
+      allowInFlightOrPending: true,
+    });
+    if (allowed.length === 0) {
+      onNotify(`${platform} has already succeeded and will not be republished.`);
+      return;
+    }
+
     setRetryingPlatform(platform);
+    setRetryingJobId(job.jobId);
     setThumbnailWarnings((prev) => {
       const next = {...prev};
       delete next[platform];
@@ -598,7 +613,7 @@ export function ShortsUploadScreen({
     if (platform === 'instagram') setInstagramProgress(null);
 
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+      const updated = await retryFailedPlatformsOnJob(job, allowed, platforms, {
         localVideoFile: video?.file,
         localThumbnailFile: thumbnail?.file,
         onYouTubeProgress: setYoutubeProgress,
@@ -617,15 +632,22 @@ export function ShortsUploadScreen({
           onNotify(warn);
         },
       });
-      if (!activeJob || activeJob.jobId === updated.jobId) {
+      if (activeJob?.jobId === updated.jobId) {
         setActiveJob(updated);
       } else if (secondaryJob?.jobId === updated.jobId) {
         setSecondaryJob(updated);
       }
       onJobSaved(updated);
       onNotify(`Retried ${platform} Reel upload`);
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} Reel upload.`
+      );
     } finally {
       setRetryingPlatform(null);
+      setRetryingJobId(null);
     }
   };
 
@@ -671,7 +693,17 @@ export function ShortsUploadScreen({
       video={video}
       thumbnail={thumbnail}
       missingDeviceMediaNotice={missingDeviceMediaNotice}
-      onVideoSelected={setVideo}
+      onVideoSelected={(next) => {
+        setVideo(next);
+        setActiveJob(null);
+        setSecondaryJob(null);
+        setYoutubeProgress(null);
+        setFacebookProgress(null);
+        setInstagramProgress(null);
+        setThumbnailWarnings({});
+        setValidationError(null);
+        setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
+      }}
       onThumbnailSelected={setThumbnail}
       commonTitle={commonTitle}
       onCommonTitleChange={handleCommonTitleChange}
@@ -742,6 +774,7 @@ export function ShortsUploadScreen({
       allJobs={publishingJobs}
       onRefreshJobs={onRefreshJobs}
       retryingPlatform={retryingPlatform}
+      retryingJobId={retryingJobId}
       retryingThumbnailPlatform={retryingThumbnailPlatform}
       onRetryPlatform={handleRetry}
       onRetryThumbnailOnly={handleRetryThumbnailOnly}

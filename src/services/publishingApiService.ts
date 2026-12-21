@@ -62,6 +62,10 @@ import {
   uploadVideoFileToYouTubeResumableUrl,
   type YouTubeUploadProgress,
 } from './youtubeService';
+import {
+  computeClientOverallStatus,
+  filterRetryablePlatforms,
+} from '../utils/publishingJobState';
 
 function toIsoTimestamp(value: unknown): string {
   if (typeof value === 'string') {
@@ -188,34 +192,7 @@ export function buildContentLibraryFromJob(job: PublishingJobRecord): ContentLib
 function computeOverallStatus(
   statuses: Record<PlatformId, PlatformPublishStatus>
 ): JobOverallStatus {
-  const active = (['youtube', 'facebook', 'instagram'] as PlatformId[])
-    .map((p) => statuses[p])
-    .filter((s) => s !== 'not_selected');
-  if (active.length === 0) return 'draft';
-  const nonCancelled = active.filter((s) => s !== 'cancelled');
-  if (nonCancelled.length === 0) return 'cancelled';
-  if (nonCancelled.every((s) => s === 'draft')) return 'draft';
-  if (nonCancelled.some((s) => s === 'uploading' || s === 'processing')) return 'publishing';
-  const hasPublished = nonCancelled.some((s) => s === 'published');
-  const hasScheduled = nonCancelled.some((s) => s === 'scheduled');
-  const hasReminderPending = nonCancelled.some((s) => s === 'reminder_pending');
-  const hasFailed = nonCancelled.some((s) => s === 'failed');
-  const hasPending = nonCancelled.some((s) => s === 'integration_pending');
-  if (
-    hasFailed &&
-    (hasPublished || hasScheduled || hasReminderPending || hasPending)
-  ) {
-    return 'partial_failed';
-  }
-  if (hasFailed) return 'failed';
-  if (hasPending && (hasPublished || hasScheduled || hasReminderPending)) {
-    return 'partial_failed';
-  }
-  if (hasPending) return 'integration_pending';
-  if (hasScheduled) return 'scheduled';
-  if (hasReminderPending) return 'reminder_pending';
-  if (nonCancelled.every((s) => s === 'published')) return 'published';
-  return 'waiting';
+  return computeClientOverallStatus(statuses);
 }
 
 async function saveDraftToFirestoreClient(job: PublishingJobRecord): Promise<void> {
@@ -938,12 +915,16 @@ async function runBrowserYouTubeResumableSequence(params: {
   onYouTubeProgress?: (progress: YouTubeUploadProgress) => void;
   onYouTubeThumbnailWarning?: (warningMessage: string) => void;
 }): Promise<PublishingJobRecord> {
+  const emitProgress = params.onYouTubeProgress
+    ? (progress: YouTubeUploadProgress) =>
+        params.onYouTubeProgress!({...progress, jobId: params.job.jobId})
+    : undefined;
   try {
     const {videoId} = await uploadVideoFileToYouTubeResumableUrl({
       uploadUrl: params.session.uploadUrl,
       file: params.videoFile,
       mimeType: params.videoFile.type || params.job.videoFileReference.mimeType,
-      onProgress: params.onYouTubeProgress,
+      onProgress: emitProgress,
     });
 
     let thumbStateFromUpload:
@@ -951,7 +932,7 @@ async function runBrowserYouTubeResumableSequence(params: {
       | undefined;
 
     if (params.thumbnailFile) {
-      params.onYouTubeProgress?.({
+      emitProgress?.({
         phase: 'thumbnail',
         percent: 100,
         bytesUploaded: params.videoFile.size,
@@ -999,7 +980,7 @@ async function runBrowserYouTubeResumableSequence(params: {
       }
     }
 
-    params.onYouTubeProgress?.({
+    emitProgress?.({
       phase: 'finalizing',
       percent: 100,
       bytesUploaded: params.videoFile.size,
@@ -1022,7 +1003,7 @@ async function runBrowserYouTubeResumableSequence(params: {
         }
       : completedJobRaw;
 
-    params.onYouTubeProgress?.({
+    emitProgress?.({
       phase: 'completed',
       percent: 100,
       bytesUploaded: params.videoFile.size,
@@ -1040,7 +1021,7 @@ async function runBrowserYouTubeResumableSequence(params: {
         ? error.message
         : 'Direct YouTube resumable upload failed.';
 
-    params.onYouTubeProgress?.({
+    emitProgress?.({
       phase: 'failed',
       percent: 0,
       bytesUploaded: 0,
@@ -1252,6 +1233,10 @@ async function runBrowserFacebookUploadSequence(params: {
   if (!baseUrl || !idToken) {
     throw new Error('Backend authentication required for Facebook upload.');
   }
+  const emitProgress = params.onFacebookProgress
+    ? (progress: FacebookUploadProgress) =>
+        params.onFacebookProgress!({...progress, jobId: params.job.jobId})
+    : undefined;
 
   try {
     if (params.session.publishingType === 'reel') {
@@ -1262,7 +1247,7 @@ async function runBrowserFacebookUploadSequence(params: {
         videoId: params.session.videoId,
         idToken,
         file: params.videoFile,
-        onProgress: params.onFacebookProgress,
+        onProgress: emitProgress,
       });
     } else {
       if (!params.session.uploadSessionId) {
@@ -1276,11 +1261,11 @@ async function runBrowserFacebookUploadSequence(params: {
         idToken,
         file: params.videoFile,
         chunkSizeBytes: params.session.recommendedChunkSizeBytes,
-        onProgress: params.onFacebookProgress,
+        onProgress: emitProgress,
       });
     }
 
-    params.onFacebookProgress?.({
+    emitProgress?.({
       phase: 'finalizing',
       percent: 100,
       bytesUploaded: params.videoFile.size,
@@ -1313,7 +1298,7 @@ async function runBrowserFacebookUploadSequence(params: {
         };
         params.onFacebookThumbnailWarning?.(unsupportedMsg);
       } else {
-        params.onFacebookProgress?.({
+        emitProgress?.({
           phase: 'thumbnail',
           percent: 100,
           bytesUploaded: params.videoFile.size,
@@ -1385,7 +1370,7 @@ async function runBrowserFacebookUploadSequence(params: {
       }
     }
 
-    params.onFacebookProgress?.({
+    emitProgress?.({
       phase: 'completed',
       percent: 100,
       bytesUploaded: params.videoFile.size,
@@ -1403,7 +1388,7 @@ async function runBrowserFacebookUploadSequence(params: {
         ? error.message
         : 'Facebook Page video upload failed.';
 
-    params.onFacebookProgress?.({
+    emitProgress?.({
       phase: 'failed',
       percent: 0,
       bytesUploaded: 0,
@@ -1533,6 +1518,10 @@ async function runBrowserInstagramUploadSequence(params: {
   if (!baseUrl || !idToken) {
     throw new Error('Backend authentication required for automatic Instagram Reel publishing.');
   }
+  const emitProgress = params.onInstagramProgress
+    ? (progress: InstagramUploadProgress) =>
+        params.onInstagramProgress!({...progress, jobId: params.job.jobId})
+    : undefined;
 
   try {
     await uploadVideoFileToInstagramRelay({
@@ -1542,7 +1531,7 @@ async function runBrowserInstagramUploadSequence(params: {
       file: params.videoFile,
       fileName: params.videoFile.name || params.job.videoFileReference.fileName,
       mimeType: params.videoFile.type || params.job.videoFileReference.mimeType,
-      onProgress: params.onInstagramProgress,
+      onProgress: emitProgress,
     });
 
     if (params.thumbnailFile) {
@@ -1569,7 +1558,7 @@ async function runBrowserInstagramUploadSequence(params: {
       }
     }
 
-    params.onInstagramProgress?.({
+    emitProgress?.({
       phase: 'publishing',
       stageLabel: INSTAGRAM_STAGE_LABELS.publishing,
       percent: 100,
@@ -1583,7 +1572,7 @@ async function runBrowserInstagramUploadSequence(params: {
     });
 
     if (completedJob.platformStatuses.instagram === 'published') {
-      params.onInstagramProgress?.({
+      emitProgress?.({
         phase: 'completed',
         stageLabel: INSTAGRAM_STAGE_LABELS.completed,
         percent: 100,
@@ -1592,7 +1581,7 @@ async function runBrowserInstagramUploadSequence(params: {
         message: 'Published Successfully to Instagram Reels.',
       });
     } else {
-      params.onInstagramProgress?.({
+      emitProgress?.({
         phase: 'failed',
         stageLabel: INSTAGRAM_STAGE_LABELS.failed,
         percent: 0,
@@ -1611,7 +1600,7 @@ async function runBrowserInstagramUploadSequence(params: {
         ? error.message
         : 'Automatic Instagram Reels upload failed.';
 
-    params.onInstagramProgress?.({
+    emitProgress?.({
       phase: 'failed',
       stageLabel: INSTAGRAM_STAGE_LABELS.failed,
       percent: 0,
@@ -1713,7 +1702,10 @@ function mergeConcurrentUploadJobs(
             },
           }
         : {}),
-      updatedAt: job.updatedAt,
+      updatedAt:
+        Date.parse(job.updatedAt) > Date.parse(merged.updatedAt)
+          ? job.updatedAt
+          : merged.updatedAt,
     };
   }
   merged.overallStatus = computeOverallStatus(merged.platformStatuses);
@@ -1916,7 +1908,10 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           fileName: videoFile.name || params.videoFileReference.fileName,
           mimeType: videoFile.type || params.videoFileReference.mimeType,
           purpose: 'schedule',
-          onProgress: params.onInstagramProgress,
+          onProgress: params.onInstagramProgress
+            ? (progress) =>
+                params.onInstagramProgress!({...progress, jobId: igJob.jobId})
+            : undefined,
         });
 
         if (stagedResult.verified === false) {
@@ -2024,7 +2019,10 @@ export async function submitPublishingJobToBackendOrHonestLocal(
             mimeType: videoFile.type || params.videoFileReference.mimeType,
             purpose: 'schedule',
             unifiedRoute: true,
-            onProgress: params.onInstagramProgress,
+            onProgress: params.onInstagramProgress
+              ? (progress) =>
+                  params.onInstagramProgress!({...progress, jobId: unifiedJob.jobId})
+              : undefined,
           });
           if (stagedResult.verified === false) {
             throw new Error(
@@ -2264,36 +2262,67 @@ export async function submitPublishingJobToBackendOrHonestLocal(
           }
 
           if (
-            willUploadFacebookFromBrowser &&
-            !json.data.facebookUploadSession &&
-            initialJob.platformStatuses.facebook !== 'published' &&
-            initialJob.platformStatuses.facebook !== 'scheduled'
+            willUploadYouTubeFromBrowser &&
+            !json.data.youtubeUploadSession
           ) {
-            params.onFacebookProgress?.({
-              phase: 'failed',
-              percent: 0,
-              bytesUploaded: 0,
+            const ytStatus = initialJob.platformStatuses.youtube;
+            params.onYouTubeProgress?.({
+              jobId: initialJob.jobId,
+              phase: ytStatus === 'published' || ytStatus === 'scheduled' ? 'completed' : 'failed',
+              percent: ytStatus === 'published' || ytStatus === 'scheduled' ? 100 : 0,
+              bytesUploaded: ytStatus === 'published' || ytStatus === 'scheduled' ? videoFile!.size : 0,
               totalBytes: videoFile!.size,
               message:
-                initialJob.retryInformation.facebook.lastError ??
-                'Facebook Page is not ready for Video & Reels publishing.',
+                ytStatus === 'published'
+                  ? 'Video published on YouTube.'
+                  : ytStatus === 'scheduled'
+                    ? 'Video uploaded and scheduled on YouTube.'
+                    : initialJob.retryInformation.youtube.lastError ??
+                      'YouTube channel is not ready for upload.',
+            });
+          }
+
+          if (
+            willUploadFacebookFromBrowser &&
+            !json.data.facebookUploadSession
+          ) {
+            const fbStatus = initialJob.platformStatuses.facebook;
+            params.onFacebookProgress?.({
+              jobId: initialJob.jobId,
+              phase: fbStatus === 'published' || fbStatus === 'scheduled' ? 'completed' : 'failed',
+              percent: fbStatus === 'published' || fbStatus === 'scheduled' ? 100 : 0,
+              bytesUploaded: fbStatus === 'published' || fbStatus === 'scheduled' ? videoFile!.size : 0,
+              totalBytes: videoFile!.size,
+              message:
+                fbStatus === 'published'
+                  ? 'Published to Facebook Page.'
+                  : fbStatus === 'scheduled'
+                    ? 'Video uploaded and scheduled on Facebook Page.'
+                    : initialJob.retryInformation.facebook.lastError ??
+                      'Facebook Page is not ready for Video & Reels publishing.',
             });
           }
 
           if (
             willUploadInstagramFromBrowser &&
-            !json.data.instagramUploadSession &&
-            initialJob.platformStatuses.instagram !== 'published'
+            !json.data.instagramUploadSession
           ) {
+            const igStatus = initialJob.platformStatuses.instagram;
             params.onInstagramProgress?.({
-              phase: 'failed',
-              stageLabel: INSTAGRAM_STAGE_LABELS.failed,
-              percent: 0,
-              bytesUploaded: 0,
+              jobId: initialJob.jobId,
+              phase: igStatus === 'published' ? 'completed' : 'failed',
+              stageLabel:
+                igStatus === 'published'
+                  ? INSTAGRAM_STAGE_LABELS.completed
+                  : INSTAGRAM_STAGE_LABELS.failed,
+              percent: igStatus === 'published' ? 100 : 0,
+              bytesUploaded: igStatus === 'published' ? videoFile!.size : 0,
               totalBytes: videoFile!.size,
               message:
-                initialJob.retryInformation.instagram.lastError ??
-                'Instagram account is not ready for automatic Reel publishing.',
+                igStatus === 'published'
+                  ? 'Published Successfully to Instagram Reels.'
+                  : initialJob.retryInformation.instagram.lastError ??
+                    'Instagram account is not ready for automatic Reel publishing.',
             });
           }
 
@@ -2499,12 +2528,19 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
   platforms: Record<PlatformId, PlatformAccount>,
   options: RetryPublishingJobOptions = {}
 ): Promise<PublishingJobRecord> {
+  const retryableTargets = filterRetryablePlatforms(job, targetPlatforms, {
+    allowInFlightOrPending: true,
+  });
+  if (retryableTargets.length === 0) {
+    return job;
+  }
+
   const baseUrl = getBackendApiBaseUrl();
   const idToken = await getCurrentFirebaseIdToken();
 
-  const shouldUploadYouTube = targetPlatforms.includes('youtube');
-  const shouldUploadFacebook = targetPlatforms.includes('facebook');
-  const shouldUploadInstagram = targetPlatforms.includes('instagram');
+  const shouldUploadYouTube = retryableTargets.includes('youtube');
+  const shouldUploadFacebook = retryableTargets.includes('facebook');
+  const shouldUploadInstagram = retryableTargets.includes('instagram');
   const {videoFile, thumbnailFile} =
     shouldUploadYouTube || shouldUploadFacebook || shouldUploadInstagram
       ? await resolveLocalUploadFiles({
@@ -2526,6 +2562,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
       const deferInstagram = Boolean(!useCloudRetryOnly && shouldUploadInstagram && videoFile);
       if (deferYouTube) {
         options.onYouTubeProgress?.({
+          jobId: job.jobId,
           phase: 'initiating',
           percent: 0,
           bytesUploaded: 0,
@@ -2535,6 +2572,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
       }
       if (deferFacebook) {
         options.onFacebookProgress?.({
+          jobId: job.jobId,
           phase: 'initiating',
           percent: 0,
           bytesUploaded: 0,
@@ -2544,6 +2582,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
       }
       if (deferInstagram) {
         options.onInstagramProgress?.({
+          jobId: job.jobId,
           phase: 'preparing',
           stageLabel: INSTAGRAM_STAGE_LABELS.preparing,
           percent: 0,
@@ -2560,7 +2599,7 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
           Authorization: `Bearer ${idToken}`,
         },
         body: JSON.stringify({
-          platforms: targetPlatforms,
+          platforms: retryableTargets,
           deferYouTubeClientUpload: deferYouTube,
           deferFacebookClientUpload: deferFacebook,
           deferInstagramClientUpload: deferInstagram,
@@ -2578,37 +2617,59 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
         };
         if (json.success && json.data?.job) {
           const initialJob = json.data.job;
-          if (
-            deferFacebook &&
-            !json.data.facebookUploadSession &&
-            initialJob.platformStatuses.facebook !== 'published' &&
-            initialJob.platformStatuses.facebook !== 'scheduled'
-          ) {
-            options.onFacebookProgress?.({
-              phase: 'failed',
-              percent: 0,
-              bytesUploaded: 0,
+          if (deferYouTube && !json.data.youtubeUploadSession) {
+            const ytStatus = initialJob.platformStatuses.youtube;
+            options.onYouTubeProgress?.({
+              jobId: initialJob.jobId,
+              phase: ytStatus === 'published' || ytStatus === 'scheduled' ? 'completed' : 'failed',
+              percent: ytStatus === 'published' || ytStatus === 'scheduled' ? 100 : 0,
+              bytesUploaded: ytStatus === 'published' || ytStatus === 'scheduled' ? videoFile!.size : 0,
               totalBytes: videoFile!.size,
               message:
-                initialJob.retryInformation.facebook.lastError ??
-                'Facebook Page is not ready for Video & Reels publishing.',
+                ytStatus === 'published'
+                  ? 'Video published on YouTube.'
+                  : ytStatus === 'scheduled'
+                    ? 'Video uploaded and scheduled on YouTube.'
+                    : initialJob.retryInformation.youtube.lastError ??
+                      'YouTube channel is not ready for upload.',
             });
           }
 
-          if (
-            deferInstagram &&
-            !json.data.instagramUploadSession &&
-            initialJob.platformStatuses.instagram !== 'published'
-          ) {
-            options.onInstagramProgress?.({
-              phase: 'failed',
-              stageLabel: INSTAGRAM_STAGE_LABELS.failed,
-              percent: 0,
-              bytesUploaded: 0,
+          if (deferFacebook && !json.data.facebookUploadSession) {
+            const fbStatus = initialJob.platformStatuses.facebook;
+            options.onFacebookProgress?.({
+              jobId: initialJob.jobId,
+              phase: fbStatus === 'published' || fbStatus === 'scheduled' ? 'completed' : 'failed',
+              percent: fbStatus === 'published' || fbStatus === 'scheduled' ? 100 : 0,
+              bytesUploaded: fbStatus === 'published' || fbStatus === 'scheduled' ? videoFile!.size : 0,
               totalBytes: videoFile!.size,
               message:
-                initialJob.retryInformation.instagram.lastError ??
-                'Instagram account is not ready for automatic Reel publishing.',
+                fbStatus === 'published'
+                  ? 'Published to Facebook Page.'
+                  : fbStatus === 'scheduled'
+                    ? 'Video uploaded and scheduled on Facebook Page.'
+                    : initialJob.retryInformation.facebook.lastError ??
+                      'Facebook Page is not ready for Video & Reels publishing.',
+            });
+          }
+
+          if (deferInstagram && !json.data.instagramUploadSession) {
+            const igStatus = initialJob.platformStatuses.instagram;
+            options.onInstagramProgress?.({
+              jobId: initialJob.jobId,
+              phase: igStatus === 'published' ? 'completed' : 'failed',
+              stageLabel:
+                igStatus === 'published'
+                  ? INSTAGRAM_STAGE_LABELS.completed
+                  : INSTAGRAM_STAGE_LABELS.failed,
+              percent: igStatus === 'published' ? 100 : 0,
+              bytesUploaded: igStatus === 'published' ? videoFile!.size : 0,
+              totalBytes: videoFile!.size,
+              message:
+                igStatus === 'published'
+                  ? 'Published Successfully to Instagram Reels.'
+                  : initialJob.retryInformation.instagram.lastError ??
+                    'Instagram account is not ready for automatic Reel publishing.',
             });
           }
 
@@ -2693,8 +2754,16 @@ export async function retryPublishingJobViaBackendOrHonestLocal(
   const nextStatuses = {...job.platformStatuses};
   const nextRetries = {...job.retryInformation};
 
-  for (const platform of targetPlatforms) {
-    if (nextStatuses[platform] === 'published') continue;
+  for (const platform of retryableTargets) {
+    if (
+      nextStatuses[platform] === 'published' ||
+      nextStatuses[platform] === 'scheduled' ||
+      nextStatuses[platform] === 'reminder_pending' ||
+      nextStatuses[platform] === 'cancelled' ||
+      nextStatuses[platform] === 'not_selected'
+    ) {
+      continue;
+    }
     const check = validation.checks[platform];
     const prev = nextRetries[platform];
     if (!check.valid) {

@@ -37,6 +37,10 @@ import {
   truncateYouTubeTitle,
   type ManualPlatformEdits,
 } from '../utils/uploadFormCopyAll';
+import {
+  createUniqueIdempotencyKey,
+  filterRetryablePlatforms,
+} from '../utils/publishingJobState';
 
 interface VideoUploadScreenProps {
   userId: string;
@@ -175,6 +179,7 @@ export function VideoUploadScreen({
   const [secondaryJob, setSecondaryJob] = useState<PublishingJobRecord | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [retryingPlatform, setRetryingPlatform] = useState<PlatformId | null>(null);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
   const [retryingThumbnailPlatform, setRetryingThumbnailPlatform] = useState<
     'youtube' | 'facebook' | null
   >(null);
@@ -185,8 +190,8 @@ export function VideoUploadScreen({
     Partial<Record<PlatformId, string>>
   >({});
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
-  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(
-    () => `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+  const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(() =>
+    createUniqueIdempotencyKey('vid')
   );
 
   useEffect(() => {
@@ -467,7 +472,9 @@ export function VideoUploadScreen({
         (nextInstagram.enabled && nextInstagram.publishAt)
     );
 
+    const submitIdempotencyKey = `${sessionIdempotencyKey}_${mode}`;
     setIsSubmitting(true);
+    setActiveJob(null);
     setSecondaryJob(null);
     setYoutubeProgress(null);
     setFacebookProgress(null);
@@ -476,7 +483,7 @@ export function VideoUploadScreen({
     try {
       const result = await publishToSelectedPlatforms({
         userId,
-        idempotencyKey: `${sessionIdempotencyKey}_${mode}`,
+        idempotencyKey: submitIdempotencyKey,
         mode,
         sourceType: 'video',
         videoFileReference: effectiveVideoRef,
@@ -509,6 +516,7 @@ export function VideoUploadScreen({
       });
       setActiveJob(result);
       onJobSaved(result);
+      setSessionIdempotencyKey(createUniqueIdempotencyKey('vid'));
       onNotify(
         mode === 'draft'
           ? 'Video draft saved to My Content'
@@ -517,9 +525,7 @@ export function VideoUploadScreen({
             : 'Multi-platform video publish job submitted'
       );
     } catch (error) {
-      setSessionIdempotencyKey(
-        `vid_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
-      );
+      setSessionIdempotencyKey(createUniqueIdempotencyKey('vid'));
       setValidationError(
         error instanceof Error ? error.message : 'Unable to submit video publish job.'
       );
@@ -529,7 +535,16 @@ export function VideoUploadScreen({
   };
 
   const handleRetry = async (job: PublishingJobRecord, platform: PlatformId) => {
+    const allowed = filterRetryablePlatforms(job, [platform], {
+      allowInFlightOrPending: true,
+    });
+    if (allowed.length === 0) {
+      onNotify(`${platform} has already succeeded and will not be republished.`);
+      return;
+    }
+
     setRetryingPlatform(platform);
+    setRetryingJobId(job.jobId);
     setThumbnailWarnings((prev) => {
       const next = {...prev};
       delete next[platform];
@@ -540,7 +555,7 @@ export function VideoUploadScreen({
     if (platform === 'instagram') setInstagramProgress(null);
 
     try {
-      const updated = await retryFailedPlatformsOnJob(job, [platform], platforms, {
+      const updated = await retryFailedPlatformsOnJob(job, allowed, platforms, {
         localVideoFile: video?.file,
         localThumbnailFile: thumbnail?.file,
         onYouTubeProgress: setYoutubeProgress,
@@ -559,15 +574,22 @@ export function VideoUploadScreen({
           onNotify(warn);
         },
       });
-      if (!activeJob || activeJob.jobId === updated.jobId) {
+      if (activeJob?.jobId === updated.jobId) {
         setActiveJob(updated);
       } else if (secondaryJob?.jobId === updated.jobId) {
         setSecondaryJob(updated);
       }
       onJobSaved(updated);
       onNotify(`Retried ${platform} upload`);
+    } catch (error) {
+      onNotify(
+        error instanceof Error
+          ? error.message
+          : `Unable to retry ${platform} upload.`
+      );
     } finally {
       setRetryingPlatform(null);
+      setRetryingJobId(null);
     }
   };
 
@@ -613,7 +635,17 @@ export function VideoUploadScreen({
       video={video}
       thumbnail={thumbnail}
       missingDeviceMediaNotice={missingDeviceMediaNotice}
-      onVideoSelected={setVideo}
+      onVideoSelected={(next) => {
+        setVideo(next);
+        setActiveJob(null);
+        setSecondaryJob(null);
+        setYoutubeProgress(null);
+        setFacebookProgress(null);
+        setInstagramProgress(null);
+        setThumbnailWarnings({});
+        setValidationError(null);
+        setSessionIdempotencyKey(createUniqueIdempotencyKey('vid'));
+      }}
       onThumbnailSelected={setThumbnail}
       commonTitle={commonTitle}
       onCommonTitleChange={handleCommonTitleChange}
@@ -683,6 +715,7 @@ export function VideoUploadScreen({
       allJobs={publishingJobs}
       onRefreshJobs={onRefreshJobs}
       retryingPlatform={retryingPlatform}
+      retryingJobId={retryingJobId}
       retryingThumbnailPlatform={retryingThumbnailPlatform}
       onRetryPlatform={handleRetry}
       onRetryThumbnailOnly={handleRetryThumbnailOnly}
