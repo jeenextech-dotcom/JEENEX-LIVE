@@ -1,5 +1,7 @@
+import {Capacitor} from '@capacitor/core';
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   sendEmailVerification,
@@ -185,6 +187,110 @@ function buildUnconfiguredResult(): GoogleAuthStartResult {
   };
 }
 
+function buildFallbackIdentityFromFirebaseUser(
+  user: FirebaseUser
+): GoogleIdentityProfile {
+  const email =
+    user.email?.trim() ||
+    user.providerData?.find((p) => Boolean(p?.email))?.email?.trim() ||
+    '';
+  const name =
+    user.displayName?.trim() || email.split('@')[0]?.trim() || 'JEENEX Creator';
+  return {
+    googleSub: user.uid,
+    email,
+    name,
+    avatarUrl: user.photoURL ?? undefined,
+    authProvider: resolveFirebaseAuthProvider(user),
+    emailVerified: user.emailVerified,
+  };
+}
+
+async function resolveAuthenticatedIdentity(
+  user: FirebaseUser
+): Promise<{identity: GoogleIdentityProfile; isNewUser: boolean}> {
+  const isNative = Capacitor.isNativePlatform();
+  if (!isNative) {
+    const synced = await syncUserProfileOnLogin(user);
+    return {
+      isNewUser: synced.isNewUser,
+      identity: {
+        googleSub: synced.profile.uid,
+        email: synced.profile.email,
+        name: synced.profile.displayName,
+        avatarUrl: synced.profile.photoURL ?? undefined,
+        authProvider: 'google',
+        emailVerified: user.emailVerified,
+      },
+    };
+  }
+
+  // On Android WebView, never block dashboard navigation forever if Firestore
+  // profile sync stalls; fall back to the verified Firebase user profile and let
+  // the background auth listener finish syncing.
+  const syncPromise = syncUserProfileOnLogin(user).then((synced) => ({
+    isNewUser: synced.isNewUser,
+    identity: {
+      googleSub: synced.profile.uid,
+      email: synced.profile.email,
+      name: synced.profile.displayName,
+      avatarUrl: synced.profile.photoURL ?? undefined,
+      authProvider: 'google' as const,
+      emailVerified: user.emailVerified,
+    },
+  }));
+
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      syncPromise,
+      new Promise<{identity: GoogleIdentityProfile; isNewUser: boolean}>(
+        (resolve) => {
+          timeoutId = setTimeout(() => {
+            resolve({
+              isNewUser: false,
+              identity: buildFallbackIdentityFromFirebaseUser(user),
+            });
+          }, 5000);
+        }
+      ),
+    ]);
+  } catch {
+    return {
+      isNewUser: false,
+      identity: buildFallbackIdentityFromFirebaseUser(user),
+    };
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
+export async function completePendingGoogleRedirect(): Promise<GoogleAuthStartResult | null> {
+  if (!Capacitor.isNativePlatform()) {
+    return null;
+  }
+  const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
+  if (!auth) {
+    return null;
+  }
+  try {
+    const credential = await getRedirectResult(auth);
+    if (!credential?.user) {
+      return null;
+    }
+    const resolved = await resolveAuthenticatedIdentity(credential.user);
+    return {
+      status: 'authenticated',
+      isNewUser: resolved.isNewUser,
+      identity: resolved.identity,
+    };
+  } catch (error) {
+    return mapFirebaseAuthError(error);
+  }
+}
+
 export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
   const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
   if (!auth) {
@@ -196,19 +302,12 @@ export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
 
   try {
     const credential = await signInWithPopup(auth, provider);
-    const synced = await syncUserProfileOnLogin(credential.user);
+    const resolved = await resolveAuthenticatedIdentity(credential.user);
 
     return {
       status: 'authenticated',
-      isNewUser: synced.isNewUser,
-      identity: {
-        googleSub: synced.profile.uid,
-        email: synced.profile.email,
-        name: synced.profile.displayName,
-        avatarUrl: synced.profile.photoURL ?? undefined,
-        authProvider: 'google',
-        emailVerified: credential.user.emailVerified,
-      },
+      isNewUser: resolved.isNewUser,
+      identity: resolved.identity,
     };
   } catch (error) {
     return mapFirebaseAuthError(error);

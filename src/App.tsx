@@ -43,6 +43,7 @@ import {
   updateFirestoreUserProfile,
 } from './services/firestoreUserService';
 import {
+  completePendingGoogleRedirect,
   createScopedUserId,
   resolveFirebaseAuthProvider,
   signOutFirebase,
@@ -471,8 +472,14 @@ export default function App() {
     const services = initializeFirebaseServices();
     if (!services) return;
 
+    let currentAuthUid: string | null = null;
+    let disposed = false;
+
+    void completePendingGoogleRedirect().catch(() => null);
+
     const unsubscribe = subscribeToFirebaseAuthState((firebaseUser) => {
       if (!firebaseUser) {
+        currentAuthUid = null;
         setPersisted((prev) =>
           isCustomerFirebaseSession(prev.user.authProvider) && prev.isAuthenticated
             ? buildCleanCustomerDefaults(INITIAL_PROTOTYPE_STATE)
@@ -481,17 +488,47 @@ export default function App() {
         return;
       }
 
-      void (async () => {
-        const authProvider = resolveFirebaseAuthProvider(firebaseUser);
-        const fallbackEmail =
-          firebaseUser.email?.trim() ||
-          firebaseUser.providerData?.find((p) => Boolean(p?.email))?.email?.trim() ||
-          '';
-        const fallbackName =
-          firebaseUser.displayName?.trim() ||
-          fallbackEmail.split('@')[0]?.trim() ||
-          'JEENEX Creator';
+      currentAuthUid = firebaseUser.uid;
+      const authProvider = resolveFirebaseAuthProvider(firebaseUser);
+      const fallbackEmail =
+        firebaseUser.email?.trim() ||
+        firebaseUser.providerData?.find((p) => Boolean(p?.email))?.email?.trim() ||
+        '';
+      const fallbackName =
+        firebaseUser.displayName?.trim() ||
+        fallbackEmail.split('@')[0]?.trim() ||
+        'JEENEX Creator';
 
+      const initialScopedUid = createScopedUserId(firebaseUser.uid);
+      const initialExistingOrDefault = loadPrototypeState(
+        INITIAL_PROTOTYPE_STATE,
+        initialScopedUid
+      );
+
+      // Immediately open the Dashboard once Firebase Auth confirms the user,
+      // rather than stalling on slow mobile/Android WebView backend sync requests.
+      setPersisted((prev) => ({
+        ...initialExistingOrDefault,
+        ...(prev.user.uid === initialScopedUid && prev.isAuthenticated ? prev : {}),
+        isAuthenticated: true,
+        user: {
+          ...initialExistingOrDefault.user,
+          uid: initialScopedUid,
+          name: fallbackName,
+          contact: fallbackEmail || initialExistingOrDefault.user.contact,
+          email: fallbackEmail,
+          avatarUrl: firebaseUser.photoURL ?? initialExistingOrDefault.user.avatarUrl,
+          authProvider,
+          emailVerified: firebaseUser.emailVerified,
+        },
+      }));
+      setScreenStack((prev) =>
+        prev.length === 1 && (prev[0] === 'auth' || prev[0] === 'splash')
+          ? [initialExistingOrDefault.settings.defaultStartScreen]
+          : prev
+      );
+
+      void (async () => {
         let profile = {
           uid: firebaseUser.uid,
           displayName: fallbackName,
@@ -505,6 +542,8 @@ export default function App() {
         } catch {
           // Keep syncing backend connections even if client-side users/{uid} write fails
         }
+
+        if (disposed || currentAuthUid !== firebaseUser.uid) return;
 
         const scopedUid = createScopedUserId(profile.uid);
         const existingOrDefault = loadPrototypeState(
@@ -644,6 +683,8 @@ export default function App() {
           delete lastOAuthErrorByPlatformRef.current.instagram;
         }
 
+        if (disposed || currentAuthUid !== firebaseUser.uid) return;
+
         setPersisted({
           ...existingOrDefault,
           isAuthenticated: true,
@@ -720,7 +761,10 @@ export default function App() {
 
     void testFirestoreConnection();
 
-    return unsubscribe;
+    return () => {
+      disposed = true;
+      unsubscribe();
+    };
   }, []);
 
   const lastClientCatchUpMsRef = useRef(0);
