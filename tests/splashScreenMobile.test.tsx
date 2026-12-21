@@ -8,66 +8,37 @@ import {SplashScreen} from '../src/screens/SplashScreen.tsx';
 
 (globalThis as unknown as {React?: typeof React}).React = React;
 
-test('3D Splash Screen renders portrait 9:16 WebGL mount, exact branding copy, CTA, platform markers, and footer credits', () => {
+const APPROVED_SPLASH_PATH =
+  '/assets/aistudio/a_detailed_3d_neon_glossy_promotional_app_splash_p_7791609c.png';
+
+test('Splash Screen renders the exact approved 9:16 reference image with no cropping or color overlays', () => {
   const html = renderToStaticMarkup(<SplashScreen onContinue={() => undefined} />);
 
-  // Full-height responsive 9:16 portrait stage
+  // Full-height portrait 9:16 container matching the approved reference image
   assert.match(html, /h-\[100dvh\]/);
-  assert.match(html, /md:aspect-\[9\/16\]/);
-  assert.match(html, /Interactive 3D JEENEX LIVE studio splash scene/);
+  assert.match(html, /aspect-\[9\/16\]/);
+  assert.ok(html.includes(`src="${APPROVED_SPLASH_PATH}"`));
+  assert.ok(html.includes('object-contain'));
 
-  // Exact required brand copy & footer text
+  // Exact accessible interactive button and brand copy
+  assert.ok(html.includes('aria-label="Enter Creator Studio"'));
   assert.ok(html.includes('JEENEX LIVE'));
-  assert.ok(html.includes('One App.'));
-  assert.ok(html.includes('Live Everywhere.'));
-  assert.ok(html.includes('Enter Creator Studio'));
-  assert.ok(html.includes('Created by'));
-  assert.ok(html.includes('JEENEX.TECH'));
-  assert.ok(html.includes('Developed by'));
-  assert.ok(html.includes('JITENDRA GOVIND GOAR'));
-
-  // Accessible platform markers for 3D YouTube, Facebook, Instagram icons
+  assert.ok(html.includes('One App. Live Everywhere.'));
+  assert.ok(html.includes('Created by JEENEX.TECH'));
+  assert.ok(html.includes('Developed by JITENDRA GOVIND GOAR'));
   assert.ok(html.includes('aria-label="YouTube"'));
   assert.ok(html.includes('aria-label="Facebook"'));
   assert.ok(html.includes('aria-label="Instagram"'));
 
-  // No backdrop-blur over the active WebGL canvas
+  // No Three.js canvas replacement, no blur, no vignette, no opacity dimming
   assert.doesNotMatch(html, /backdrop-blur/);
+  assert.doesNotMatch(html, /<canvas/i);
+  assert.doesNotMatch(html, /linear-gradient/);
 });
 
-test('3D Splash Screen uses real Three.js procedural scene modules with cleanup and reduced-motion support', () => {
-  const sceneSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'src/components/splash3d/buildSplashScene.ts'),
-    'utf8'
-  );
-  const texSrc = fs.readFileSync(
-    path.resolve(process.cwd(), 'src/components/splash3d/splashTextures.ts'),
-    'utf8'
-  );
-
-  // Real 3D geometry & PBR environment reflections
-  assert.ok(sceneSrc.includes('RoomEnvironment'));
-  assert.ok(sceneSrc.includes('ExtrudeGeometry'));
-  assert.ok(sceneSrc.includes('LatheGeometry'));
-  assert.ok(sceneSrc.includes('TubeGeometry'));
-  assert.ok(sceneSrc.includes('InstancedMesh'));
-  assert.ok(sceneSrc.includes('SRGBColorSpace'));
-  assert.ok(sceneSrc.includes('ACESFilmicToneMapping'));
-  assert.ok(sceneSrc.includes('detectSoftwareGl'));
-  assert.ok(sceneSrc.includes('prefers-reduced-motion: reduce'));
-  assert.ok(sceneSrc.includes('webglcontextlost'));
-  assert.ok(sceneSrc.includes('renderer.dispose()'));
-
-  // Exact original JEENEX "J" logo asset loaded inside the 3D central badge
-  assert.ok(sceneSrc.includes('/jeenex-logo.png'));
-  assert.ok(sceneSrc.includes('TextureLoader'));
-  assert.ok(sceneSrc.includes('pedestalFloorGlow'));
-
-  // Procedural canvas textures
-  assert.ok(texSrc.includes('createPedestalFloorGlowTexture'));
-  assert.ok(texSrc.includes('createJeenexWordmarkTexture'));
-  assert.ok(texSrc.includes('createLiveBadgeLabelTexture'));
-  assert.ok(texSrc.includes('createInstagramGradientTexture'));
-  assert.ok(texSrc.includes('createLedGridTexture'));
-  assert.ok(texSrc.includes('createCameraLiveScreenTexture'));
+test('Approved splash reference image file exists inside public/assets/aistudio', () => {
+  const filePath = path.resolve(process.cwd(), `public${APPROVED_SPLASH_PATH}`);
+  assert.ok(fs.existsSync(filePath));
+  const stats = fs.statSync(filePath);
+  assert.ok(stats.size > 100_000);
 });
