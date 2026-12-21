@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import {getEnv} from '../../config/env.js';
+import {getEnv, isAllowedAppOrigin} from '../../config/env.js';
 import {
   assertFirestoreReadyInProduction,
   getFirebaseAdminDb,
@@ -172,7 +172,7 @@ export function resolveSafeFrontendReturnOrigin(requestedOrigin?: string | null)
   }
   try {
     const candidate = new URL(requestedOrigin).origin;
-    if (env.FRONTEND_ORIGINS.includes(candidate)) {
+    if (isAllowedAppOrigin(candidate, env)) {
       return candidate;
     }
   } catch {

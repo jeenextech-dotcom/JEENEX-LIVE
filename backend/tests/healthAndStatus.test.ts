@@ -114,6 +114,21 @@ describe('API v1 endpoints, CORS, Helmet headers, and error handling', () => {
     });
     assert.equal(deniedRes.status, 403);
     assert.equal(deniedRes.headers.get('access-control-allow-origin'), null);
+
+    const capacitorRes = await fetch(`${baseUrl}/api/v1/health`, {
+      headers: {Origin: 'https://localhost'},
+    });
+    assert.equal(capacitorRes.status, 200);
+    assert.equal(
+      capacitorRes.headers.get('access-control-allow-origin'),
+      'https://localhost'
+    );
+
+    const spoofedRes = await fetch(`${baseUrl}/api/v1/health`, {
+      headers: {Origin: 'https://localhost.evil.com'},
+    });
+    assert.equal(spoofedRes.status, 403);
+    assert.equal(spoofedRes.headers.get('access-control-allow-origin'), null);
   });
 
   it('returns consistent 404 JSON error for unknown endpoints', async () => {

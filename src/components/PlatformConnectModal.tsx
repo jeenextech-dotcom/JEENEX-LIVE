@@ -194,7 +194,7 @@ export function PlatformConnectModal({
       aria-modal="true"
       aria-labelledby="connect-modal-title"
     >
-      <div className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
+      <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-6 py-4 text-white">
           <div className="flex items-center gap-3">
             <PlatformIcon platform={platform.id} size="md" />

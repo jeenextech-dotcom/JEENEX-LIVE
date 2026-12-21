@@ -1,7 +1,7 @@
 import type {IncomingMessage, Server as HttpServer} from 'node:http';
 import type {Duplex} from 'node:stream';
 import {WebSocket, WebSocketServer} from 'ws';
-import {getEnv} from '../../config/env.js';
+import {getEnv, isAllowedAppOrigin} from '../../config/env.js';
 import {logger} from '../../utils/logger.js';
 import {
   getSharedLiveSessionCoordinator,
@@ -51,8 +51,7 @@ export function attachLiveWebSocketServer(
 
     const originHeader = req.headers.origin;
     if (originHeader) {
-      const allowedOrigins = getEnv().FRONTEND_ORIGINS;
-      if (!allowedOrigins.includes(originHeader)) {
+      if (!isAllowedAppOrigin(originHeader, getEnv())) {
         rejectUpgradeSocket(socket, '403 Forbidden', 'Origin not permitted.');
         return;
       }

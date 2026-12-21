@@ -169,7 +169,7 @@ export function AppShell({
   };
 
   return (
-    <div className="studio-canvas relative min-h-screen text-white lg:flex">
+    <div className="studio-canvas relative min-h-dvh text-white lg:flex">
       {/* Persistent Luminous Ambient Wave Backdrop */}
       <div className="studio-app-glow-backdrop" aria-hidden="true">
         <div className="studio-wave-drift absolute inset-0">
@@ -253,9 +253,9 @@ export function AppShell({
       </aside>
 
       {/* Main Column */}
-      <div className="relative z-10 flex min-h-screen flex-1 flex-col min-w-0">
+      <div className="relative z-10 flex min-h-dvh flex-1 flex-col min-w-0">
         {/* Top Glowing Dark Navy Bar */}
-        <header className="sticky top-0 z-30 flex h-[58px] items-center justify-between gap-3 border-b border-white/10 bg-[#071026]/90 px-3.5 text-white backdrop-blur-md shadow-[0_6px_24px_rgba(2,6,23,0.42)] sm:px-5 lg:h-16 lg:px-7">
+        <header className="sticky top-0 z-30 flex min-h-[56px] items-center justify-between gap-3 border-b border-white/10 bg-[#071026]/90 px-3.5 pt-[env(safe-area-inset-top)] text-white backdrop-blur-md shadow-[0_6px_24px_rgba(2,6,23,0.42)] sm:px-5 lg:h-16 lg:px-7">
           <div className="flex items-center gap-2.5 min-w-0">
             {showBackButton ? (
               <button
@@ -463,11 +463,11 @@ export function AppShell({
         </header>
 
         {/* Scrollable Screen Viewport over Luminous Dark Navy Canvas */}
-        <main className={`relative z-10 flex-1 ${hideBottomBar ? 'pb-6' : 'pb-24 lg:pb-8'}`}>
-          <div className="mx-auto w-full max-w-6xl px-3.5 py-4 sm:px-5 lg:px-7 lg:py-6">
+        <main className={`relative z-10 flex-1 ${hideBottomBar ? 'pb-[max(1rem,env(safe-area-inset-bottom))]' : 'pb-[calc(74px+env(safe-area-inset-bottom))] lg:pb-8'}`}>
+          <div className="mx-auto w-full max-w-6xl px-3.5 py-3 sm:px-5 sm:py-4 lg:px-7 lg:py-6">
             {children}
 
-            <footer className="mt-8 border-t border-white/10 pt-4 text-center lg:hidden">
+            <footer className="mt-5 border-t border-white/10 pt-3 text-center lg:hidden">
               <p className="text-[11px] font-medium text-slate-300/80">
                 Created by <span className="font-bold text-[#FF8533]">JEENEX.TECH</span> · Developed by{' '}
                 <span className="font-semibold text-white">JITENDRA GOVIND GOAR</span>
@@ -480,7 +480,7 @@ export function AppShell({
         {!hideBottomBar && (
           <nav
             aria-label="Mobile Navigation"
-            className="fixed bottom-0 left-0 right-0 z-30 grid h-[68px] grid-cols-5 gap-1 rounded-t-2xl border-t border-[#FF8533]/25 bg-[#060E23]/95 px-1.5 py-1.5 text-white backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.65)] lg:hidden"
+            className="fixed bottom-0 left-0 right-0 z-30 grid min-h-[64px] grid-cols-5 gap-1 rounded-t-2xl border-t border-[#FF8533]/25 bg-[#060E23]/95 px-1.5 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] text-white backdrop-blur-md shadow-[0_-10px_28px_rgba(2,6,23,0.65)] lg:hidden"
           >
             {MOBILE_NAV_ITEMS.map(({screen, shortLabel, icon: Icon}) => {
               const active = isMobileNavActive(screen, currentScreen);

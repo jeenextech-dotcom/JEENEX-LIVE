@@ -2,6 +2,7 @@ package tech.jeenex.live;
 
 import android.app.Dialog;
 import android.content.Intent;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
@@ -15,6 +16,11 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.util.Locale;
@@ -36,6 +42,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        configureSystemBarInsets();
         configureAuthPopupSupport();
     }
 
@@ -43,6 +50,58 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         dismissAuthPopup();
         super.onDestroy();
+    }
+
+    private void configureSystemBarInsets() {
+        final Window window = getWindow();
+        if (window != null) {
+            final int navyBg = Color.parseColor("#060D21");
+            window.getDecorView().setBackgroundColor(navyBg);
+            final WindowInsetsControllerCompat controller =
+                WindowCompat.getInsetsController(window, window.getDecorView());
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(false);
+                controller.setAppearanceLightNavigationBars(false);
+            }
+        }
+
+        if (bridge == null || bridge.getWebView() == null) {
+            return;
+        }
+        applySystemBarMargins(bridge.getWebView());
+    }
+
+    private static void applySystemBarMargins(final WebView targetWebView) {
+        ViewCompat.setOnApplyWindowInsetsListener(targetWebView, (view, windowInsets) -> {
+            final ViewGroup.LayoutParams rawParams = view.getLayoutParams();
+            if (!(rawParams instanceof ViewGroup.MarginLayoutParams)) {
+                return windowInsets;
+            }
+            final Insets systemBars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+            );
+            final Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            final int targetLeft = systemBars.left;
+            final int targetTop = systemBars.top;
+            final int targetRight = systemBars.right;
+            final int targetBottom = Math.max(systemBars.bottom, ime.bottom);
+
+            final ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) rawParams;
+            if (
+                mlp.leftMargin != targetLeft ||
+                mlp.topMargin != targetTop ||
+                mlp.rightMargin != targetRight ||
+                mlp.bottomMargin != targetBottom
+            ) {
+                mlp.leftMargin = targetLeft;
+                mlp.topMargin = targetTop;
+                mlp.rightMargin = targetRight;
+                mlp.bottomMargin = targetBottom;
+                view.setLayoutParams(mlp);
+            }
+            return WindowInsetsCompat.CONSUMED;
+        });
+        ViewCompat.requestApplyInsets(targetWebView);
     }
 
     private void configureAuthPopupSupport() {
@@ -123,6 +182,7 @@ public class MainActivity extends BridgeActivity {
             );
             dialogWindow.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
+        applySystemBarMargins(popupWebView);
 
         popupWebView.setWebChromeClient(new WebChromeClient() {
             @Override

@@ -114,7 +114,7 @@ export function ConnectAllPlatformsModal({
       aria-modal="true"
       aria-labelledby="connect-all-modal-title"
     >
-      <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
+      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl border border-white/80 bg-white text-[#0F172A] shadow-[0_24px_64px_rgba(0,0,0,0.68)] sm:rounded-3xl">
         <div className="sticky top-0 z-10 flex items-start justify-between gap-4 bg-gradient-to-r from-[#0A162E] via-[#132247] to-[#2B1248] px-6 py-4 text-white">
           <div className="flex items-center gap-3">
             <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-white shrink-0 shadow-[0_0_16px_rgba(255,106,0,0.45)]">

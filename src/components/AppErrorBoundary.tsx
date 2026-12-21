@@ -35,7 +35,7 @@ export class AppErrorBoundary extends Component<
     }
 
     return (
-      <div className="flex min-h-screen items-center justify-center studio-canvas px-6 py-10 text-[#0F172A]">
+      <div className="flex min-h-dvh items-center justify-center studio-canvas px-6 py-10 text-[#0F172A]">
         <div className="w-full max-w-md rounded-2xl studio-glass p-6 text-[#0F172A] shadow-xl">
           <h1 className="font-display text-xl font-bold text-[#0A162E]">
             JEENEX LIVE Recovery

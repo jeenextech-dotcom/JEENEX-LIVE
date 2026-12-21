@@ -1,7 +1,7 @@
 import cors from 'cors';
 import express, {type Express, type Router} from 'express';
 import helmet from 'helmet';
-import {getEnv} from './config/env.js';
+import {getEnv, isAllowedAppOrigin} from './config/env.js';
 import {errorHandler, notFoundHandler} from './middleware/errorHandler.js';
 import {requestContextMiddleware} from './middleware/requestContext.js';
 import {requestLoggerMiddleware} from './middleware/requestLogger.js';
@@ -19,7 +19,6 @@ export function createApp(extraV1Router?: Router): Express {
   app.use(requestContextMiddleware);
   app.use(requestLoggerMiddleware);
 
-  const allowedOrigins = new Set(env.FRONTEND_ORIGINS);
   app.use(
     cors({
       origin: (
@@ -30,14 +29,9 @@ export function createApp(extraV1Router?: Router): Express {
           callback(null, true);
           return;
         }
-        try {
-          const normalized = new URL(origin).origin;
-          if (allowedOrigins.has(normalized)) {
-            callback(null, true);
-            return;
-          }
-        } catch {
-          // Fall through to CORS rejection
+        if (isAllowedAppOrigin(origin, env)) {
+          callback(null, true);
+          return;
         }
         callback(new CorsForbiddenError(origin));
       },

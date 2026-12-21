@@ -96,9 +96,10 @@ function normalizeFirestoreJob(raw: Record<string, unknown>): PublishingJobRecor
 
 export function getBackendApiBaseUrl(): string | null {
   const env = (import.meta as {env?: Record<string, unknown>}).env;
-  const raw = typeof env?.VITE_BACKEND_API_URL === 'string' ? env.VITE_BACKEND_API_URL.trim() : '';
-  if (!raw) return null;
-  return raw.replace(/\/+$/, '');
+  const raw = typeof env?.VITE_BACKEND_API_URL === 'string' ? env.VITE_BACKEND_API_URL : '';
+  const cleaned = raw.trim().replace(/^['"]|['"]$/g, '').trim();
+  if (!cleaned) return null;
+  return cleaned.replace(/\/+$/, '').replace(/\/api\/v1$/i, '');
 }
 
 export interface SubmitPublishingJobParams {

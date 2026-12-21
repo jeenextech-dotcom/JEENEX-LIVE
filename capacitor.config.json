@@ -9,7 +9,9 @@
       "*.firebaseapp.com",
       "*.googleapis.com",
       "*.google.com",
+      "*.youtube.com",
       "*.facebook.com",
+      "*.meta.com",
       "*.instagram.com",
       "*.onrender.com"
     ]

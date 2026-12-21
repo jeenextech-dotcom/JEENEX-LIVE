@@ -4,6 +4,22 @@ import {z} from 'zod';
 dotenv.config({quiet: true});
 
 const PLACEHOLDER_OR_WILDCARD = new Set(['*', 'null']);
+export const CAPACITOR_ANDROID_ORIGIN = 'https://localhost';
+
+export function isAllowedAppOrigin(origin: string | undefined, env: AppEnv = getEnv()): boolean {
+  if (!origin?.trim()) {
+    return false;
+  }
+  try {
+    const normalized = new URL(origin).origin;
+    return (
+      normalized === CAPACITOR_ANDROID_ORIGIN ||
+      env.FRONTEND_ORIGINS.includes(normalized)
+    );
+  } catch {
+    return false;
+  }
+}
 
 function normalizeFrontendOrigins(rawValue: string | undefined, nodeEnv: string): string[] {
   const trimmed = rawValue?.trim() ?? '';

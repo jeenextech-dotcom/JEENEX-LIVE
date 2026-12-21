@@ -29,8 +29,9 @@ export interface SyncUserProfileResult {
 const inFlightSyncByUid = new Map<string, Promise<SyncUserProfileResult>>();
 
 function getConfiguredBackendBaseUrl(): string | null {
-  const raw = (import.meta.env.VITE_BACKEND_API_URL as string | undefined)?.trim();
-  return raw ? raw.replace(/\/+$/, '') : null;
+  const raw = import.meta.env.VITE_BACKEND_API_URL as string | undefined;
+  const cleaned = typeof raw === 'string' ? raw.trim().replace(/^['"]|['"]$/g, '').trim() : '';
+  return cleaned ? cleaned.replace(/\/+$/, '').replace(/\/api\/v1$/i, '') : null;
 }
 
 function sanitizeDisplayName(raw: string | null | undefined, email: string): string {
