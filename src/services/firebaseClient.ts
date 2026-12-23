@@ -60,10 +60,28 @@ function readEnvString(value: unknown): string {
   return value.trim().replace(/^['"]|['"]$/g, '').trim();
 }
 
+export function normalizeFirebaseAuthDomain(value: unknown): string {
+  const raw = readEnvString(value);
+  if (!raw) return '';
+
+  const withoutProtocol = raw.replace(/^https?:\/\//i, '');
+  const hostOnly = withoutProtocol.split(/[/?#]/, 1)[0] ?? '';
+  return hostOnly.replace(/\.+$/, '').trim();
+}
+
+export function isValidFirebaseAuthDomain(domain: string): boolean {
+  if (!domain || /\s/.test(domain)) return false;
+  if (domain.startsWith('.') || domain.endsWith('.') || domain.includes('..')) {
+    return false;
+  }
+  if (!domain.includes('.')) return false;
+  return /^[a-z0-9.-]+$/i.test(domain);
+}
+
 export function getFirebaseWebConfig(): FirebaseWebConfig {
   return {
     apiKey: readEnvString(import.meta.env.VITE_FIREBASE_API_KEY),
-    authDomain: readEnvString(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
+    authDomain: normalizeFirebaseAuthDomain(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
     projectId: readEnvString(import.meta.env.VITE_FIREBASE_PROJECT_ID) || 'jeenex-live',
     storageBucket: readEnvString(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
     messagingSenderId: readEnvString(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
@@ -73,7 +91,12 @@ export function getFirebaseWebConfig(): FirebaseWebConfig {
 
 export function isFirebaseConfigured(): boolean {
   const cfg = getFirebaseWebConfig();
-  return Boolean(cfg.apiKey && cfg.authDomain && cfg.projectId && cfg.appId);
+  return Boolean(
+    cfg.apiKey &&
+      isValidFirebaseAuthDomain(cfg.authDomain) &&
+      cfg.projectId &&
+      cfg.appId
+  );
 }
 
 let cachedServices: FirebaseServices | null = null;

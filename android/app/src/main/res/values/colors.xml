@@ -4,4 +4,7 @@
     <color name="colorPrimaryDark">#060D21</color>
     <color name="colorAccent">#FF6A00</color>
     <color name="splashBackground">#060D21</color>
+    <color name="pickerSurface">#F1F5F9</color>
+    <color name="pickerTextPrimary">#060D21</color>
+    <color name="pickerTextSecondary">#475569</color>
 </resources>

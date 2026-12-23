@@ -15,8 +15,10 @@ import {
 import {GoogleIdentityProfile} from '../types/app';
 import {
   getFirebaseAuth,
+  getFirebaseWebConfig,
   initializeFirebaseServices,
   isFirebaseConfigured,
+  isValidFirebaseAuthDomain,
 } from './firebaseClient';
 import {syncUserProfileOnLogin} from './firestoreUserService';
 
@@ -292,6 +294,16 @@ export async function completePendingGoogleRedirect(): Promise<GoogleAuthStartRe
 }
 
 export async function startGoogleSignIn(): Promise<GoogleAuthStartResult> {
+  const firebaseConfig = getFirebaseWebConfig();
+  if (!isValidFirebaseAuthDomain(firebaseConfig.authDomain)) {
+    return {
+      status: 'error',
+      code: 'auth/invalid-auth-domain',
+      message:
+        'Firebase Auth domain is missing or malformed in this build. Verify VITE_FIREBASE_AUTH_DOMAIN is a clean hostname (e.g. your-project.firebaseapp.com) and rebuild the app.',
+    };
+  }
+
   const auth = initializeFirebaseServices()?.auth ?? getFirebaseAuth();
   if (!auth) {
     return buildUnconfiguredResult();

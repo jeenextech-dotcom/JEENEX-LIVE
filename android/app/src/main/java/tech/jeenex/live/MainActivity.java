@@ -160,6 +160,10 @@ public class MainActivity extends BridgeActivity {
         popupSettings.setUseWideViewPort(true);
         popupSettings.setAllowFileAccess(false);
         popupSettings.setAllowContentAccess(false);
+        popupSettings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        popupSettings.setUserAgentString(
+            buildAuthPopupUserAgent(popupSettings.getUserAgentString())
+        );
 
         final CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
@@ -209,6 +213,7 @@ public class MainActivity extends BridgeActivity {
                 if (url == null) {
                     return;
                 }
+                flushCookiesSafely();
                 final Uri parsed = Uri.parse(url);
                 if (isLocalAppHost(parsed.getHost())) {
                     dismissAuthPopup();
@@ -277,11 +282,31 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dismissAuthPopup() {
+        flushCookiesSafely();
         final Dialog dialog = authPopupDialog;
         final WebView popup = authPopupWebView;
         authPopupDialog = null;
         authPopupWebView = null;
         destroyAuthPopupReferences(dialog, popup);
+    }
+
+    private static void flushCookiesSafely() {
+        try {
+            CookieManager.getInstance().flush();
+        } catch (Exception ignored) {
+            // Safe fallback if WebView cookie store is unavailable.
+        }
+    }
+
+    private static String buildAuthPopupUserAgent(String baseUserAgent) {
+        if (baseUserAgent == null || baseUserAgent.isEmpty()) {
+            return "";
+        }
+        return baseUserAgent
+            .replaceAll(";\\s*wv\\b", "")
+            .replaceAll("\\s*Version/\\d+(?:\\.\\d+)*", "")
+            .replaceAll("\\s{2,}", " ")
+            .trim();
     }
 
     private void destroyAuthPopupReferences(Dialog dialog, WebView popup) {

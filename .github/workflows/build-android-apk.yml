@@ -60,6 +60,33 @@ jobs:
             console.log("Verified HTTPS production backend URL format:", parsed.origin);
           '
 
+      - name: Validate Firebase web config secrets
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+        run: |
+          node -e '
+            const clean = (v) => String(v || "").trim().replace(/^["'\'']|["'\'']$/g, "").trim();
+            const required = ["VITE_FIREBASE_API_KEY", "VITE_FIREBASE_AUTH_DOMAIN", "VITE_FIREBASE_PROJECT_ID", "VITE_FIREBASE_APP_ID"];
+            const missing = required.filter((k) => !clean(process.env[k]));
+            if (missing.length > 0) {
+              console.error("ERROR: Missing required Firebase secret(s):", missing.join(", "));
+              process.exit(1);
+            }
+            const rawDomain = clean(process.env.VITE_FIREBASE_AUTH_DOMAIN);
+            const authDomain = rawDomain.replace(/^https?:\/\//i, "").split(/[/?#]/, 1)[0].replace(/\.+$/, "").trim();
+            if (!authDomain || /\s/.test(authDomain) || !authDomain.includes(".") || !/^[a-z0-9.-]+$/i.test(authDomain) || authDomain.startsWith(".") || authDomain.includes("..")) {
+              console.error("ERROR: VITE_FIREBASE_AUTH_DOMAIN must be a valid hostname (e.g. your-project.firebaseapp.com).");
+              process.exit(1);
+            }
+            if (rawDomain !== authDomain) {
+              console.warn("WARNING: VITE_FIREBASE_AUTH_DOMAIN contained protocol or path characters; normalize the secret to a bare hostname.");
+            }
+            console.log("Verified required Firebase config secrets are present and authDomain is a valid hostname.");
+          '
+
       - name: Build web app
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
