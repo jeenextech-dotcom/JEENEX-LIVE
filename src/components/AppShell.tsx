@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import {AppScreen} from '../types/app';
 import {JeenexLogo, PlatformIcon} from './BrandLogo';
+import {SafeAvatarImg} from './SafeAvatarImg';
 
 export interface ShellActivityItem {
   id: string;
@@ -382,17 +383,16 @@ export function AppShell({
               aria-label="Open Account Settings"
               className="flex h-9 w-9 items-center justify-center rounded-full border border-[#FF8533]/50 bg-white/10 lg:hidden cursor-pointer overflow-hidden shadow-[0_0_12px_rgba(255,106,0,0.25)]"
             >
-              {userAvatarUrl ? (
-                <img
-                  src={userAvatarUrl}
-                  alt={userName}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-xs font-extrabold text-white">
-                  {userName.charAt(0).toUpperCase() || 'J'}
-                </span>
-              )}
+              <SafeAvatarImg
+                src={userAvatarUrl}
+                alt={userName}
+                className="h-full w-full object-cover"
+                fallback={
+                  <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-xs font-extrabold text-white">
+                    {userName.charAt(0).toUpperCase() || 'J'}
+                  </span>
+                }
+              />
             </button>
 
             <div className="relative hidden lg:block">
@@ -406,17 +406,16 @@ export function AppShell({
                 aria-label="Account menu"
                 className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-left hover:border-[#FF6A00]/60 hover:bg-white/15 cursor-pointer"
               >
-                {userAvatarUrl ? (
-                  <img
-                    src={userAvatarUrl}
-                    alt={userName}
-                    className="h-8 w-8 rounded-full object-cover border border-[#FF8533]/60 shrink-0"
-                  />
-                ) : (
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-xs font-extrabold text-white shrink-0">
-                    {userName.charAt(0).toUpperCase() || 'J'}
-                  </span>
-                )}
+                <SafeAvatarImg
+                  src={userAvatarUrl}
+                  alt={userName}
+                  className="h-8 w-8 rounded-full object-cover border border-[#FF8533]/60 shrink-0"
+                  fallback={
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-[#FF7A00] to-[#FF4D00] text-xs font-extrabold text-white shrink-0">
+                      {userName.charAt(0).toUpperCase() || 'J'}
+                    </span>
+                  }
+                />
                 <div className="min-w-0">
                   <p className="max-w-[130px] truncate text-xs font-bold text-white">
                     {userName}

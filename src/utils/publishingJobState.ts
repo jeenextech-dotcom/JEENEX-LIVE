@@ -198,6 +198,45 @@ export function pickNewerJob(
     };
   }
 
+  // Preserve local IndexedDB media links and R2 keys if a remote poll omits them.
+  const winThumb = winner.thumbnailReference;
+  const loseThumb = loser.thumbnailReference;
+  const winVideo = winner.videoFileReference;
+  const loseVideo = loser.videoFileReference;
+
+  const mergedVideoRef =
+    (!winVideo.deviceMediaId && loseVideo.deviceMediaId) ||
+    (!winVideo.r2ObjectKey && loseVideo.r2ObjectKey) ||
+    (!winVideo.r2CoverObjectKey && loseVideo.r2CoverObjectKey) ||
+    (!winVideo.r2BucketName && loseVideo.r2BucketName)
+      ? {
+          ...winVideo,
+          deviceMediaId: winVideo.deviceMediaId ?? loseVideo.deviceMediaId ?? null,
+          r2ObjectKey: winVideo.r2ObjectKey ?? loseVideo.r2ObjectKey ?? null,
+          r2CoverObjectKey:
+            winVideo.r2CoverObjectKey ?? loseVideo.r2CoverObjectKey ?? null,
+          r2BucketName: winVideo.r2BucketName ?? loseVideo.r2BucketName ?? null,
+        }
+      : winVideo;
+
+  let mergedThumbRef = winThumb;
+  if (!winThumb && loseThumb) {
+    mergedThumbRef = loseThumb;
+  } else if (winThumb && loseThumb && !winThumb.deviceMediaId && loseThumb.deviceMediaId) {
+    mergedThumbRef = {
+      ...winThumb,
+      deviceMediaId: loseThumb.deviceMediaId,
+    };
+  }
+
+  if (mergedVideoRef !== winVideo || mergedThumbRef !== winThumb) {
+    winner = {
+      ...winner,
+      videoFileReference: mergedVideoRef,
+      thumbnailReference: mergedThumbRef,
+    };
+  }
+
   return winner;
 }
 

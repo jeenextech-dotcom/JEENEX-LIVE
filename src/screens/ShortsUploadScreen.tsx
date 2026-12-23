@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {UploadStudioForm} from '../components/UploadStudioForm';
 import {
   createFileFromDeviceMediaRecord,
@@ -10,6 +10,15 @@ import {
   retryFailedPlatformsOnJob,
 } from '../services/multiPlatformPublishService';
 import {retryPlatformThumbnailOnly} from '../services/publishingApiService';
+import {
+  buildUploadDraftKey,
+  clearUploadDraft,
+  hasMeaningfulUploadDraftContent,
+  loadUploadDraft,
+  saveUploadDraft,
+  saveUploadDraftSync,
+  type UploadFormDraftRecord,
+} from '../services/uploadDraftStorage';
 import type {FacebookUploadProgress} from '../services/facebookService';
 import type {InstagramUploadProgress} from '../services/instagramService';
 import type {YouTubeUploadProgress} from '../services/youtubeService';
@@ -20,6 +29,8 @@ import type {
   LocalThumbnailSelection,
   LocalVideoSelection,
   PublishingJobRecord,
+  ThumbnailReference,
+  VideoFileReference,
   YouTubeContentPayload,
 } from '../types/publishing';
 import {
@@ -190,9 +201,28 @@ export function ShortsUploadScreen({
     Partial<Record<PlatformId, string>>
   >({});
   const [missingDeviceMediaNotice, setMissingDeviceMediaNotice] = useState<string | null>(null);
+  const [restoredVideoRef, setRestoredVideoRef] = useState<VideoFileReference | null>(null);
+  const [restoredThumbRef, setRestoredThumbRef] = useState<ThumbnailReference | null>(null);
+  const [draftAutoSavedAtMs, setDraftAutoSavedAtMs] = useState<number | null>(null);
   const [sessionIdempotencyKey, setSessionIdempotencyKey] = useState(() =>
     createUniqueIdempotencyKey('short')
   );
+
+  const hasHydratedRef = useRef(false);
+  const suppressSaveRef = useRef(false);
+  const latestTimestampRef = useRef(0);
+  const latestDraftRef = useRef<UploadFormDraftRecord | null>(null);
+  const createdObjectUrlsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    const urls = createdObjectUrlsRef.current;
+    return () => {
+      for (const url of urls) {
+        URL.revokeObjectURL(url);
+      }
+      urls.length = 0;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialDraft) return;
@@ -223,39 +253,94 @@ export function ShortsUploadScreen({
 
   useEffect(() => {
     let active = true;
-    const videoMediaId = initialDraft?.videoFileReference.deviceMediaId;
-    const thumbMediaId = initialDraft?.thumbnailReference?.deviceMediaId;
-    if (!videoMediaId && !thumbMediaId) {
-      setMissingDeviceMediaNotice(null);
-      return;
-    }
 
-    void Promise.all([
-      videoMediaId ? getDeviceMediaRecord(videoMediaId, userId) : Promise.resolve(null),
-      thumbMediaId ? getDeviceMediaRecord(thumbMediaId, userId) : Promise.resolve(null),
-    ]).then(([videoRec, thumbRec]) => {
+    const hydrateMedia = async (
+      videoRef: VideoFileReference | null,
+      thumbRef: ThumbnailReference | null
+    ) => {
+      const videoMediaId = videoRef?.deviceMediaId;
+      const thumbMediaId = thumbRef?.deviceMediaId;
+      if (!videoMediaId && !thumbMediaId) {
+        if (active) setMissingDeviceMediaNotice(null);
+        return;
+      }
+
+      const [videoRec, thumbRec] = await Promise.all([
+        videoMediaId ? getDeviceMediaRecord(videoMediaId, userId) : Promise.resolve(null),
+        thumbMediaId ? getDeviceMediaRecord(thumbMediaId, userId) : Promise.resolve(null),
+      ]);
       if (!active) return;
-      if (videoRec && initialDraft) {
+
+      if (videoRec && videoRef) {
         const restoredFile = createFileFromDeviceMediaRecord(videoRec);
+        const previewUrl = URL.createObjectURL(videoRec.blob);
+        createdObjectUrlsRef.current.push(previewUrl);
         setVideo({
           file: restoredFile,
-          previewObjectUrl: URL.createObjectURL(videoRec.blob),
-          reference: {...initialDraft.videoFileReference},
+          previewObjectUrl: previewUrl,
+          reference: {...videoRef},
         });
         setMissingDeviceMediaNotice(null);
       } else if (videoMediaId) {
         setMissingDeviceMediaNotice(
-          `Saved draft video (${initialDraft?.videoFileReference.fileName ?? 'clip'}) was not found in this browser's IndexedDB storage. Re-select it from your device before publishing.`
+          `Saved draft video (${videoRef?.fileName ?? 'clip'}) was not found in this browser's IndexedDB storage. Re-select it from your device before publishing.`
         );
       }
 
-      if (thumbRec && initialDraft?.thumbnailReference) {
+      if (thumbRec && thumbRef) {
         const restoredThumb = createFileFromDeviceMediaRecord(thumbRec);
+        const thumbPreviewUrl = URL.createObjectURL(thumbRec.blob);
+        createdObjectUrlsRef.current.push(thumbPreviewUrl);
         setThumbnail({
           file: restoredThumb,
-          previewObjectUrl: URL.createObjectURL(thumbRec.blob),
-          reference: {...initialDraft.thumbnailReference},
+          previewObjectUrl: thumbPreviewUrl,
+          reference: {...thumbRef},
         });
+      }
+    };
+
+    if (initialDraft) {
+      hasHydratedRef.current = false;
+      void hydrateMedia(
+        initialDraft.videoFileReference,
+        initialDraft.thumbnailReference ?? null
+      );
+      return () => {
+        active = false;
+      };
+    }
+
+    hasHydratedRef.current = false;
+    void loadUploadDraft(userId, 'short').then(async (saved) => {
+      if (!active) return;
+      if (saved) {
+        latestTimestampRef.current = Math.max(latestTimestampRef.current, saved.updatedAtMs);
+        setDraftAutoSavedAtMs(saved.updatedAtMs);
+        setCommonTitle(saved.commonTitle);
+        setCommonDescription(saved.commonDescription);
+        setCommonTags(saved.commonTags);
+        setPendingTagInput(saved.pendingTagInput);
+        setManualEdits(saved.manualEdits);
+        setYoutubeContent(saved.youtubeContent);
+        setFacebookContent(saved.facebookContent);
+        setInstagramContent(saved.instagramContent);
+        setScheduleEnabled(saved.scheduleEnabled);
+        setScheduleDate(saved.scheduleDate);
+        setScheduleTime(saved.scheduleTime);
+        setScheduleTimezone(saved.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE);
+        setScheduleTargets(saved.scheduleTargets);
+        if (saved.sessionIdempotencyKey) {
+          setSessionIdempotencyKey(saved.sessionIdempotencyKey);
+        }
+        setRestoredVideoRef(saved.videoReference);
+        setRestoredThumbRef(saved.thumbnailReference);
+        if (hasMeaningfulUploadDraftContent(saved)) {
+          onNotify('Restored your unfinished Shorts / Reels draft');
+        }
+        await hydrateMedia(saved.videoReference, saved.thumbnailReference);
+      }
+      if (active) {
+        hasHydratedRef.current = true;
       }
     });
 
@@ -264,14 +349,123 @@ export function ShortsUploadScreen({
     };
   }, [initialDraft, userId]);
 
+  const draftVideoRef = video?.reference ?? restoredVideoRef ?? initialDraft?.videoFileReference ?? null;
+  const draftThumbRef = thumbnail?.reference ?? restoredThumbRef ?? initialDraft?.thumbnailReference ?? null;
+
+  const hasDraftContent = hasMeaningfulUploadDraftContent({
+    videoReference: draftVideoRef,
+    thumbnailReference: draftThumbRef,
+    commonTitle,
+    commonDescription,
+    pendingTagInput,
+    youtubeContent,
+    facebookContent,
+    instagramContent,
+    scheduleEnabled,
+  });
+
+  useEffect(() => {
+    if (initialDraft || !hasHydratedRef.current || suppressSaveRef.current) return;
+    if (!hasDraftContent) {
+      latestDraftRef.current = null;
+      return;
+    }
+
+    const nextTimestamp = Math.max(Date.now(), latestTimestampRef.current + 1);
+    latestTimestampRef.current = nextTimestamp;
+
+    const draft: UploadFormDraftRecord = {
+      version: 1,
+      draftKey: buildUploadDraftKey(userId, 'short'),
+      userId,
+      modeType: 'short',
+      updatedAtMs: nextTimestamp,
+      sessionIdempotencyKey,
+      videoReference: draftVideoRef,
+      thumbnailReference: draftThumbRef,
+      commonTitle,
+      commonDescription,
+      commonTags,
+      pendingTagInput,
+      manualEdits,
+      youtubeContent,
+      facebookContent,
+      instagramContent,
+      scheduleEnabled,
+      scheduleDate,
+      scheduleTime,
+      scheduleTimezone,
+      scheduleTargets,
+    };
+    latestDraftRef.current = draft;
+
+    const timer = window.setTimeout(() => {
+      if (suppressSaveRef.current) return;
+      void saveUploadDraft(draft).then((ok) => {
+        if (ok) setDraftAutoSavedAtMs(draft.updatedAtMs);
+      });
+    }, 300);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    initialDraft,
+    userId,
+    hasDraftContent,
+    sessionIdempotencyKey,
+    draftVideoRef,
+    draftThumbRef,
+    commonTitle,
+    commonDescription,
+    commonTags,
+    pendingTagInput,
+    manualEdits,
+    youtubeContent,
+    facebookContent,
+    instagramContent,
+    scheduleEnabled,
+    scheduleDate,
+    scheduleTime,
+    scheduleTimezone,
+    scheduleTargets,
+  ]);
+
+  useEffect(() => {
+    if (initialDraft) return;
+    const flushDraft = () => {
+      if (!hasHydratedRef.current || suppressSaveRef.current || !latestDraftRef.current) {
+        return;
+      }
+      saveUploadDraftSync(latestDraftRef.current);
+      void saveUploadDraft(latestDraftRef.current);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDraft();
+      }
+    };
+    window.addEventListener('pagehide', flushDraft);
+    window.addEventListener('beforeunload', flushDraft);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      window.removeEventListener('beforeunload', flushDraft);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushDraft();
+    };
+  }, [initialDraft]);
+
+  const markDraftEdited = () => {
+    suppressSaveRef.current = false;
+  };
+
   const effectiveVideoRef = video
     ? {
         ...video.reference,
         temporaryMediaUrl: null,
       }
-    : initialDraft?.videoFileReference
+    : draftVideoRef
       ? {
-          ...initialDraft.videoFileReference,
+          ...draftVideoRef,
           temporaryMediaUrl: null,
         }
       : null;
@@ -351,21 +545,25 @@ export function ShortsUploadScreen({
   };
 
   const handleCommonTitleChange = (nextTitle: string) => {
+    markDraftEdited();
     setCommonTitle(nextTitle);
     syncUntouchedPlatforms(nextTitle, commonDescription, commonTags);
   };
 
   const handleCommonDescriptionChange = (nextDescription: string) => {
+    markDraftEdited();
     setCommonDescription(nextDescription);
     syncUntouchedPlatforms(commonTitle, nextDescription, commonTags);
   };
 
   const handleCommonTagsChange = (nextTags: string[]) => {
+    markDraftEdited();
     setCommonTags(nextTags);
     syncUntouchedPlatforms(commonTitle, commonDescription, nextTags);
   };
 
   const handleCopyAll = () => {
+    markDraftEdited();
     const flushedTags = mergePendingTags(commonTags, pendingTagInput);
     if (pendingTagInput.trim()) {
       setCommonTags(flushedTags);
@@ -394,6 +592,7 @@ export function ShortsUploadScreen({
   };
 
   const handleResetCommon = () => {
+    markDraftEdited();
     setCommonTitle('');
     setCommonDescription('');
     setCommonTags([]);
@@ -404,6 +603,65 @@ export function ShortsUploadScreen({
     setInstagramContent((prev) => ({...prev, caption: ''}));
     setValidationError(null);
     onNotify('Reset Common Content & synced platform fields');
+  };
+
+  const handleClearDraft = () => {
+    suppressSaveRef.current = true;
+    latestDraftRef.current = null;
+    setVideo(null);
+    setThumbnail(null);
+    setRestoredVideoRef(null);
+    setRestoredThumbRef(null);
+    setMissingDeviceMediaNotice(null);
+    setCommonTitle('');
+    setCommonDescription('');
+    setCommonTags(['shorts', 'reels']);
+    setPendingTagInput('');
+    setManualEdits({...DEFAULT_MANUAL_PLATFORM_EDITS});
+    setYoutubeContent({
+      enabled: true,
+      channelId: platforms.youtube.accountId || platforms.youtube.accountHandle,
+      channelName: platforms.youtube.accountHandle,
+      title: '',
+      description: '',
+      hashtags: [],
+      tags: ['shorts', 'reels'],
+      privacy: 'public',
+      thumbnailName: null,
+    });
+    setFacebookContent({
+      enabled: true,
+      pageId: platforms.facebook.accountId || null,
+      pageName: platforms.facebook.accountHandle,
+      title: '',
+      caption: '',
+      hashtags: [],
+      publishingType: 'reel',
+      coverImageName: null,
+    });
+    setInstagramContent({
+      enabled: true,
+      accountId: platforms.instagram.accountId || platforms.instagram.accountHandle,
+      accountHandle: platforms.instagram.accountHandle,
+      caption: '',
+      hashtags: [],
+      shareToFeed: true,
+      coverImageName: null,
+    });
+    const def = getDefaultScheduleInputs(DEFAULT_SCHEDULE_TIMEZONE, 60);
+    setScheduleEnabled(false);
+    setScheduleDate(def.date);
+    setScheduleTime(def.time);
+    setScheduleTimezone(DEFAULT_SCHEDULE_TIMEZONE);
+    setScheduleTargets({youtube: true, facebook: true, instagram: true});
+    setActiveJob(null);
+    setSecondaryJob(null);
+    setValidationError(null);
+    setThumbnailWarnings({});
+    setDraftAutoSavedAtMs(null);
+    setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
+    void clearUploadDraft(userId, 'short');
+    onNotify('Draft cleared — ready for a new Short / Reel');
   };
 
   const handleSubmit = async (mode: 'draft' | 'publish') => {
@@ -545,7 +803,7 @@ export function ShortsUploadScreen({
         mode,
         sourceType: 'short',
         videoFileReference: effectiveVideoRef,
-        thumbnailReference: thumbnail?.reference ?? initialDraft?.thumbnailReference ?? null,
+        thumbnailReference: thumbnail?.reference ?? restoredThumbRef ?? initialDraft?.thumbnailReference ?? null,
         localVideoFile: video?.file,
         localThumbnailFile: thumbnail?.file,
         youtubeContent: nextYoutube,
@@ -574,6 +832,12 @@ export function ShortsUploadScreen({
       });
       setActiveJob(result);
       onJobSaved(result);
+      if (mode === 'publish') {
+        suppressSaveRef.current = true;
+        latestDraftRef.current = null;
+        setDraftAutoSavedAtMs(null);
+        void clearUploadDraft(userId, 'short');
+      }
       setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
       onNotify(
         mode === 'draft'
@@ -694,7 +958,9 @@ export function ShortsUploadScreen({
       thumbnail={thumbnail}
       missingDeviceMediaNotice={missingDeviceMediaNotice}
       onVideoSelected={(next) => {
+        markDraftEdited();
         setVideo(next);
+        setRestoredVideoRef(next?.reference ?? null);
         setActiveJob(null);
         setSecondaryJob(null);
         setYoutubeProgress(null);
@@ -704,7 +970,11 @@ export function ShortsUploadScreen({
         setValidationError(null);
         setSessionIdempotencyKey(createUniqueIdempotencyKey('short'));
       }}
-      onThumbnailSelected={setThumbnail}
+      onThumbnailSelected={(next) => {
+        markDraftEdited();
+        setThumbnail(next);
+        setRestoredThumbRef(next?.reference ?? null);
+      }}
       commonTitle={commonTitle}
       onCommonTitleChange={handleCommonTitleChange}
       commonDescription={commonDescription}
@@ -712,7 +982,10 @@ export function ShortsUploadScreen({
       commonTags={commonTags}
       onCommonTagsChange={handleCommonTagsChange}
       pendingTagInput={pendingTagInput}
-      onPendingTagInputChange={setPendingTagInput}
+      onPendingTagInputChange={(next) => {
+        markDraftEdited();
+        setPendingTagInput(next);
+      }}
       onCopyAll={handleCopyAll}
       onResetCommon={handleResetCommon}
       manualEdits={manualEdits}
@@ -720,6 +993,7 @@ export function ShortsUploadScreen({
       facebook={facebookContent}
       instagram={instagramContent}
       onYouTubeChange={(next, editedField) => {
+        markDraftEdited();
         if (editedField === 'title') {
           setManualEdits((prev) => ({...prev, youtubeTitle: true}));
         } else if (editedField === 'description') {
@@ -730,6 +1004,7 @@ export function ShortsUploadScreen({
         setYoutubeContent(next);
       }}
       onFacebookChange={(next, editedField) => {
+        markDraftEdited();
         if (editedField === 'title') {
           setManualEdits((prev) => ({...prev, facebookTitle: true}));
         } else if (editedField === 'caption') {
@@ -738,29 +1013,38 @@ export function ShortsUploadScreen({
         setFacebookContent(next);
       }}
       onInstagramChange={(next, editedField) => {
+        markDraftEdited();
         if (editedField === 'caption') {
           setManualEdits((prev) => ({...prev, instagramCaption: true}));
         }
         setInstagramContent(next);
       }}
       scheduleEnabled={scheduleEnabled}
-      onScheduleEnabledChange={setScheduleEnabled}
+      onScheduleEnabledChange={(next) => {
+        markDraftEdited();
+        setScheduleEnabled(next);
+      }}
       scheduleDate={scheduleDate}
       scheduleTime={scheduleTime}
       scheduleTimezone={scheduleTimezone}
       onScheduleDateTimeChange={(date, time, tz) => {
+        markDraftEdited();
         setScheduleDate(date);
         setScheduleTime(time);
         setScheduleTimezone(tz);
       }}
       scheduleTargets={scheduleTargets}
-      onScheduleTargetChange={(platform, checked) =>
-        setScheduleTargets((prev) => ({...prev, [platform]: checked}))
-      }
+      onScheduleTargetChange={(platform, checked) => {
+        markDraftEdited();
+        setScheduleTargets((prev) => ({...prev, [platform]: checked}));
+      }}
       isSubmitting={isSubmitting}
       validationError={validationError}
       onPublishAll={() => void handleSubmit('publish')}
       onSaveDraft={() => void handleSubmit('draft')}
+      hasDraftContent={hasDraftContent && !initialDraft}
+      draftAutoSavedAtMs={draftAutoSavedAtMs}
+      onClearDraft={!initialDraft ? handleClearDraft : undefined}
       onNavigate={onNavigate}
       onOpenConnectFlow={onOpenConnectFlow}
       onNotify={onNotify}

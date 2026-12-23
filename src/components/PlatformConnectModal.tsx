@@ -17,6 +17,7 @@ import type {
 } from '../services/publishingApiService';
 import {PlatformAccount, PlatformId} from '../types/app';
 import {PlatformIcon} from './BrandLogo';
+import {SafeAvatarImg} from './SafeAvatarImg';
 
 interface PlatformConnectModalProps {
   platform: PlatformAccount | null;
@@ -359,15 +360,12 @@ export function PlatformConnectModal({
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
-                          {page.pictureUrl ? (
-                            <img
-                              src={page.pictureUrl}
-                              alt={page.pageName}
-                              className="h-8 w-8 rounded-full object-cover shrink-0 bg-slate-100"
-                            />
-                          ) : (
-                            <PlatformIcon platform="facebook" size="sm" />
-                          )}
+                          <SafeAvatarImg
+                            src={page.pictureUrl}
+                            alt={page.pageName}
+                            className="h-8 w-8 rounded-full object-cover shrink-0 bg-slate-100"
+                            fallback={<PlatformIcon platform="facebook" size="sm" />}
+                          />
                           <p className="truncate font-semibold text-[#0A162E]">
                             {page.pageName}
                           </p>

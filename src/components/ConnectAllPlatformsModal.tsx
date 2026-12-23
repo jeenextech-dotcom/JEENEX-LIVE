@@ -17,6 +17,7 @@ import {
 import type {FacebookPublicPageItem} from '../services/publishingApiService';
 import type {PlatformAccount, PlatformId} from '../types/app';
 import {PlatformIcon} from './BrandLogo';
+import {SafeAvatarImg} from './SafeAvatarImg';
 
 interface ConnectAllPlatformsModalProps {
   open: boolean;
@@ -184,11 +185,12 @@ export function ConnectAllPlatformsModal({
               >
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    {account.profilePictureUrl && isConnected ? (
-                      <img
+                    {isConnected ? (
+                      <SafeAvatarImg
                         src={account.profilePictureUrl}
                         alt={account.accountHandle}
                         className="h-10 w-10 rounded-full border border-[#E2E8F0] object-cover shrink-0 bg-slate-100"
+                        fallback={<PlatformIcon platform={id} size="md" />}
                       />
                     ) : (
                       <PlatformIcon platform={id} size="md" />

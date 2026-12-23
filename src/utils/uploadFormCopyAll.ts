@@ -123,23 +123,57 @@ export function mergeDescriptionWithHashtags(
   return trimmedDesc ? `${trimmedDesc}\n\n${hashLine}` : hashLine;
 }
 
+export function buildFacebookCombinedDescription(
+  description: string,
+  tags: string[]
+): string {
+  const trimmedDesc = description.trim();
+  const keywordsLine = cleanTags(tags).join(', ');
+
+  if (!keywordsLine) return trimmedDesc;
+  return trimmedDesc ? `${trimmedDesc}\n\n${keywordsLine}` : keywordsLine;
+}
+
 export function buildInstagramCombinedCaption(
   title: string,
   description: string,
   tags: string[]
 ): string {
   const trimmedTitle = title.trim();
-  const descWithHashes = mergeDescriptionWithHashtags(description, tags);
+  const trimmedDesc = description.trim();
+  const cleanedTags = cleanTags(tags);
+  const existingHashtags = new Set(
+    (trimmedDesc.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((item) => item.toLowerCase())
+  );
+  const missingHashtags = formatTagsAsHashtags(
+    cleanedTags.filter((tag) => {
+      const token = toSingleHashtagToken(tag);
+      return token ? !existingHashtags.has(token.toLowerCase()) : false;
+    })
+  );
+  const keywordsLine = cleanedTags.join(', ');
 
-  if (!trimmedTitle) return descWithHashes;
-  if (!descWithHashes) return trimmedTitle;
-
-  const titleLower = trimmedTitle.toLowerCase();
-  if (descWithHashes.toLowerCase().startsWith(titleLower)) {
-    return descWithHashes;
+  const parts: string[] = [];
+  if (trimmedTitle) {
+    parts.push(trimmedTitle);
   }
-
-  return `${trimmedTitle}\n\n${descWithHashes}`;
+  if (trimmedDesc) {
+    if (
+      trimmedTitle &&
+      trimmedDesc.toLowerCase().startsWith(trimmedTitle.toLowerCase())
+    ) {
+      parts[0] = trimmedDesc;
+    } else {
+      parts.push(trimmedDesc);
+    }
+  }
+  if (missingHashtags) {
+    parts.push(missingHashtags);
+  }
+  if (keywordsLine) {
+    parts.push(keywordsLine);
+  }
+  return parts.join('\n\n');
 }
 
 export interface ApplyCommonDetailsParams {
@@ -161,8 +195,8 @@ export interface ApplyCommonDetailsResult {
 /**
  * Smart Common Content Copy All:
  * - YouTube: Title separately (first 100 chars), Description + mapped #hashtags, Tags (clean array).
- * - Facebook: Title separately (full title, validated up to 255 chars), Description (caption) + #hashtags.
- * - Instagram: Combined Caption = Title + Description + #hashtags (validated up to 2,200 chars).
+ * - Facebook: Title separately (full title, validated up to 255 chars), Description + Keywords combined in caption.
+ * - Instagram: Combined Caption = Title + Description + Hashtags + Keywords (validated up to 2,200 chars).
  * - When `respectManualEdits` is supplied, untouched fields auto-sync while manual edits remain preserved.
  *   When omitted (explicit Copy All click), all platform fields intentionally sync from Common Content.
  */
@@ -172,6 +206,10 @@ export function applyCommonDetailsCopyAll(
   const edits = params.respectManualEdits;
   const cleanedTags = cleanTags(params.commonTags);
   const mappedDescriptionWithTags = mergeDescriptionWithHashtags(
+    params.commonDescription,
+    cleanedTags
+  );
+  const mappedFacebookDescription = buildFacebookCombinedDescription(
     params.commonDescription,
     cleanedTags
   );
@@ -200,7 +238,7 @@ export function applyCommonDetailsCopyAll(
       title: edits?.facebookTitle ? params.facebook.title : params.commonTitle,
       caption: edits?.facebookCaption
         ? params.facebook.caption
-        : mappedDescriptionWithTags,
+        : mappedFacebookDescription,
       hashtags: [],
     },
     instagram: {

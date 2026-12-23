@@ -230,6 +230,11 @@ export function PublishingHistoryScreen({
   );
 
   const [cancellingJobId, setCancellingJobId] = useState<string | null>(null);
+  const [cancelDialog, setCancelDialog] = useState<{
+    step: 1 | 2;
+    job: PublishingJobRecord;
+  } | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [rescheduleTarget, setRescheduleTarget] = useState<PublishingJobRecord | null>(null);
   const [rescheduleDate, setRescheduleDate] = useState('');
   const [rescheduleTime, setRescheduleTime] = useState('');
@@ -252,21 +257,28 @@ export function PublishingHistoryScreen({
 
   // Lock background page scroll while any History modal/dialog is open on mobile.
   useEffect(() => {
-    const anyOpen = Boolean(selectedJob || rescheduleTarget || deleteDialog);
+    const anyOpen = Boolean(
+      selectedJob || rescheduleTarget || deleteDialog || cancelDialog
+    );
     if (!anyOpen || typeof document === 'undefined') return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = previousOverflow;
     };
-  }, [selectedJob, rescheduleTarget, deleteDialog]);
+  }, [selectedJob, rescheduleTarget, deleteDialog, cancelDialog]);
 
-  // Close topmost modal on Escape.
+  // Close topmost modal on Escape (never auto-dismiss or cancel the cancel-confirmation dialog).
   useEffect(() => {
-    const anyOpen = Boolean(selectedJob || rescheduleTarget || deleteDialog);
+    const anyOpen = Boolean(
+      selectedJob || rescheduleTarget || deleteDialog || cancelDialog
+    );
     if (!anyOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
+      if (cancelDialog) {
+        return;
+      }
       if (deleteDialog && !isDeletingHistory) {
         setDeleteDialog(null);
         setDeleteError(null);
@@ -278,7 +290,14 @@ export function PublishingHistoryScreen({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedJob, rescheduleTarget, deleteDialog, isDeletingHistory, isRescheduling]);
+  }, [
+    selectedJob,
+    rescheduleTarget,
+    deleteDialog,
+    cancelDialog,
+    isDeletingHistory,
+    isRescheduling,
+  ]);
 
   const openRescheduleModal = (job: PublishingJobRecord) => {
     const tz = job.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
@@ -466,22 +485,36 @@ export function PublishingHistoryScreen({
     }
   };
 
-  const handleCancelJob = async (job: PublishingJobRecord) => {
+  const openCancelConfirmation = (job: PublishingJobRecord) => {
     if (cancellingJobId) return;
-    setCancellingJobId(job.jobId);
+    setCancelError(null);
+    setCancelDialog({step: 1, job});
+  };
+
+  const handleConfirmCancelJob = async () => {
+    if (!cancelDialog || cancelDialog.step !== 2 || cancellingJobId) return;
+    const targetJob = cancelDialog.job;
+    setCancelError(null);
+    setCancellingJobId(targetJob.jobId);
     try {
-      const cancelled = await cancelPublishingJobViaBackend(job.jobId);
-      if (cancelled) {
-        onJobUpdated(cancelled);
-        if (selectedJob?.jobId === cancelled.jobId) {
-          setSelectedJob(cancelled);
-        }
-        onNotify('Scheduled publishing job cancelled. Publishing history preserved.');
+      const cancelled = await cancelPublishingJobViaBackend(targetJob.jobId);
+      if (!cancelled) {
+        throw new Error(
+          'Unable to confirm cancellation with the backend. Your scheduled post has not been cancelled.'
+        );
       }
+      onJobUpdated(cancelled);
+      if (selectedJob?.jobId === cancelled.jobId) {
+        setSelectedJob(cancelled);
+      }
+      setCancelDialog(null);
+      setCancelError(null);
+      onNotify('Scheduled publishing job cancelled. Publishing history preserved.');
     } catch (error) {
-      onNotify(
-        error instanceof Error ? error.message : 'Unable to cancel publishing job.'
-      );
+      const msg =
+        error instanceof Error ? error.message : 'Unable to cancel publishing job.';
+      setCancelError(msg);
+      onNotify(msg);
     } finally {
       setCancellingJobId(null);
     }
@@ -708,6 +741,8 @@ export function PublishingHistoryScreen({
                     <DeviceThumbnailImg
                       mediaId={job.thumbnailReference?.deviceMediaId}
                       userId={job.userId}
+                      videoMediaId={job.videoFileReference.deviceMediaId}
+                      videoFallbackUrl={job.videoFileReference.temporaryMediaUrl}
                       alt={displayTitle}
                       className="h-full w-full object-cover"
                       fallbackIconClassName="h-5 w-5 text-orange-300"
@@ -811,8 +846,9 @@ export function PublishingHistoryScreen({
                     {job.scheduledAt &&
                       (job.overallStatus === 'scheduled' ||
                         job.overallStatus === 'reminder_pending' ||
-                        job.platformStatuses.instagram === 'scheduled' ||
-                        job.platformStatuses.instagram === 'reminder_pending') && (
+                        Object.values(job.platformStatuses).some(
+                          (st) => st === 'scheduled' || st === 'reminder_pending'
+                        )) && (
                         <p className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2563EB]">
                           <CalendarClock className="h-3 w-3" aria-hidden="true" />
                           {job.overallStatus === 'reminder_pending' ? 'Reminder: ' : 'Scheduled: '}
@@ -900,7 +936,7 @@ export function PublishingHistoryScreen({
                     <button
                       type="button"
                       disabled={cancellingJobId === job.jobId}
-                      onClick={() => handleCancelJob(job)}
+                      onClick={() => openCancelConfirmation(job)}
                       className="h-9 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-50 cursor-pointer"
                     >
                       {cancellingJobId === job.jobId ? 'Cancelling...' : 'Cancel'}
@@ -1017,11 +1053,28 @@ export function PublishingHistoryScreen({
                         className="max-h-56 w-full rounded-xl bg-black object-contain"
                       />
                     </div>
-                  ) : deviceMediaState === 'missing' ? (
-                    <p className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-[11px] text-[#64748B]">
-                      Video binary is stored on device only. Publishing history and post links remain preserved.
-                    </p>
-                  ) : null}
+                  ) : (
+                    <div className="flex items-center gap-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                      <div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#0A162E]">
+                        <DeviceThumbnailImg
+                          mediaId={selectedJob.thumbnailReference?.deviceMediaId}
+                          userId={selectedJob.userId}
+                          videoMediaId={selectedJob.videoFileReference.deviceMediaId}
+                          videoFallbackUrl={selectedJob.videoFileReference.temporaryMediaUrl}
+                          alt={
+                            selectedJob.youtubeContent.title ||
+                            selectedJob.facebookContent.title ||
+                            selectedJob.videoFileReference.fileName
+                          }
+                          className="h-full w-full object-cover"
+                          fallbackIconClassName="h-5 w-5 text-orange-300"
+                        />
+                      </div>
+                      <p className="text-[11px] text-[#64748B]">
+                        Video binary is stored on device only. Publishing history and post links remain preserved.
+                      </p>
+                    </div>
+                  )}
 
                   <PublishStatusCard
                     job={selectedJob}
@@ -1101,7 +1154,9 @@ export function PublishingHistoryScreen({
                       id="reschedule-ig-modal-title"
                       className="font-display text-base font-extrabold text-[#0A162E]"
                     >
-                      Reschedule Instagram Reel
+                      {rescheduleTarget.instagramContent.enabled
+                        ? 'Reschedule Instagram Reel'
+                        : 'Reschedule Scheduled Post'}
                     </h2>
                     <p className="text-xs text-[#64748B]">
                       Update Date, Time (IST default), or HTTPS video URL
@@ -1342,6 +1397,201 @@ export function PublishingHistoryScreen({
           return typeof document !== 'undefined'
             ? createPortal(confirmModal, document.body)
             : confirmModal;
+        })()}
+
+      {/* Scheduled Post Double-Confirmation Cancel Dialog (no backdrop-click or Escape dismiss) */}
+      {cancelDialog &&
+        (() => {
+          const targetJob = cancelDialog.job;
+          const dialogTitle =
+            targetJob.youtubeContent.title ||
+            targetJob.facebookContent.title ||
+            targetJob.instagramContent.caption?.slice(0, 60) ||
+            targetJob.videoFileReference.fileName;
+          const activePlatforms = (['youtube', 'facebook', 'instagram'] as PlatformId[]).filter(
+            (pid) => targetJob.platformStatuses[pid] !== 'not_selected'
+          );
+          const isCancelling = cancellingJobId === targetJob.jobId;
+          const cancelModal = (
+            <div
+              className="fixed inset-0 z-[75] flex items-center justify-center overflow-hidden bg-[#020617]/82 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xs lg:pb-4"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="cancel-scheduled-modal-title"
+            >
+              <div className="flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-3xl bg-white text-[#0F172A] shadow-2xl">
+                <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-5 py-4">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                      <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0">
+                      <h2
+                        id="cancel-scheduled-modal-title"
+                        className="font-display text-base font-extrabold text-[#0A162E]"
+                      >
+                        {cancelDialog.step === 1
+                          ? 'Cancel Scheduled Post?'
+                          : 'Confirm Final Cancellation'}
+                      </h2>
+                      <p className="text-[11px] font-medium text-[#64748B]">
+                        {cancelDialog.step === 1
+                          ? 'Step 1 of 2 — Review post details'
+                          : 'Step 2 of 2 — Explicit confirmation required'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isCancelling}
+                    onClick={() => {
+                      setCancelDialog(null);
+                      setCancelError(null);
+                    }}
+                    aria-label="Close cancel confirmation dialog"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] disabled:opacity-50 cursor-pointer"
+                  >
+                    <X className="h-4.5 w-4.5" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-4">
+                  {/* Post preview card */}
+                  <div className="flex items-start gap-3 rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                    <div className="relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#0A162E]">
+                      <DeviceThumbnailImg
+                        mediaId={targetJob.thumbnailReference?.deviceMediaId}
+                        userId={targetJob.userId}
+                        videoMediaId={targetJob.videoFileReference.deviceMediaId}
+                        videoFallbackUrl={targetJob.videoFileReference.temporaryMediaUrl}
+                        alt={dialogTitle}
+                        className="h-full w-full object-cover"
+                        fallbackIconClassName="h-5 w-5 text-orange-300"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="line-clamp-2 font-display text-sm font-bold text-[#0A162E]">
+                        {dialogTitle}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {activePlatforms.map((pid) => (
+                          <span
+                            key={pid}
+                            className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-1.5 py-0.5 text-[10px] font-bold text-[#0A162E]"
+                          >
+                            <PlatformIcon platform={pid} size="sm" />
+                            <span>
+                              {pid === 'youtube'
+                                ? 'YouTube'
+                                : pid === 'facebook'
+                                  ? 'Facebook'
+                                  : 'Instagram'}
+                            </span>
+                          </span>
+                        ))}
+                      </div>
+                      {targetJob.scheduledAt && (
+                        <p className="inline-flex items-center gap-1 text-[11px] font-bold text-[#2563EB]">
+                          <CalendarClock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          {formatScheduledDateTime(
+                            targetJob.scheduledAt,
+                            targetJob.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  {cancelDialog.step === 1 ? (
+                    <div className="space-y-3">
+                      <p className="text-sm font-semibold leading-relaxed text-[#0A162E]">
+                        Are you sure you want to cancel this scheduled post?
+                      </p>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelError(null);
+                            setCancelDialog({step: 2, job: targetJob});
+                          }}
+                          className="h-10 w-full rounded-xl border border-rose-200 bg-rose-50 px-4 text-xs font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                        >
+                          Cancel Scheduled Post
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelDialog(null);
+                            setCancelError(null);
+                            openRescheduleModal(targetJob);
+                          }}
+                          className="btn-studio-navy inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                        >
+                          <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                          Reschedule Post
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCancelDialog(null);
+                            setCancelError(null);
+                          }}
+                          className="h-10 w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] cursor-pointer"
+                        >
+                          Close / Back
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium leading-relaxed text-rose-800">
+                        Please confirm a second time to permanently cancel this scheduled post. Your publishing history record will remain preserved as Cancelled.
+                      </p>
+                      {cancelError && (
+                        <p
+                          role="alert"
+                          className="rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700"
+                        >
+                          {cancelError}
+                        </p>
+                      )}
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          disabled={isCancelling}
+                          onClick={() => void handleConfirmCancelJob()}
+                          className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+                        >
+                          {isCancelling ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                              Cancelling...
+                            </>
+                          ) : (
+                            'Confirm Cancel Post'
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isCancelling}
+                          onClick={() => {
+                            setCancelError(null);
+                            setCancelDialog({step: 1, job: targetJob});
+                          }}
+                          className="h-10 w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] disabled:opacity-60 cursor-pointer"
+                        >
+                          Back / Keep Scheduled
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+          return typeof document !== 'undefined'
+            ? createPortal(cancelModal, document.body)
+            : cancelModal;
         })()}
     </div>
   );

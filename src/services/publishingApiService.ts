@@ -2051,7 +2051,25 @@ export async function submitPublishingJobToBackendOrHonestLocal(
       }
     }
 
-    return igJob;
+    return {
+      ...igJob,
+      videoFileReference: {
+        ...igJob.videoFileReference,
+        deviceMediaId:
+          igJob.videoFileReference.deviceMediaId ??
+          params.videoFileReference.deviceMediaId ??
+          null,
+      },
+      thumbnailReference: igJob.thumbnailReference
+        ? {
+            ...igJob.thumbnailReference,
+            deviceMediaId:
+              igJob.thumbnailReference.deviceMediaId ??
+              params.thumbnailReference?.deviceMediaId ??
+              null,
+          }
+        : params.thumbnailReference ?? null,
+    };
   };
 
   if (baseUrl && idToken) {
@@ -2152,9 +2170,22 @@ export async function submitPublishingJobToBackendOrHonestLocal(
               ...unifiedJob,
               videoFileReference: {
                 ...unifiedJob.videoFileReference,
+                deviceMediaId:
+                  unifiedJob.videoFileReference.deviceMediaId ??
+                  params.videoFileReference.deviceMediaId ??
+                  null,
                 ...(stagedResult.objectKey ? {r2ObjectKey: stagedResult.objectKey} : {}),
                 ...(stagedResult.bucketName ? {r2BucketName: stagedResult.bucketName} : {}),
               },
+              thumbnailReference: unifiedJob.thumbnailReference
+                ? {
+                    ...unifiedJob.thumbnailReference,
+                    deviceMediaId:
+                      unifiedJob.thumbnailReference.deviceMediaId ??
+                      params.thumbnailReference?.deviceMediaId ??
+                      null,
+                  }
+                : params.thumbnailReference ?? null,
             };
           }
         } catch (stageError) {
@@ -2163,7 +2194,25 @@ export async function submitPublishingJobToBackendOrHonestLocal(
         }
       }
 
-      return unifiedJob;
+      return {
+        ...unifiedJob,
+        videoFileReference: {
+          ...unifiedJob.videoFileReference,
+          deviceMediaId:
+            unifiedJob.videoFileReference.deviceMediaId ??
+            params.videoFileReference.deviceMediaId ??
+            null,
+        },
+        thumbnailReference: unifiedJob.thumbnailReference
+          ? {
+              ...unifiedJob.thumbnailReference,
+              deviceMediaId:
+                unifiedJob.thumbnailReference.deviceMediaId ??
+                params.thumbnailReference?.deviceMediaId ??
+                null,
+            }
+          : params.thumbnailReference ?? null,
+      };
     }
 
     if (isInstagramScheduledPublish && hasYouTubeOrFacebook) {

@@ -1,4 +1,4 @@
-import {ChangeEvent, useState} from 'react';
+import {ChangeEvent, useEffect, useState} from 'react';
 import {
   CheckCircle2,
   Film,
@@ -59,6 +59,11 @@ export function VideoThumbnailPicker({
   const [videoStorageNote, setVideoStorageNote] = useState<string | null>(null);
   const [thumbStorageNote, setThumbStorageNote] = useState<string | null>(null);
   const [showInlinePlayer, setShowInlinePlayer] = useState(false);
+  const [videoPreviewFailed, setVideoPreviewFailed] = useState(false);
+
+  useEffect(() => {
+    setVideoPreviewFailed(false);
+  }, [video?.previewObjectUrl]);
 
   const handleVideoChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -243,19 +248,38 @@ export function VideoThumbnailPicker({
                       isShort ? 'h-14 w-11' : 'h-13 w-24'
                     }`}
                   >
-                    {thumbnail ? (
-                      <img
-                        src={thumbnail.previewObjectUrl}
-                        alt="Video preview cover"
+                    {!videoPreviewFailed ? (
+                      <video
+                        key={video.previewObjectUrl}
+                        src={
+                          video.previewObjectUrl.includes('#')
+                            ? video.previewObjectUrl
+                            : `${video.previewObjectUrl}#t=0.1`
+                        }
+                        muted
+                        playsInline
+                        preload="metadata"
+                        onLoadedMetadata={(e) => {
+                          const el = e.currentTarget;
+                          if (el.readyState >= 1 && el.currentTime === 0) {
+                            try {
+                              el.currentTime = Math.min(0.1, (el.duration || 1) / 2);
+                            } catch {
+                              // Ignore seek errors on streaming/restricted codecs
+                            }
+                          }
+                        }}
+                        onError={() => setVideoPreviewFailed(true)}
                         className="h-full w-full object-cover"
                       />
                     ) : (
-                      <video
-                        src={video.previewObjectUrl}
-                        muted
-                        preload="metadata"
-                        className="h-full w-full object-cover"
-                      />
+                      <span className="flex h-full w-full items-center justify-center text-slate-300">
+                        {isShort ? (
+                          <Smartphone className="h-5 w-5 text-[#FFA624]" aria-hidden="true" />
+                        ) : (
+                          <Film className="h-5 w-5 text-[#FFA624]" aria-hidden="true" />
+                        )}
+                      </span>
                     )}
                     <span className="absolute inset-0 flex items-center justify-center bg-black/35 group-hover:bg-black/50">
                       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white ring-1 ring-white/40">
@@ -345,17 +369,11 @@ export function VideoThumbnailPicker({
           </div>
 
           <div className="mt-2 flex items-center justify-between gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (video && onRequestPreviewVideo) {
-                  onRequestPreviewVideo();
-                }
-              }}
-              aria-label={video ? 'Preview cover with video' : 'Thumbnail preview slot'}
+            <div
+              aria-label={thumbnail ? 'Selected thumbnail cover preview' : 'No custom thumbnail selected'}
               className={`relative shrink-0 overflow-hidden rounded-lg border border-white/25 bg-[#081229] shadow-[0_4px_14px_rgba(0,0,0,0.45)] ${
-                isShort ? 'h-12 w-12 sm:h-13 sm:w-13' : 'h-12 w-28 sm:h-13 sm:w-36'
-              } ${video ? 'cursor-pointer' : 'cursor-default'}`}
+                isShort ? 'h-14 w-11 sm:h-15 sm:w-12' : 'h-12 w-24 sm:h-13 sm:w-28'
+              }`}
             >
               {thumbnail ? (
                 <img
@@ -363,30 +381,15 @@ export function VideoThumbnailPicker({
                   alt="Selected custom thumbnail preview"
                   className="h-full w-full object-cover"
                 />
-              ) : video ? (
-                <video
-                  src={video.previewObjectUrl}
-                  muted
-                  preload="metadata"
-                  className="h-full w-full object-cover"
-                />
               ) : (
-                <img
-                  src={
-                    isShort
-                      ? '/src/assets/images/broadcast_talk_desk_1796795143829.jpg'
-                      : '/src/assets/images/cinema_grading_suite_1796795141617.jpg'
-                  }
-                  alt="Thumbnail placeholder preview"
-                  className="h-full w-full object-cover opacity-85"
-                />
+                <div className="flex h-full w-full flex-col items-center justify-center gap-0.5 text-slate-400">
+                  <Image className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                  <span className="text-[9px] font-semibold leading-none">
+                    No cover
+                  </span>
+                </div>
               )}
-              <span className="absolute inset-0 flex items-center justify-center bg-black/28">
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-white ring-1 ring-white/40 shadow">
-                  <Play className="h-3 w-3 fill-current ml-0.5" aria-hidden="true" />
-                </span>
-              </span>
-            </button>
+            </div>
 
             <div className="flex items-center gap-2 shrink-0 ml-auto">
               <label className="publish-mock-upload-btn inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-xs font-bold whitespace-nowrap sm:h-9 sm:px-4">

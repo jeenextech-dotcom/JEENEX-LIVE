@@ -13,6 +13,7 @@ import {
   FileText,
   Pencil,
   Rocket,
+  RotateCcw,
   Save,
   Send,
   ShieldAlert,
@@ -108,6 +109,9 @@ interface UploadStudioFormProps {
   validationError: string | null;
   onPublishAll: () => void;
   onSaveDraft: () => void;
+  hasDraftContent?: boolean;
+  draftAutoSavedAtMs?: number | null;
+  onClearDraft?: () => void;
   onNavigate: (screen: AppScreen) => void;
   onOpenConnectFlow: (platform: PlatformAccount) => void;
   onNotify: (msg: string) => void;
@@ -185,6 +189,9 @@ export function UploadStudioForm({
   validationError,
   onPublishAll,
   onSaveDraft,
+  hasDraftContent = false,
+  draftAutoSavedAtMs = null,
+  onClearDraft,
   onNavigate,
   onOpenConnectFlow,
   onNotify,
@@ -212,6 +219,7 @@ export function UploadStudioForm({
   const [draftInstagram, setDraftInstagram] = useState<InstagramContentPayload>(instagram);
   const [draftYtPendingTag, setDraftYtPendingTag] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [clearDraftConfirmOpen, setClearDraftConfirmOpen] = useState(false);
 
   useEffect(() => {
     if (!editModalOpen) return;
@@ -470,6 +478,31 @@ export function UploadStudioForm({
           </div>
         </div>
       </section>
+
+      {onClearDraft && hasDraftContent && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2 text-xs">
+          <div className="inline-flex items-center gap-1.5 font-medium text-[#475569]">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#16A34A]" aria-hidden="true" />
+            <span>
+              {draftAutoSavedAtMs
+                ? `Draft auto-saved · ${new Date(draftAutoSavedAtMs).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : 'Draft auto-save active'}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={() => setClearDraftConfirmOpen(true)}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 text-[11px] font-bold text-[#0A162E] hover:bg-slate-100 disabled:opacity-50 cursor-pointer"
+          >
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>New Draft</span>
+          </button>
+        </div>
+      )}
 
       {isShort && shortsWarnings.length > 0 && (
         <div
@@ -1435,53 +1468,103 @@ export function UploadStudioForm({
       />
 
       {/* Video Preview Modal */}
-      {previewOpen && video && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Upload video preview"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#0A162E]/80 p-4 backdrop-blur-xs"
-        >
-          <div className="w-full max-w-lg rounded-2xl bg-white p-4 text-[#0F172A] shadow-2xl space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="truncate font-display text-sm font-bold text-[#0A162E]">
-                Video Preview
-              </h3>
-              <button
-                type="button"
-                onClick={() => setPreviewOpen(false)}
-                aria-label="Close preview"
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#0A162E] cursor-pointer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
+      {previewOpen &&
+        video &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Upload video preview"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0A162E]/80 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur-xs"
+          >
+            <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-4 text-[#0F172A] shadow-2xl space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="truncate font-display text-sm font-bold text-[#0A162E]">
+                  Video Preview
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPreviewOpen(false)}
+                  aria-label="Close preview"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-[#0A162E] cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
 
-            <div className="overflow-hidden rounded-xl bg-black">
-              <video
-                src={video.previewObjectUrl}
-                poster={thumbnail?.previewObjectUrl}
-                controls
-                autoPlay
-                playsInline
-                className={`w-full bg-black ${
-                  isShort ? 'mx-auto max-h-[360px] object-contain' : 'aspect-video object-contain'
-                }`}
-              />
-            </div>
+              <div className="overflow-hidden rounded-xl bg-black">
+                <video
+                  src={video.previewObjectUrl}
+                  poster={thumbnail?.previewObjectUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  preload="metadata"
+                  className={`w-full bg-black ${
+                    isShort ? 'mx-auto max-h-[55dvh] object-contain' : 'aspect-video object-contain'
+                  }`}
+                />
+              </div>
 
-            <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 text-xs space-y-1">
-              <p className="font-bold text-[#0A162E]">
-                {commonTitle || video.reference.fileName}
-              </p>
-              <p className="text-[11px] text-slate-600 tabular-nums">
-                {formatDurationLabel(video.reference.durationSeconds)} ·{' '}
-                {formatFileSize(video.reference.fileSizeBytes)}
-              </p>
+              <div className="rounded-xl border border-slate-200 bg-[#F8FAFC] p-3 text-xs space-y-1">
+                <p className="font-bold text-[#0A162E]">
+                  {commonTitle || video.reference.fileName}
+                </p>
+                <p className="text-[11px] text-slate-600 tabular-nums">
+                  {formatDurationLabel(video.reference.durationSeconds)} ·{' '}
+                  {formatFileSize(video.reference.fileSizeBytes)}
+                </p>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
+
+      {clearDraftConfirmOpen &&
+        onClearDraft &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-[#020617]/80 px-4 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[calc(68px+env(safe-area-inset-bottom)+0.75rem)] backdrop-blur-xs lg:pb-4"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="clear-draft-modal-title"
+          >
+            <div className="w-full max-w-md rounded-3xl bg-white p-5 text-[#0F172A] shadow-2xl space-y-4">
+              <div className="space-y-1">
+                <h2
+                  id="clear-draft-modal-title"
+                  className="font-display text-base font-extrabold text-[#0A162E]"
+                >
+                  Clear Draft &amp; Start New?
+                </h2>
+                <p className="text-xs leading-relaxed text-[#475569]">
+                  This will remove your auto-saved draft text, selected media, and schedule settings from this upload form. Scheduled posts already in History will not be affected.
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setClearDraftConfirmOpen(false)}
+                  className="h-10 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-3 text-xs font-bold text-[#0A162E] hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  Keep Draft
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearDraftConfirmOpen(false);
+                    onClearDraft();
+                  }}
+                  className="h-10 flex-1 rounded-xl bg-rose-600 px-3 text-xs font-bold text-white hover:bg-rose-700 cursor-pointer"
+                >
+                  Clear &amp; Start New
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

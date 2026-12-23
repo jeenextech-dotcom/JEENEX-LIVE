@@ -101,16 +101,19 @@ test('Smart Copy All distributes YouTube (100 char title + desc/#tags), Facebook
   assert.deepEqual(copied.youtube.tags, commonTags);
   assert.deepEqual(copied.youtube.hashtags, []);
 
-  // Facebook receives title separately and description + hashtags in caption
+  // Facebook receives title separately and Description + Keywords combined in caption
   assert.equal(copied.facebook.title, titleOver100Chars);
-  assert.match(copied.facebook.caption, /Homemade paneer curry step-by-step recipe/);
-  assert.match(copied.facebook.caption, /#PaneerRecipe #HealthyRecipe #DesiFood/);
+  assert.equal(
+    copied.facebook.caption,
+    `${commonDescription}\n\nPaneer Recipe, Healthy Recipe, Desi Food`
+  );
   assert.deepEqual(copied.facebook.hashtags, []);
 
-  // Instagram receives Title + Description + Hashtags cleanly merged in Caption
-  assert.ok(copied.instagram.caption.startsWith(titleOver100Chars));
-  assert.match(copied.instagram.caption, /Homemade paneer curry step-by-step recipe/);
-  assert.match(copied.instagram.caption, /#PaneerRecipe #HealthyRecipe #DesiFood/);
+  // Instagram receives Title + Description + Hashtags + Keywords in exact order in Caption
+  assert.equal(
+    copied.instagram.caption,
+    `${titleOver100Chars}\n\n${commonDescription}\n\n#PaneerRecipe #HealthyRecipe #DesiFood\n\nPaneer Recipe, Healthy Recipe, Desi Food`
+  );
   assert.deepEqual(copied.instagram.hashtags, []);
 });
 

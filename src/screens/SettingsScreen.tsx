@@ -14,6 +14,7 @@ import {
   User,
 } from 'lucide-react';
 import {JeenexLogo, PlatformIcon} from '../components/BrandLogo';
+import {SafeAvatarImg} from '../components/SafeAvatarImg';
 import {
   resendCustomerVerificationEmail,
   sendCustomerPasswordReset,
@@ -200,17 +201,16 @@ export function SettingsScreen({
         />
         <div className="relative z-10 flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            {user.avatarUrl ? (
-              <img
-                src={user.avatarUrl}
-                alt={user.name}
-                className="h-12 w-12 shrink-0 rounded-2xl object-cover ring-2 ring-[#FF8533]/65 shadow-[0_0_20px_rgba(255,106,0,0.45)]"
-              />
-            ) : (
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-lg font-extrabold text-white shadow-[0_0_22px_rgba(255,106,0,0.48)]">
-                {user.name.charAt(0).toUpperCase() || 'J'}
-              </span>
-            )}
+            <SafeAvatarImg
+              src={user.avatarUrl}
+              alt={user.name}
+              className="h-12 w-12 shrink-0 rounded-2xl object-cover ring-2 ring-[#FF8533]/65 shadow-[0_0_20px_rgba(255,106,0,0.45)]"
+              fallback={
+                <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FF8533] to-[#FF4D00] text-lg font-extrabold text-white shadow-[0_0_22px_rgba(255,106,0,0.48)]">
+                  {user.name.charAt(0).toUpperCase() || 'J'}
+                </span>
+              }
+            />
             <div className="min-w-0">
               <h2 className="truncate font-display text-xl font-extrabold text-white">
                 {user.name || 'Creator Account'}
@@ -413,11 +413,12 @@ export function SettingsScreen({
                   className="flex flex-wrap items-center justify-between gap-3 py-3.5"
                 >
                   <div className="flex items-center gap-3 min-w-0">
-                    {p.profilePictureUrl && isConnected ? (
-                      <img
+                    {isConnected ? (
+                      <SafeAvatarImg
                         src={p.profilePictureUrl}
                         alt={p.accountHandle}
                         className="h-10 w-10 rounded-full object-cover border border-[#E2E8F0] shrink-0 bg-[#F8FAFC]"
+                        fallback={<PlatformIcon platform={id} size="sm" />}
                       />
                     ) : (
                       <PlatformIcon platform={id} size="sm" />

@@ -6,6 +6,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import {PlatformIcon} from '../components/BrandLogo';
+import {SafeAvatarImg} from '../components/SafeAvatarImg';
 import type {PlatformAccount, PlatformId} from '../types/app';
 
 interface PlatformConnectionsScreenProps {
@@ -121,11 +122,12 @@ export function PlatformConnectionsScreen({
             >
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
-                  {item.profilePictureUrl && isConnected ? (
-                    <img
+                  {isConnected ? (
+                    <SafeAvatarImg
                       src={item.profilePictureUrl}
                       alt={item.accountHandle}
                       className="h-11 w-11 rounded-xl object-cover border border-[#E2E8F0] shrink-0 bg-[#F8FAFC]"
+                      fallback={<PlatformIcon platform={item.id} size="md" />}
                     />
                   ) : (
                     <PlatformIcon platform={item.id} size="md" />
