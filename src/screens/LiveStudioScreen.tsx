@@ -1,4 +1,5 @@
 import {ChangeEvent, useEffect, useRef, useState} from 'react';
+import {createPortal} from 'react-dom';
 import {
   AlertCircle,
   Camera,
@@ -130,6 +131,15 @@ export function LiveStudioScreen({
       window.removeEventListener('orientationchange', updateViewport);
     };
   }, []);
+
+  useEffect(() => {
+    if (!confirmOpen || typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [confirmOpen]);
 
   const isInstagramLiveBlocked = Boolean(
     eligibility && !eligibility.platforms.instagram.eligible
@@ -363,7 +373,10 @@ export function LiveStudioScreen({
                         <div className="h-full w-full rounded-xl border-2 border-amber-400/85 relative flex items-center justify-center">
                           {isPortrait && (
                             <div className="h-[92%] w-[34%] min-w-[115px] rounded-xl border-2 border-dashed border-white/90 bg-black/15 flex flex-col items-center justify-center px-2 text-center shadow-inner">
-                              <span className="rounded-full bg-[#E53935] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-white mb-1.5">
+                              <span
+                                aria-hidden="true"
+                                className="select-none rounded border border-white/40 bg-[#040B1D]/75 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white/95 mb-1.5"
+                              >
                                 LIVE
                               </span>
                               <p className="font-display text-xs font-extrabold text-white leading-tight">
@@ -987,111 +1000,123 @@ export function LiveStudioScreen({
         </div>
       </div>
 
-      {/* Confirmation Modal Before Starting Real Broadcast */}
-      {confirmOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-[#020617]/78 p-0 backdrop-blur-sm sm:items-center sm:p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="start-live-modal-title"
-        >
-          <div className="studio-glass w-full max-w-md rounded-t-3xl p-6 text-[#0F172A] shadow-2xl sm:rounded-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <h2
-                  id="start-live-modal-title"
-                  className="font-display text-lg font-bold text-[#0A162E]"
+      {/* Confirmation Modal Before Starting Real Broadcast (Portaled above nav & safe areas) */}
+      {confirmOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[70] flex items-end justify-center overflow-hidden bg-[#020617]/82 p-0 pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-sm sm:items-center sm:p-4 max-lg:landscape:items-center max-lg:landscape:pt-[max(0.5rem,env(safe-area-inset-top))] max-lg:landscape:pb-[max(0.5rem,env(safe-area-inset-bottom))] max-lg:landscape:pl-[max(0.75rem,env(safe-area-inset-left))] max-lg:landscape:pr-[max(0.75rem,env(safe-area-inset-right))]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="start-live-modal-title"
+          >
+            <div className="studio-glass flex w-full max-w-md flex-col overflow-hidden rounded-t-3xl text-[#0F172A] shadow-2xl max-h-[calc(100dvh-0.75rem-env(safe-area-inset-top))] sm:rounded-2xl sm:max-h-[calc(100dvh-2rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-lg:landscape:max-w-xl max-lg:landscape:rounded-2xl max-lg:landscape:max-h-[calc(100dvh-1rem-env(safe-area-inset-top)-env(safe-area-inset-bottom))]">
+              {/* Sticky Modal Header */}
+              <div className="shrink-0 flex items-start justify-between gap-3 border-b border-[#E2E8F0] px-5 pt-5 pb-3.5 max-lg:landscape:px-4 max-lg:landscape:py-2.5">
+                <div className="min-w-0">
+                  <h2
+                    id="start-live-modal-title"
+                    className="font-display text-lg font-bold text-[#0A162E] max-lg:landscape:text-base"
+                  >
+                    Confirm Live Broadcast
+                  </h2>
+                  <p className="mt-0.5 text-xs text-[#64748B] max-lg:landscape:text-[11px]">
+                    Real broadcasts will be created on selected connected platforms
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => setConfirmOpen(false)}
+                  aria-label="Cancel broadcast start"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-slate-100 hover:text-[#0A162E] disabled:opacity-50 cursor-pointer max-lg:landscape:h-9 max-lg:landscape:w-9"
                 >
-                  Confirm Live Broadcast
-                </h2>
-                <p className="mt-0.5 text-xs text-[#64748B]">
-                  Real broadcasts will be created on selected connected platforms
-                </p>
+                  <X className="h-5 w-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                disabled={isStarting}
-                onClick={() => setConfirmOpen(false)}
-                aria-label="Cancel broadcast start"
-                className="flex h-10 w-10 items-center justify-center rounded-xl text-[#64748B] hover:bg-slate-100 hover:text-[#0A162E] disabled:opacity-50 cursor-pointer"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
 
-            <div className="mt-4 space-y-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#475569]">
-              <p>
-                <span className="font-semibold text-[#0A162E]">Title:</span>{' '}
-                {config.title}
-              </p>
-              <p>
-                <span className="font-semibold text-[#0A162E]">Stream Setup:</span>{' '}
-                {config.aspectRatio === '9:16' ? '9:16 Portrait' : '16:9 Landscape'} ·{' '}
-                {config.resolution} · {config.quality} ·{' '}
-                {config.micEnabled ? 'Mic ON' : 'Mic OFF'} ·{' '}
-                {config.cameraEnabled ? 'Camera ON' : 'Camera OFF'}
-              </p>
-              {config.liveThumbnail && (
-                <div className="flex items-center gap-2.5 pt-1">
-                  <img
-                    src={config.liveThumbnail.previewObjectUrl}
-                    alt="Live broadcast thumbnail preview"
-                    className="h-10 w-16 rounded-md object-cover bg-slate-200 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <p className="font-semibold text-[#0A162E]">Live Thumbnail Ready</p>
-                    <p className="truncate text-[11px] text-[#64748B]">
-                      {config.liveThumbnail.reference.fileName}
-                    </p>
+              {/* Scrollable Confirmation Details */}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4 max-lg:landscape:px-4 max-lg:landscape:py-2.5">
+                <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#475569] max-lg:landscape:grid max-lg:landscape:grid-cols-2 max-lg:landscape:gap-x-4 max-lg:landscape:gap-y-2 max-lg:landscape:space-y-0 max-lg:landscape:p-3">
+                  <p className="break-words">
+                    <span className="font-semibold text-[#0A162E]">Title:</span>{' '}
+                    {config.title}
+                  </p>
+                  <p className="break-words">
+                    <span className="font-semibold text-[#0A162E]">Stream Setup:</span>{' '}
+                    {config.aspectRatio === '9:16' ? '9:16 Portrait' : '16:9 Landscape'} ·{' '}
+                    {config.resolution} · {config.quality} ·{' '}
+                    {config.micEnabled ? 'Mic ON' : 'Mic OFF'} ·{' '}
+                    {config.cameraEnabled ? 'Camera ON' : 'Camera OFF'}
+                  </p>
+                  {config.liveThumbnail && (
+                    <div className="flex items-center gap-2.5 pt-1 max-lg:landscape:pt-0.5">
+                      <img
+                        src={config.liveThumbnail.previewObjectUrl}
+                        alt="Live broadcast thumbnail preview"
+                        className="h-10 w-16 rounded-md object-cover bg-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-[#0A162E]">Live Thumbnail Ready</p>
+                        <p className="truncate text-[11px] text-[#64748B]">
+                          {config.liveThumbnail.reference.fileName}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1 max-lg:landscape:pt-0.5">
+                    <span className="font-semibold text-[#0A162E]">Targets:</span>
+                    {PLATFORM_IDS.filter(
+                      (id) =>
+                        config.selectedPlatforms[id] &&
+                        platforms[id].status === 'connected' &&
+                        !(id === 'instagram' && isInstagramLiveBlocked)
+                    ).map((id) => (
+                      <span
+                        key={id}
+                        className="inline-flex items-center gap-1 font-medium text-emerald-700"
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        {platforms[id].name}
+                      </span>
+                    ))}
                   </div>
                 </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <span className="font-semibold text-[#0A162E]">Targets:</span>
-                {PLATFORM_IDS.filter(
-                  (id) =>
-                    config.selectedPlatforms[id] &&
-                    platforms[id].status === 'connected' &&
-                    !(id === 'instagram' && isInstagramLiveBlocked)
-                ).map((id) => (
-                  <span key={id} className="inline-flex items-center gap-1 font-medium text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    {platforms[id].name}
-                  </span>
-                ))}
+
+                {startError && (
+                  <div
+                    role="alert"
+                    className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700 max-lg:landscape:mt-2"
+                  >
+                    {startError}
+                  </div>
+                )}
+              </div>
+
+              {/* Sticky Action Footer — always visible above bottom nav and safe area */}
+              <div className="shrink-0 flex items-center gap-3 border-t border-[#E2E8F0] bg-white/95 px-5 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:pb-4 max-lg:landscape:px-4 max-lg:landscape:py-2.5 max-lg:landscape:pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+                <button
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => setConfirmOpen(false)}
+                  className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer max-lg:landscape:h-10"
+                >
+                  Review Setup
+                </button>
+                <button
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => void handleConfirmGoLive()}
+                  className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#E53935] to-[#FF4B47] px-4 text-sm font-bold text-white shadow-md hover:brightness-110 disabled:opacity-60 cursor-pointer whitespace-nowrap max-lg:landscape:h-10"
+                >
+                  <Radio className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {isStarting ? 'Starting Live...' : 'Start Live'}
+                </button>
               </div>
             </div>
-
-            {startError && (
-              <div
-                role="alert"
-                className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700"
-              >
-                {startError}
-              </div>
-            )}
-
-            <div className="mt-5 flex items-center gap-3">
-              <button
-                type="button"
-                disabled={isStarting}
-                onClick={() => setConfirmOpen(false)}
-                className="h-11 flex-1 rounded-xl border border-[#CBD5E1] bg-white text-sm font-semibold text-[#0A162E] hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-              >
-                Review Setup
-              </button>
-              <button
-                type="button"
-                disabled={isStarting}
-                onClick={() => void handleConfirmGoLive()}
-                className="h-11 flex-1 rounded-xl bg-gradient-to-r from-[#E53935] to-[#FF4B47] text-sm font-bold text-white shadow-md hover:brightness-110 disabled:opacity-60 cursor-pointer"
-              >
-                {isStarting ? 'Starting Live...' : 'Confirm & Go Live'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
