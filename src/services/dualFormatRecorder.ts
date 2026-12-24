@@ -256,7 +256,6 @@ export function createDualFormatRecorderController(params: {
     typeof HTMLCanvasElement !== 'undefined' &&
     typeof HTMLCanvasElement.prototype.captureStream === 'function';
 
-  let facing = params.initialFacing;
   let cameraEnabled = params.initialCameraEnabled;
   let active = true;
   let finalized = false;
@@ -334,13 +333,8 @@ export function createDualFormatRecorderController(params: {
           const dx = (w - drawW) / 2;
           const dy = (h - drawH) / 2;
 
-          ctx.save();
-          if (facing === 'front') {
-            ctx.translate(w, 0);
-            ctx.scale(-1, 1);
-          }
+          // Draw unmirrored so recorded text and signage remain readable (preview stays mirrored in UI).
           ctx.drawImage(hiddenVideo, dx, dy, drawW, drawH);
-          ctx.restore();
 
           if (!capturedThumbnailDataUrl) {
             captureThumbnailFrame();
@@ -452,8 +446,8 @@ export function createDualFormatRecorderController(params: {
     isActive: () => active,
     getCapability: () => capability,
     getThumbnailDataUrl: () => capturedThumbnailDataUrl,
-    setFacing: (nextFacing) => {
-      facing = nextFacing;
+    setFacing: () => {
+      // Orientation mirroring is preview-only so recorded 16:9 text/signage stays readable.
     },
     setCameraEnabled: (enabled) => {
       cameraEnabled = enabled;

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -12,6 +14,7 @@ import {
   detectDualRecordingCapability,
   isCameraInPortraitOrientation,
 } from '../src/services/dualFormatRecorder.ts';
+import {createLiveCompositeController} from '../src/services/liveMediaCapture.ts';
 import {
   deleteRecording,
   getRecordingBlob,
@@ -591,4 +594,142 @@ test('ActiveBroadcastScreen, LiveCompletedScreen, and RecordingsScreen render Du
   assert.match(recordingsHtml, /Full Video Saved: 16:9 \(Landscape\)/);
   // Before a saved video blob is finalized & loaded, Download (16:9) button must NOT appear
   assert.doesNotMatch(recordingsHtml, /Download \(16:9\)/);
+});
+
+test('flipCamera preserves 16:9 capture constraints when Dual Format captureAspectRatio is 16:9 (including fallback)', async () => {
+  const originalNavigator = globalThis.navigator;
+  const capturedConstraints: MediaStreamConstraints[] = [];
+  let callIndex = 0;
+
+  const makeMockTrack = (id: string) =>
+    ({
+      id,
+      kind: 'video',
+      enabled: true,
+      readyState: 'live',
+      getSettings: () => ({deviceId: id, width: 1920, height: 1080}),
+      stop: () => undefined,
+    }) as unknown as MediaStreamTrack;
+
+  const makeMockStream = (track: MediaStreamTrack) =>
+    ({
+      tracks: [track],
+      getVideoTracks() {
+        return this.tracks;
+      },
+      getAudioTracks: () => [],
+      getTracks() {
+        return this.tracks;
+      },
+      removeTrack(t: MediaStreamTrack) {
+        this.tracks = this.tracks.filter((item: MediaStreamTrack) => item !== t);
+      },
+      addTrack(t: MediaStreamTrack) {
+        this.tracks.push(t);
+      },
+    }) as unknown as MediaStream;
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: {
+      mediaDevices: {
+        enumerateDevices: async () => [
+          {kind: 'videoinput', deviceId: 'cam_front'},
+          {kind: 'videoinput', deviceId: 'cam_back'},
+        ],
+        getUserMedia: async (constraints: MediaStreamConstraints) => {
+          capturedConstraints.push(constraints);
+          callIndex += 1;
+          // Fail the first exact facingMode call to also verify the fallback branch preserves aspectRatio
+          if (callIndex === 1) {
+            throw new Error('exact facingMode not supported');
+          }
+          return makeMockStream(makeMockTrack(`cam_${callIndex}`));
+        },
+      },
+    },
+  });
+
+  try {
+    const dualSourceStream = makeMockStream(makeMockTrack('cam_front'));
+    const dualController = createLiveCompositeController({
+      sourceStream: dualSourceStream,
+      resolution: '1080p',
+      aspectRatio: '9:16',
+      captureAspectRatio: '16:9',
+      initialState: {
+        cameraEnabled: true,
+        micEnabled: true,
+        facing: 'front',
+        overlayEnabled: false,
+        overlayText: '',
+        captionEnabled: false,
+        captionText: '',
+        captionLanguage: 'en',
+        captionTextSize: 'md',
+        captionStyle: 'orange',
+      },
+    });
+
+    await dualController.flipCamera('back');
+    assert.equal(capturedConstraints.length, 2);
+    for (const c of capturedConstraints) {
+      const video = c.video as MediaTrackConstraints;
+      assert.deepEqual(video.width, {ideal: 1920});
+      assert.deepEqual(video.height, {ideal: 1080});
+      assert.deepEqual(video.aspectRatio, {ideal: 16 / 9});
+    }
+
+    // Without captureAspectRatio (Dual Format OFF), existing 9:16 flip behavior is preserved
+    capturedConstraints.length = 0;
+    const standardStream = makeMockStream(makeMockTrack('cam_front'));
+    const standardController = createLiveCompositeController({
+      sourceStream: standardStream,
+      resolution: '1080p',
+      aspectRatio: '9:16',
+      initialState: {
+        cameraEnabled: true,
+        micEnabled: true,
+        facing: 'front',
+        overlayEnabled: false,
+        overlayText: '',
+        captionEnabled: false,
+        captionText: '',
+        captionLanguage: 'en',
+        captionTextSize: 'md',
+        captionStyle: 'orange',
+      },
+    });
+
+    await standardController.flipCamera('back');
+    const standardVideo = capturedConstraints[0]?.video as MediaTrackConstraints;
+    assert.deepEqual(standardVideo.width, {ideal: 1080});
+    assert.deepEqual(standardVideo.height, {ideal: 1920});
+    assert.deepEqual(standardVideo.aspectRatio, {ideal: 9 / 16});
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: originalNavigator,
+    });
+  }
+});
+
+test('dualFormatRecorder does not mirror recorded 16:9 canvas frames while UI preview keeps front mirror', () => {
+  const recorderSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/dualFormatRecorder.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(recorderSrc, /scale\(-1,\s*1\)/);
+
+  const studioSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/screens/LiveStudioScreen.tsx'),
+    'utf8'
+  );
+  assert.match(studioSrc, /config\.cameraFacing === 'front' \? '-scale-x-100' : ''/);
+
+  const broadcastSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/screens/ActiveBroadcastScreen.tsx'),
+    'utf8'
+  );
+  assert.match(broadcastSrc, /config\.cameraFacing === 'front' \? '-scale-x-100' : ''/);
 });

@@ -1786,6 +1786,9 @@ export default function App() {
         sourceStream: stream,
         resolution: studioConfig.resolution,
         aspectRatio: studioConfig.aspectRatio,
+        captureAspectRatio: studioConfig.dualFormatRecording?.enabled
+          ? '16:9'
+          : studioConfig.aspectRatio,
         initialState: {
           cameraEnabled: studioConfig.cameraEnabled,
           micEnabled: studioConfig.micEnabled,

@@ -243,10 +243,12 @@ export async function acquireVideoTrackForFacing(params: {
               deviceId: {exact: alternate.deviceId},
               width: {ideal: dims.width},
               height: {ideal: dims.height},
+              aspectRatio: {ideal: aspectRatio === '9:16' ? 9 / 16 : 16 / 9},
             }
           : {
               width: {ideal: dims.width},
               height: {ideal: dims.height},
+              aspectRatio: {ideal: aspectRatio === '9:16' ? 9 / 16 : 16 / 9},
               facingMode: {ideal: desiredFacing},
             },
         audio: false,
@@ -330,10 +332,12 @@ export function createLiveCompositeController(params: {
   sourceStream: MediaStream;
   resolution: VideoResolutionOption;
   aspectRatio?: LiveAspectRatio;
+  captureAspectRatio?: LiveAspectRatio;
   initialState: LiveCompositeRenderState;
 }): LiveCompositeController {
   let activeSourceStream = params.sourceStream;
   const aspectRatio = params.aspectRatio ?? '16:9';
+  const sourceCaptureAspectRatio = params.captureAspectRatio ?? aspectRatio;
   const dims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
   let state: LiveCompositeRenderState = {...params.initialState};
 
@@ -361,7 +365,7 @@ export function createLiveCompositeController(params: {
         const currentVideo = activeSourceStream.getVideoTracks()[0];
         const res = await acquireVideoTrackForFacing({
           resolution: params.resolution,
-          aspectRatio,
+          aspectRatio: sourceCaptureAspectRatio,
           cameraFacing: nextFacing,
           currentDeviceId: currentVideo?.getSettings().deviceId ?? null,
         });
@@ -631,7 +635,7 @@ export function createLiveCompositeController(params: {
       const currentDeviceId = currentVideo?.getSettings().deviceId ?? null;
       const res = await acquireVideoTrackForFacing({
         resolution: params.resolution,
-        aspectRatio,
+        aspectRatio: sourceCaptureAspectRatio,
         cameraFacing: nextFacing,
         currentDeviceId,
       });
