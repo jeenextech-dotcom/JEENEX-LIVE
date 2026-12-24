@@ -29,7 +29,20 @@ test('Live confirmation modal portals above AppShell navigation with z-[70]', ()
   assert.match(liveStudioSrc, /document\.body\s*\)/);
 });
 
-test('Live confirmation modal uses responsive landscape layout, scrollable body, sticky Start Live footer, and safe areas', () => {
+test('Live confirmation modal clears bottom navigation in both Portrait and Landscape with max-h-full, scrollable body, sticky buttons, and safe areas', () => {
+  // Explicit bottom navigation clearance in BOTH portrait and landscape on <1024px (lg:hidden nav)
+  assert.match(
+    liveStudioSrc,
+    /pb-\[calc\(76px\+env\(safe-area-inset-bottom\)\+0\.75rem\)\]/
+  );
+  assert.match(
+    liveStudioSrc,
+    /max-lg:landscape:pb-\[calc\(76px\+env\(safe-area-inset-bottom\)\+0\.5rem\)\]/
+  );
+  assert.match(liveStudioSrc, /lg:pb-4/);
+
+  // Card bounded directly to overlay content box (works reliably across Android WebView rotations)
+  assert.match(liveStudioSrc, /studio-glass flex max-h-full min-h-0 w-full/);
   assert.match(liveStudioSrc, /max-lg:landscape:items-center/);
   assert.match(liveStudioSrc, /max-lg:landscape:max-w-xl/);
   assert.match(liveStudioSrc, /env\(safe-area-inset-top\)/);
@@ -42,15 +55,17 @@ test('Live confirmation modal uses responsive landscape layout, scrollable body,
   );
   assert.match(
     liveStudioSrc,
-    /shrink-0 flex items-center gap-3 border-t border-\[#E2E8F0\]/
+    /shrink-0 flex items-center gap-2\.5 border-t border-\[#E2E8F0\] bg-white/
   );
 
-  // Confirm Start Live button sits inside the sticky footer (after the scrollable region)
+  // Confirm BOTH action buttons (Review Setup and Start Live) sit inside the sticky footer after the scrollable region
   const scrollableIdx = liveStudioSrc.indexOf('overflow-y-auto overscroll-contain');
   const footerIdx = liveStudioSrc.indexOf('Sticky Action Footer');
+  const reviewSetupIdx = liveStudioSrc.indexOf('Review Setup');
   const startLiveIdx = liveStudioSrc.indexOf("'Start Live'");
   assert.ok(scrollableIdx > 0);
   assert.ok(footerIdx > scrollableIdx);
+  assert.ok(reviewSetupIdx > footerIdx);
   assert.ok(startLiveIdx > footerIdx);
 
   // Background body scroll lock while modal is open
