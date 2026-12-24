@@ -78,11 +78,16 @@ export function LiveStudioScreen({
     width: number;
     height: number;
     orientationType: string | null;
+    orientationAngle: number | null;
   }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 720,
     orientationType:
       typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+    orientationAngle:
+      typeof screen !== 'undefined' && typeof screen.orientation?.angle === 'number'
+        ? screen.orientation.angle
+        : null,
   }));
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -131,6 +136,16 @@ export function LiveStudioScreen({
       }
       return null;
     };
+    const readOrientationAngle = (): number | null => {
+      if (typeof screen !== 'undefined' && typeof screen.orientation?.angle === 'number') {
+        return screen.orientation.angle;
+      }
+      const legacyOrientation = (window as unknown as {orientation?: unknown}).orientation;
+      if (typeof legacyOrientation === 'number' && Number.isFinite(legacyOrientation)) {
+        return legacyOrientation;
+      }
+      return null;
+    };
     const updateViewport = () => {
       setViewportDims({
         width: window.visualViewport?.width
@@ -140,6 +155,7 @@ export function LiveStudioScreen({
           ? Math.round(window.visualViewport.height)
           : window.innerHeight,
         orientationType: readOrientationType(),
+        orientationAngle: readOrientationAngle(),
       });
     };
     const handleOrientationChange = () => {
@@ -154,12 +170,18 @@ export function LiveStudioScreen({
     const screenOrient =
       typeof screen !== 'undefined' ? screen.orientation : undefined;
     screenOrient?.addEventListener?.('change', handleOrientationChange);
+    const landscapeMedia =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(orientation: landscape)')
+        : null;
+    landscapeMedia?.addEventListener?.('change', handleOrientationChange);
     return () => {
       if (delayedTimer !== null) window.clearTimeout(delayedTimer);
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('orientationchange', handleOrientationChange);
       window.visualViewport?.removeEventListener('resize', updateViewport);
       screenOrient?.removeEventListener?.('change', handleOrientationChange);
+      landscapeMedia?.removeEventListener?.('change', handleOrientationChange);
     };
   }, []);
 
@@ -265,6 +287,7 @@ export function LiveStudioScreen({
       viewportWidth: viewportDims.width,
       viewportHeight: viewportDims.height,
       screenOrientationType: viewportDims.orientationType,
+      screenOrientationAngle: viewportDims.orientationAngle,
     });
 
   const updateDualConfig = (patch: Partial<DualFormatRecordingConfig>) => {
@@ -672,7 +695,17 @@ export function LiveStudioScreen({
                 role="switch"
                 aria-checked={dualConfig.enabled}
                 aria-label="Dual Format Recording (16:9)"
-                onClick={() => updateDualConfig({enabled: !dualConfig.enabled})}
+                onClick={() => {
+                  const nextEnabled = !dualConfig.enabled;
+                  onUpdateConfig({
+                    ...config,
+                    aspectRatio: nextEnabled ? '9:16' : config.aspectRatio,
+                    dualFormatRecording: {
+                      ...dualConfig,
+                      enabled: nextEnabled,
+                    },
+                  });
+                }}
                 className={`relative inline-flex h-8 w-16 shrink-0 items-center rounded-full border transition-colors cursor-pointer px-1 ${
                   dualConfig.enabled
                     ? 'border-emerald-600 bg-emerald-600 justify-end'

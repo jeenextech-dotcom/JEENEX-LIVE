@@ -26,16 +26,27 @@ export interface OrientationCheckInput {
   viewportWidth?: number;
   viewportHeight?: number;
   screenOrientationType?: string | null;
+  screenOrientationAngle?: number | null;
 }
 
 export function isCameraInPortraitOrientation(input: OrientationCheckInput): boolean {
   const wp = input.viewportWidth ?? 0;
   const hp = input.viewportHeight ?? 0;
   const orient = (input.screenOrientationType ?? '').toLowerCase();
+  const angle =
+    typeof input.screenOrientationAngle === 'number' &&
+    Number.isFinite(input.screenOrientationAngle)
+      ? Math.abs(input.screenOrientationAngle)
+      : null;
 
   // Trust a landscape browser viewport first so portrait/stale mobile sensor buffers
   // cannot trigger a false "rotate to landscape" warning when the device is in landscape.
   if (wp > 0 && hp > 0 && wp > hp) {
+    return false;
+  }
+
+  // Also trust explicit landscape rotation angles (90 / -90 / 270 deg) during layout transitions.
+  if (angle === 90 || angle === 270) {
     return false;
   }
 

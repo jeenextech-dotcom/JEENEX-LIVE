@@ -175,11 +175,16 @@ export function ActiveBroadcastScreen({
     width: number;
     height: number;
     orientationType: string | null;
+    orientationAngle: number | null;
   }>(() => ({
     width: typeof window !== 'undefined' ? window.innerWidth : 1280,
     height: typeof window !== 'undefined' ? window.innerHeight : 720,
     orientationType:
       typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+    orientationAngle:
+      typeof screen !== 'undefined' && typeof screen.orientation?.angle === 'number'
+        ? screen.orientation.angle
+        : null,
   }));
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -223,6 +228,16 @@ export function ActiveBroadcastScreen({
       }
       return null;
     };
+    const readOrientationAngle = (): number | null => {
+      if (typeof screen !== 'undefined' && typeof screen.orientation?.angle === 'number') {
+        return screen.orientation.angle;
+      }
+      const legacyOrientation = (window as unknown as {orientation?: unknown}).orientation;
+      if (typeof legacyOrientation === 'number' && Number.isFinite(legacyOrientation)) {
+        return legacyOrientation;
+      }
+      return null;
+    };
     const updateViewport = () => {
       setViewportDims({
         width: window.visualViewport?.width
@@ -232,6 +247,7 @@ export function ActiveBroadcastScreen({
           ? Math.round(window.visualViewport.height)
           : window.innerHeight,
         orientationType: readOrientationType(),
+        orientationAngle: readOrientationAngle(),
       });
     };
     const handleOrientationChange = () => {
@@ -246,12 +262,18 @@ export function ActiveBroadcastScreen({
     const screenOrient =
       typeof screen !== 'undefined' ? screen.orientation : undefined;
     screenOrient?.addEventListener?.('change', handleOrientationChange);
+    const landscapeMedia =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(orientation: landscape)')
+        : null;
+    landscapeMedia?.addEventListener?.('change', handleOrientationChange);
     return () => {
       if (delayedTimer !== null) window.clearTimeout(delayedTimer);
       window.removeEventListener('resize', updateViewport);
       window.removeEventListener('orientationchange', handleOrientationChange);
       window.visualViewport?.removeEventListener('resize', updateViewport);
       screenOrient?.removeEventListener?.('change', handleOrientationChange);
+      landscapeMedia?.removeEventListener?.('change', handleOrientationChange);
     };
   }, [dualRecordingActive]);
 
@@ -397,6 +419,7 @@ export function ActiveBroadcastScreen({
       viewportWidth: viewportDims.width,
       viewportHeight: viewportDims.height,
       screenOrientationType: viewportDims.orientationType,
+      screenOrientationAngle: viewportDims.orientationAngle,
     });
 
   return (

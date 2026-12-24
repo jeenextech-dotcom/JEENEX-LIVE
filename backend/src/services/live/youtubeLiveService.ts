@@ -255,6 +255,7 @@ export async function createYouTubeLiveBroadcast(
           contentDetails: {
             enableAutoStart: true,
             enableAutoStop: true,
+            latencyPreference: 'ultraLow',
           },
         }),
         signal: AbortSignal.timeout(timeoutMs),

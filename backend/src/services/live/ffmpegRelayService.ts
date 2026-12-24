@@ -191,7 +191,7 @@ export function buildFfmpegRtmpArgs(input: {
         })()
       : `scale=w='trunc(min(${maxWidth},iw)/2)*2':h=-2:force_original_aspect_ratio=decrease`;
   const clampedBitrate = Math.min(Math.max(input.bitrateKbps, 800), 6000);
-  const bufSize = clampedBitrate * 2;
+  const bufSize = clampedBitrate;
 
   const args: string[] = [
     '-hide_banner',
@@ -199,6 +199,12 @@ export function buildFfmpegRtmpArgs(input: {
     'warning',
     '-fflags',
     '+genpts',
+    '-probesize',
+    '512k',
+    '-analyzeduration',
+    '1000000',
+    '-max_delay',
+    '0',
     '-i',
     'pipe:0',
     '-map',
@@ -210,11 +216,15 @@ export function buildFfmpegRtmpArgs(input: {
     '-c:v',
     'libx264',
     '-preset',
-    'veryfast',
+    'superfast',
     '-tune',
     'zerolatency',
     '-pix_fmt',
     'yuv420p',
+    '-bf',
+    '0',
+    '-fps_mode',
+    'cfr',
     '-r',
     '30',
     '-g',
@@ -237,6 +247,8 @@ export function buildFfmpegRtmpArgs(input: {
     '44100',
     '-ac',
     '2',
+    '-flush_packets',
+    '1',
   ];
 
   if (safeTargets.length === 1) {
@@ -261,6 +273,7 @@ interface ActiveRelayEntry {
   metrics: LiveRelayMetrics;
   stderrTail: string[];
   stopping: boolean;
+  lastBackpressureWarnAtMs: number;
 }
 
 export class LiveRelayProcessManager {
@@ -312,6 +325,7 @@ export class LiveRelayProcessManager {
       metrics,
       stderrTail: [],
       stopping: false,
+      lastBackpressureWarnAtMs: 0,
     };
     this.activeRelays.set(input.sessionId, entry);
 
@@ -384,6 +398,18 @@ export class LiveRelayProcessManager {
     entry.metrics.bytesReceived += data.byteLength;
     entry.metrics.lastChunkAt = new Date().toISOString();
     try {
+      const backlogBytes = entry.process.stdin.writableLength;
+      if (backlogBytes > 1_048_576) {
+        const nowMs = Date.now();
+        if (nowMs - entry.lastBackpressureWarnAtMs >= 5000) {
+          entry.lastBackpressureWarnAtMs = nowMs;
+          logger.warn('FFmpeg live relay stdin backlog exceeds 1 MiB', {
+            sessionId,
+            backlogBytes,
+            chunksReceived: entry.metrics.chunksReceived,
+          });
+        }
+      }
       entry.process.stdin.write(data);
       return true;
     } catch (error) {

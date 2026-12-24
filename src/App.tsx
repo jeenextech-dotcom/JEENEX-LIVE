@@ -1835,7 +1835,7 @@ export default function App() {
               stream: outgoingBroadcastStream,
               resolution: studioConfig.resolution,
               aspectRatio: studioConfig.aspectRatio,
-              timesliceMs: 1000,
+              timesliceMs: 250,
               onChunk: (blob) => {
                 if (ws.readyState === WebSocket.OPEN) {
                   ws.send(blob);

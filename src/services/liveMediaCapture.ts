@@ -422,11 +422,23 @@ export function createLiveCompositeController(params: {
   canvas.height = dims.height;
   const ctx = canvas.getContext('2d');
 
-  // Video-only mirror stream keeps <video> playback silent and prevents mic feedback
+  // Video-only mirror stream keeps <video> playback silent and prevents mic feedback.
+  // Keep it mounted offscreen in the DOM so Android Chrome/WebView never throttles frame decoding.
   const videoElement = document.createElement('video');
   videoElement.muted = true;
   videoElement.playsInline = true;
   videoElement.autoplay = true;
+  videoElement.setAttribute('aria-hidden', 'true');
+  videoElement.style.position = 'fixed';
+  videoElement.style.left = '-9999px';
+  videoElement.style.top = '0';
+  videoElement.style.width = '1px';
+  videoElement.style.height = '1px';
+  videoElement.style.opacity = '0.001';
+  videoElement.style.pointerEvents = 'none';
+  if (document.body) {
+    document.body.appendChild(videoElement);
+  }
 
   const syncVideoElementSource = () => {
     const vTracks = activeSourceStream.getVideoTracks();
@@ -642,6 +654,12 @@ export function createLiveCompositeController(params: {
     }
   };
 
+  const handleVideoFrameReady = () => {
+    renderFrame();
+  };
+  videoElement.addEventListener('loadeddata', handleVideoFrameReady);
+  videoElement.addEventListener('playing', handleVideoFrameReady);
+
   renderFrame();
   const intervalId = window.setInterval(renderFrame, 33);
 
@@ -699,9 +717,12 @@ export function createLiveCompositeController(params: {
     },
     dispose: () => {
       window.clearInterval(intervalId);
+      videoElement.removeEventListener('loadeddata', handleVideoFrameReady);
+      videoElement.removeEventListener('playing', handleVideoFrameReady);
       try {
         videoElement.pause();
         videoElement.srcObject = null;
+        videoElement.remove();
       } catch {
         // Ignore
       }

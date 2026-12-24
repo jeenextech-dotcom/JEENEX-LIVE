@@ -848,3 +848,81 @@ test('backend Dockerfile verifies FFmpeg RTMPS, TLS, FLV, tee, libx264, and AAC 
   assert.match(dockerfile, /ffmpeg -hide_banner -encoders \| grep -qw libx264/);
   assert.match(dockerfile, /ffmpeg -hide_banner -encoders \| grep -qw aac/);
 });
+
+test('AndroidManifest unlocks orientation and orientation detection honors landscape rotation angles', () => {
+  const manifest = fs.readFileSync(
+    path.join(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+    'utf8'
+  );
+  assert.doesNotMatch(manifest, /android:screenOrientation="portrait"/);
+  assert.match(manifest, /android:screenOrientation="unspecified"/);
+
+  for (const angle of [90, -90, 270]) {
+    assert.equal(
+      isCameraInPortraitOrientation({
+        videoWidth: 720,
+        videoHeight: 1280,
+        viewportWidth: 400,
+        viewportHeight: 800,
+        screenOrientationType: 'portrait-primary',
+        screenOrientationAngle: angle,
+      }),
+      false
+    );
+  }
+
+  for (const relPath of [
+    'src/screens/LiveStudioScreen.tsx',
+    'src/screens/ActiveBroadcastScreen.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+    assert.match(src, /screenOrientationAngle:\s*viewportDims\.orientationAngle/);
+    assert.match(src, /landscapeMedia\?\.addEventListener\?\.\('change'/);
+  }
+});
+
+test('Live pipeline configures ultra-low latency across YouTube API, FFmpeg relay, and MediaRecorder', () => {
+  const ytSrc = fs.readFileSync(
+    path.join(process.cwd(), 'backend/src/services/live/youtubeLiveService.ts'),
+    'utf8'
+  );
+  assert.match(ytSrc, /latencyPreference:\s*'ultraLow'/);
+
+  const ffmpegSrc = fs.readFileSync(
+    path.join(process.cwd(), 'backend/src/services/live/ffmpegRelayService.ts'),
+    'utf8'
+  );
+  assert.match(ffmpegSrc, /'\+genpts'/);
+  assert.doesNotMatch(ffmpegSrc, /\+genpts\+nobuffer/);
+  assert.match(ffmpegSrc, /const bufSize = clampedBitrate;/);
+  assert.match(ffmpegSrc, /'-probesize',\s*'512k'/);
+  assert.match(ffmpegSrc, /'-analyzeduration',\s*'1000000'/);
+  assert.match(ffmpegSrc, /'-max_delay',\s*'0'/);
+  assert.match(ffmpegSrc, /'-preset',\s*'superfast'/);
+  assert.match(ffmpegSrc, /'-bf',\s*'0'/);
+  assert.match(ffmpegSrc, /'-fps_mode',\s*'cfr'/);
+  assert.match(ffmpegSrc, /'-flush_packets',\s*'1'/);
+  assert.match(ffmpegSrc, /backlogBytes > 1_048_576/);
+
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(appSrc, /stream:\s*outgoingBroadcastStream/);
+  assert.match(appSrc, /timesliceMs:\s*250/);
+});
+
+test('Dual Format enables 9:16 composite broadcast output and keeps hidden video element mounted on Android WebView', () => {
+  const studioSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/screens/LiveStudioScreen.tsx'),
+    'utf8'
+  );
+  assert.match(studioSrc, /aspectRatio:\s*nextEnabled \? '9:16' : config\.aspectRatio/);
+
+  const captureSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/liveMediaCapture.ts'),
+    'utf8'
+  );
+  assert.match(captureSrc, /document\.body\.appendChild\(videoElement\)/);
+  assert.match(captureSrc, /videoElement\.addEventListener\('loadeddata',\s*handleVideoFrameReady\)/);
+  assert.match(captureSrc, /videoElement\.addEventListener\('playing',\s*handleVideoFrameReady\)/);
+  assert.match(captureSrc, /videoElement\.remove\(\)/);
+});
+
