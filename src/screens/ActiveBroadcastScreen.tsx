@@ -208,19 +208,50 @@ export function ActiveBroadcastScreen({
 
   useEffect(() => {
     if (!dualRecordingActive || typeof window === 'undefined') return;
+    let delayedTimer: number | null = null;
+    const readOrientationType = (): string | null => {
+      if (typeof screen !== 'undefined' && screen.orientation?.type) {
+        return screen.orientation.type;
+      }
+      if (typeof window.matchMedia === 'function') {
+        if (window.matchMedia('(orientation: landscape)').matches) {
+          return 'landscape-primary';
+        }
+        if (window.matchMedia('(orientation: portrait)').matches) {
+          return 'portrait-primary';
+        }
+      }
+      return null;
+    };
     const updateViewport = () => {
       setViewportDims({
-        width: window.innerWidth,
-        height: window.innerHeight,
-        orientationType:
-          typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+        width: window.visualViewport?.width
+          ? Math.round(window.visualViewport.width)
+          : window.innerWidth,
+        height: window.visualViewport?.height
+          ? Math.round(window.visualViewport.height)
+          : window.innerHeight,
+        orientationType: readOrientationType(),
       });
     };
+    const handleOrientationChange = () => {
+      updateViewport();
+      if (delayedTimer !== null) window.clearTimeout(delayedTimer);
+      delayedTimer = window.setTimeout(updateViewport, 120);
+    };
+    updateViewport();
     window.addEventListener('resize', updateViewport);
-    window.addEventListener('orientationchange', updateViewport);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    const screenOrient =
+      typeof screen !== 'undefined' ? screen.orientation : undefined;
+    screenOrient?.addEventListener?.('change', handleOrientationChange);
     return () => {
+      if (delayedTimer !== null) window.clearTimeout(delayedTimer);
       window.removeEventListener('resize', updateViewport);
-      window.removeEventListener('orientationchange', updateViewport);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+      screenOrient?.removeEventListener?.('change', handleOrientationChange);
     };
   }, [dualRecordingActive]);
 
@@ -497,7 +528,7 @@ export function ActiveBroadcastScreen({
               <div
                 className={`relative overflow-hidden bg-[#040B1D] ${
                   isPortrait
-                    ? 'aspect-[9/16] w-full max-w-[300px] sm:max-w-[340px]'
+                    ? 'aspect-[9/16] h-[min(68dvh,533px)] sm:h-[min(68dvh,604px)] max-w-full'
                     : 'aspect-video w-full'
                 }`}
               >

@@ -116,19 +116,50 @@ export function LiveStudioScreen({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    let delayedTimer: number | null = null;
+    const readOrientationType = (): string | null => {
+      if (typeof screen !== 'undefined' && screen.orientation?.type) {
+        return screen.orientation.type;
+      }
+      if (typeof window.matchMedia === 'function') {
+        if (window.matchMedia('(orientation: landscape)').matches) {
+          return 'landscape-primary';
+        }
+        if (window.matchMedia('(orientation: portrait)').matches) {
+          return 'portrait-primary';
+        }
+      }
+      return null;
+    };
     const updateViewport = () => {
       setViewportDims({
-        width: window.innerWidth,
-        height: window.innerHeight,
-        orientationType:
-          typeof screen !== 'undefined' ? screen.orientation?.type ?? null : null,
+        width: window.visualViewport?.width
+          ? Math.round(window.visualViewport.width)
+          : window.innerWidth,
+        height: window.visualViewport?.height
+          ? Math.round(window.visualViewport.height)
+          : window.innerHeight,
+        orientationType: readOrientationType(),
       });
     };
+    const handleOrientationChange = () => {
+      updateViewport();
+      if (delayedTimer !== null) window.clearTimeout(delayedTimer);
+      delayedTimer = window.setTimeout(updateViewport, 120);
+    };
+    updateViewport();
     window.addEventListener('resize', updateViewport);
-    window.addEventListener('orientationchange', updateViewport);
+    window.addEventListener('orientationchange', handleOrientationChange);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    const screenOrient =
+      typeof screen !== 'undefined' ? screen.orientation : undefined;
+    screenOrient?.addEventListener?.('change', handleOrientationChange);
     return () => {
+      if (delayedTimer !== null) window.clearTimeout(delayedTimer);
       window.removeEventListener('resize', updateViewport);
-      window.removeEventListener('orientationchange', updateViewport);
+      window.removeEventListener('orientationchange', handleOrientationChange);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+      screenOrient?.removeEventListener?.('change', handleOrientationChange);
     };
   }, []);
 
@@ -370,12 +401,12 @@ export function LiveStudioScreen({
                         aria-label="Dual Format 16:9 and Live Area framing guide"
                         className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between p-2.5"
                       >
-                        <div className="h-full w-full rounded-xl border-2 border-amber-400/85 relative flex items-center justify-center">
+                        <div className="h-full w-full rounded-xl border-2 border-amber-400/85 relative flex items-center justify-center overflow-hidden">
                           {isPortrait && (
-                            <div className="h-[92%] w-[34%] min-w-[115px] rounded-xl border-2 border-dashed border-white/90 bg-black/15 flex flex-col items-center justify-center px-2 text-center shadow-inner">
+                            <div className="h-full aspect-[9/16] max-w-full rounded-lg border-2 border-dashed border-white/90 bg-black/10 flex flex-col items-center justify-center px-1.5 text-center shadow-inner">
                               <span
                                 aria-hidden="true"
-                                className="select-none rounded border border-white/40 bg-[#040B1D]/75 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white/95 mb-1.5"
+                                className="select-none rounded border border-white/40 bg-[#040B1D]/75 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white/95 mb-1"
                               >
                                 LIVE
                               </span>

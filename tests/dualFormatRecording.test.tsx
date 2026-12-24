@@ -14,7 +14,10 @@ import {
   detectDualRecordingCapability,
   isCameraInPortraitOrientation,
 } from '../src/services/dualFormatRecorder.ts';
-import {createLiveCompositeController} from '../src/services/liveMediaCapture.ts';
+import {
+  computeCoverCropRect,
+  createLiveCompositeController,
+} from '../src/services/liveMediaCapture.ts';
 import {
   deleteRecording,
   getRecordingBlob,
@@ -732,4 +735,116 @@ test('dualFormatRecorder does not mirror recorded 16:9 canvas frames while UI pr
     'utf8'
   );
   assert.match(broadcastSrc, /config\.cameraFacing === 'front' \? '-scale-x-100' : ''/);
+});
+
+test('computeCoverCropRect fills 9:16 and 16:9 frames without distortion or black bars', () => {
+  // 16:9 camera -> 9:16 live output: centered horizontal crop
+  const crop16to9 = computeCoverCropRect(1920, 1080, 1080, 1920);
+  assert.equal(crop16to9.sy, 0);
+  assert.equal(crop16to9.sh, 1080);
+  assert.ok(Math.abs(crop16to9.sw - 607.5) < 0.01);
+  assert.ok(Math.abs(crop16to9.sx - 656.25) < 0.01);
+  assert.ok(Math.abs(crop16to9.sw / crop16to9.sh - 9 / 16) < 0.001);
+
+  // Matching 9:16 camera -> 9:16 live output: zero crop
+  assert.deepEqual(computeCoverCropRect(1080, 1920, 1080, 1920), {
+    sx: 0,
+    sy: 0,
+    sw: 1080,
+    sh: 1920,
+  });
+
+  // 4:3 camera -> 9:16 live output: centered horizontal crop
+  const crop43to916 = computeCoverCropRect(1440, 1080, 720, 1280);
+  assert.ok(Math.abs(crop43to916.sw / crop43to916.sh - 9 / 16) < 0.001);
+  assert.equal(crop43to916.sy, 0);
+  assert.equal(crop43to916.sh, 1080);
+
+  // 9:16 camera -> 16:9 output: centered vertical crop
+  const crop9to16 = computeCoverCropRect(1080, 1920, 1920, 1080);
+  assert.equal(crop9to16.sx, 0);
+  assert.equal(crop9to16.sw, 1080);
+  assert.ok(Math.abs(crop9to16.sw / crop9to16.sh - 16 / 9) < 0.001);
+
+  // Exact geometric framing overlay and responsive portrait monitor
+  const studioSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/screens/LiveStudioScreen.tsx'),
+    'utf8'
+  );
+  assert.match(studioSrc, /h-full aspect-\[9\/16\] max-w-full/);
+  const broadcastSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/screens/ActiveBroadcastScreen.tsx'),
+    'utf8'
+  );
+  assert.match(broadcastSrc, /aspect-\[9\/16\] h-\[min\(68dvh,533px\)\]/);
+});
+
+test('isCameraInPortraitOrientation never shows false warning when device viewport or screen orientation is landscape', () => {
+  // Portrait camera buffer while browser viewport is physically landscape -> MUST be false
+  assert.equal(
+    isCameraInPortraitOrientation({
+      videoWidth: 1080,
+      videoHeight: 1920,
+      viewportWidth: 844,
+      viewportHeight: 390,
+      screenOrientationType: 'landscape-primary',
+    }),
+    false
+  );
+  // Stale portrait orientationType while viewport is already landscape -> MUST be false
+  assert.equal(
+    isCameraInPortraitOrientation({
+      videoWidth: 720,
+      videoHeight: 1280,
+      viewportWidth: 915,
+      viewportHeight: 412,
+      screenOrientationType: 'portrait-primary',
+    }),
+    false
+  );
+  // Landscape orientationType with portrait camera buffer -> MUST be false
+  assert.equal(
+    isCameraInPortraitOrientation({
+      videoWidth: 720,
+      videoHeight: 1280,
+      screenOrientationType: 'landscape-secondary',
+    }),
+    false
+  );
+  // True portrait viewport and portrait orientation -> MUST be true
+  assert.equal(
+    isCameraInPortraitOrientation({
+      videoWidth: 1920,
+      videoHeight: 1080,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      screenOrientationType: 'portrait-primary',
+    }),
+    true
+  );
+
+  // Confirm orientation listeners include screen.orientation and visualViewport
+  for (const relPath of [
+    'src/screens/LiveStudioScreen.tsx',
+    'src/screens/ActiveBroadcastScreen.tsx',
+  ]) {
+    const src = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
+    assert.match(src, /screenOrient\?\.addEventListener\?\.\('change'/);
+    assert.match(src, /window\.visualViewport\?\.addEventListener\('resize'/);
+  }
+});
+
+test('backend Dockerfile verifies FFmpeg RTMPS, TLS, FLV, tee, libx264, and AAC support at build time', () => {
+  const dockerfile = fs.readFileSync(
+    path.join(process.cwd(), 'backend/Dockerfile'),
+    'utf8'
+  );
+  assert.match(dockerfile, /apt-get install -y --no-install-recommends ffmpeg ca-certificates/);
+  assert.match(dockerfile, /update-ca-certificates/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -protocols \| grep -qw rtmps/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -protocols \| grep -qw tls/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -muxers \| grep -qw flv/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -muxers \| grep -qw tee/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -encoders \| grep -qw libx264/);
+  assert.match(dockerfile, /ffmpeg -hide_banner -encoders \| grep -qw aac/);
 });

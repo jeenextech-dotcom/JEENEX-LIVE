@@ -29,25 +29,33 @@ export interface OrientationCheckInput {
 }
 
 export function isCameraInPortraitOrientation(input: OrientationCheckInput): boolean {
+  const wp = input.viewportWidth ?? 0;
+  const hp = input.viewportHeight ?? 0;
+  const orient = (input.screenOrientationType ?? '').toLowerCase();
+
+  // Trust a landscape browser viewport first so portrait/stale mobile sensor buffers
+  // cannot trigger a false "rotate to landscape" warning when the device is in landscape.
+  if (wp > 0 && hp > 0 && wp > hp) {
+    return false;
+  }
+
+  if (orient.startsWith('landscape')) {
+    return false;
+  }
+  if (orient.startsWith('portrait')) {
+    return true;
+  }
+
+  if (wp > 0 && hp > 0 && wp < 1024) {
+    return hp > wp;
+  }
+
   const vw = input.videoWidth ?? 0;
   const vh = input.videoHeight ?? 0;
   if (vw > 0 && vh > 0) {
     return vh > vw;
   }
 
-  const orient = (input.screenOrientationType ?? '').toLowerCase();
-  if (orient.startsWith('portrait')) {
-    return true;
-  }
-  if (orient.startsWith('landscape')) {
-    return false;
-  }
-
-  const wp = input.viewportWidth ?? 0;
-  const hp = input.viewportHeight ?? 0;
-  if (wp > 0 && hp > 0 && wp < 1024) {
-    return hp > wp;
-  }
   return false;
 }
 

@@ -328,6 +328,33 @@ function wrapCanvasLines(
   return lines.slice(0, maxLines);
 }
 
+export function computeCoverCropRect(
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number
+): {sx: number; sy: number; sw: number; sh: number} {
+  if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+    return {sx: 0, sy: 0, sw: Math.max(0, srcW), sh: Math.max(0, srcH)};
+  }
+  const srcRatio = srcW / srcH;
+  const dstRatio = dstW / dstH;
+
+  if (Math.abs(srcRatio - dstRatio) < 0.0001) {
+    return {sx: 0, sy: 0, sw: srcW, sh: srcH};
+  }
+
+  if (srcRatio > dstRatio) {
+    // Source is wider than target (e.g. 16:9 sensor -> 9:16 live output): center-crop horizontally.
+    const sw = srcH * dstRatio;
+    return {sx: (srcW - sw) / 2, sy: 0, sw, sh: srcH};
+  }
+
+  // Source is taller than target (e.g. 9:16 sensor -> 16:9 output): center-crop vertically.
+  const sh = srcW / dstRatio;
+  return {sx: 0, sy: (srcH - sh) / 2, sw: srcW, sh};
+}
+
 export function createLiveCompositeController(params: {
   sourceStream: MediaStream;
   resolution: VideoResolutionOption;
@@ -473,20 +500,29 @@ export function createLiveCompositeController(params: {
         .some((t) => t.enabled && t.readyState === 'live');
 
     if (hasLiveVideo) {
-      const vw = videoElement.videoWidth;
-      const vh = videoElement.videoHeight;
-      const scale = Math.max(w / vw, h / vh);
-      const drawW = vw * scale;
-      const drawH = vh * scale;
-      const dx = (w - drawW) / 2;
-      const dy = (h - drawH) / 2;
+      const crop = computeCoverCropRect(
+        videoElement.videoWidth,
+        videoElement.videoHeight,
+        w,
+        h
+      );
 
       ctx.save();
       if (state.facing === 'front') {
         ctx.translate(w, 0);
         ctx.scale(-1, 1);
       }
-      ctx.drawImage(videoElement, dx, dy, drawW, drawH);
+      ctx.drawImage(
+        videoElement,
+        crop.sx,
+        crop.sy,
+        crop.sw,
+        crop.sh,
+        0,
+        0,
+        w,
+        h
+      );
       ctx.restore();
     } else {
       const grad = ctx.createLinearGradient(0, 0, w, h);
