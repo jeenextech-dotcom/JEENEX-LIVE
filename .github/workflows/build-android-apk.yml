@@ -29,6 +29,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Record build commit metadata
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          echo "SHORT_SHA=${SHORT_SHA}" >> "$GITHUB_ENV"
+          echo "=== JEENEX LIVE Android Build Metadata ==="
+          echo "Commit SHA: ${GITHUB_SHA}"
+          echo "Short SHA:  ${SHORT_SHA}"
+          echo "Ref:        ${GITHUB_REF}"
+          echo "Run Number: ${GITHUB_RUN_NUMBER}"
+          echo "=========================================="
+
       - name: Set up Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -87,6 +98,11 @@ jobs:
             console.log("Verified required Firebase config secrets are present and authDomain is a valid hostname.");
           '
 
+      - name: Clean stale build outputs and Android public assets
+        run: |
+          rm -rf dist android/app/src/main/assets/public android/app/build/outputs/apk/debug android/app/build/outputs/apk/release
+          echo "Cleaned stale dist/, android/app/src/main/assets/public, and APK output folders for commit ${SHORT_SHA}."
+
       - name: Build web app
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
@@ -114,25 +130,102 @@ jobs:
           '
 
       - name: Sync Capacitor Android project
-        run: npx cap sync android
+        run: |
+          rm -rf android/app/src/main/assets/public
+          npx cap sync android
+
+      - name: Verify Android synced assets match dist bundle
+        run: |
+          node -e '
+            const crypto = require("crypto");
+            const fs = require("fs");
+            const path = require("path");
+
+            const sha256 = (filePath) =>
+              crypto.createHash("sha256").update(fs.readFileSync(filePath)).digest("hex");
+
+            const distDir = "dist";
+            const androidDir = "android/app/src/main/assets/public";
+            const distIndex = path.join(distDir, "index.html");
+            const androidIndex = path.join(androidDir, "index.html");
+
+            if (!fs.existsSync(distIndex) || !fs.existsSync(androidIndex)) {
+              console.error("ERROR: Missing index.html in dist/ or android/app/src/main/assets/public/.");
+              process.exit(1);
+            }
+            if (sha256(distIndex) !== sha256(androidIndex)) {
+              console.error("ERROR: android/app/src/main/assets/public/index.html does not match dist/index.html.");
+              process.exit(1);
+            }
+
+            const listAssetFiles = (root) => {
+              const dir = path.join(root, "assets");
+              if (!fs.existsSync(dir)) return [];
+              return fs
+                .readdirSync(dir)
+                .filter((name) => name.endsWith(".js") || name.endsWith(".css"))
+                .sort();
+            };
+
+            const distFiles = listAssetFiles(distDir);
+            const androidFiles = listAssetFiles(androidDir);
+
+            if (distFiles.length === 0) {
+              console.error("ERROR: No JS/CSS assets found in dist/assets/.");
+              process.exit(1);
+            }
+            if (JSON.stringify(distFiles) !== JSON.stringify(androidFiles)) {
+              console.error("ERROR: Asset file mismatch between dist/assets and android assets/public/assets.");
+              console.error("dist:", distFiles);
+              console.error("android:", androidFiles);
+              process.exit(1);
+            }
+
+            for (const file of distFiles) {
+              const dHash = sha256(path.join(distDir, "assets", file));
+              const aHash = sha256(path.join(androidDir, "assets", file));
+              if (dHash !== aHash) {
+                console.error("ERROR: SHA-256 mismatch for asset:", file);
+                process.exit(1);
+              }
+              console.log(`Matched ${file} (sha256:${dHash.slice(0, 12)})`);
+            }
+
+            console.log(`Verified exact dist -> Android asset parity for commit ${process.env.SHORT_SHA || "local"}.`);
+          '
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x android/gradlew
 
       - name: Build Debug APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          rm -rf app/build/outputs/apk/debug
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          echo "Built Debug APK for commit ${SHORT_SHA} (run ${GITHUB_RUN_NUMBER})."
+
+      - name: Verify Debug APK artifact was created
+        if: success()
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -s "${APK_PATH}" ]; then
+            echo "ERROR: Fresh Debug APK not found at ${APK_PATH}."
+            exit 1
+          fi
+          sha256sum "${APK_PATH}"
 
       - name: Upload Debug APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: JEENEX-LIVE-Android-Debug-APK
+          name: JEENEX-LIVE-Android-Debug-APK-${{ env.SHORT_SHA }}-run${{ github.run_number }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
 
       - name: Build Signed Release APK (when keystore secrets are configured)
         id: release_build
+        if: success()
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -140,6 +233,7 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          rm -rf app/build/outputs/apk/release
           if [ -z "${ANDROID_KEYSTORE_BASE64}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "Keystore secrets not configured; skipping signed release APK build."
@@ -150,13 +244,20 @@ jobs:
           echo "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_FILE}"
           export ANDROID_KEYSTORE_PATH="${KEYSTORE_FILE}"
           ./gradlew assembleRelease --no-daemon --stacktrace
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "${APK_PATH}" ]; then
+            echo "ERROR: Fresh Release APK not found at ${APK_PATH}."
+            exit 1
+          fi
+          sha256sum "${APK_PATH}"
+          echo "Built Signed Release APK for commit ${SHORT_SHA} (run ${GITHUB_RUN_NUMBER})."
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload Signed Release APK artifact
-        if: steps.release_build.outputs.signed == 'true'
+        if: success() && steps.release_build.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: JEENEX-LIVE-Android-Release-APK
+          name: JEENEX-LIVE-Android-Release-APK-${{ env.SHORT_SHA }}-run${{ github.run_number }}
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
