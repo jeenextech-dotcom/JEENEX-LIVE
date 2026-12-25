@@ -59,6 +59,9 @@ import {
   applyStreamTrackStates,
   createLiveCompositeController,
   createLiveMediaRecorder,
+  evaluateLiveWsBackpressure,
+  isAndroidWebViewRuntime,
+  resolveAdaptiveLiveProcessingProfile,
   stopMediaStreamTracks,
   type LiveCompositeController,
 } from './services/liveMediaCapture';
@@ -266,6 +269,10 @@ export default function App() {
     useState<LiveSessionPublicSummary | null>(null);
   const [liveWsState, setLiveWsState] = useState<WebSocketIngestState>('closed');
   const [liveWsChunksSent, setLiveWsChunksSent] = useState(0);
+  const liveWsChunksSentRef = useRef(0);
+  const lastWsChunksUiSyncMsRef = useRef(0);
+  const wsBackpressureThrottledRef = useRef(false);
+  const lastWsBackpressureToastMsRef = useRef(0);
   const [liveWsErrorMessage, setLiveWsErrorMessage] = useState<string | null>(null);
   const [overlayEnabled, setOverlayEnabled] = useState(false);
   const [overlayText, setOverlayText] = useState('');
@@ -1503,6 +1510,10 @@ export default function App() {
       setLiveMediaStream(null);
     }
     setLiveWsState('closed');
+    liveWsChunksSentRef.current = 0;
+    lastWsChunksUiSyncMsRef.current = 0;
+    wsBackpressureThrottledRef.current = false;
+    setLiveWsChunksSent(0);
     setLiveCaptionText('');
     setCaptionStatus('idle');
     setCaptionError(null);
@@ -1747,11 +1758,18 @@ export default function App() {
         Boolean(liveEligibility?.platforms.instagram.eligible),
     };
 
+    const isAndroidWebView = isAndroidWebViewRuntime();
+    const liveProfile = resolveAdaptiveLiveProcessingProfile({
+      resolution: studioConfig.resolution,
+      aspectRatio: studioConfig.aspectRatio,
+      isAndroidWebView,
+    });
+
     try {
       const started = await startLiveSessionOnBackend({
         title: studioConfig.title.trim(),
         description: studioConfig.description.trim(),
-        resolution: studioConfig.resolution,
+        resolution: liveProfile.effectiveResolution,
         aspectRatio: studioConfig.aspectRatio,
         privacyStatus: 'public',
         facebookPageId: persisted.platforms.facebook.accountId,
@@ -1766,6 +1784,9 @@ export default function App() {
       });
 
       setLiveWsState('connecting');
+      liveWsChunksSentRef.current = 0;
+      lastWsChunksUiSyncMsRef.current = 0;
+      wsBackpressureThrottledRef.current = false;
       setLiveWsChunksSent(0);
       setLiveWsErrorMessage(null);
       setLiveComments([]);
@@ -1789,6 +1810,7 @@ export default function App() {
         captureAspectRatio: studioConfig.dualFormatRecording?.enabled
           ? '16:9'
           : studioConfig.aspectRatio,
+        isAndroidWebView,
         initialState: {
           cameraEnabled: studioConfig.cameraEnabled,
           micEnabled: studioConfig.micEnabled,
@@ -1835,11 +1857,38 @@ export default function App() {
               stream: outgoingBroadcastStream,
               resolution: studioConfig.resolution,
               aspectRatio: studioConfig.aspectRatio,
-              timesliceMs: 250,
+              timesliceMs: liveProfile.timesliceMs,
+              isAndroidWebView,
               onChunk: (blob) => {
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(blob);
-                  setLiveWsChunksSent((c) => c + 1);
+                if (ws.readyState !== WebSocket.OPEN) return;
+                const isHeaderChunk = liveWsChunksSentRef.current === 0;
+                const bp = evaluateLiveWsBackpressure({
+                  bufferedAmount: ws.bufferedAmount,
+                  isThrottled: wsBackpressureThrottledRef.current,
+                  isHeaderChunk,
+                });
+                wsBackpressureThrottledRef.current = bp.nextThrottled;
+                if (!bp.shouldSend) {
+                  const nowWarn = Date.now();
+                  if (nowWarn - lastWsBackpressureToastMsRef.current >= 10_000) {
+                    lastWsBackpressureToastMsRef.current = nowWarn;
+                    showToast(
+                      bp.level === 'critical'
+                        ? 'Slow network detected — throttling live video upload to keep the app stable.'
+                        : 'Network congested — briefly throttling video upload.'
+                    );
+                  }
+                  return;
+                }
+                ws.send(blob);
+                liveWsChunksSentRef.current += 1;
+                const nowMs = Date.now();
+                if (
+                  liveWsChunksSentRef.current === 1 ||
+                  nowMs - lastWsChunksUiSyncMsRef.current >= 2000
+                ) {
+                  lastWsChunksUiSyncMsRef.current = nowMs;
+                  setLiveWsChunksSent(liveWsChunksSentRef.current);
                 }
               },
               onError: (msg) => {
@@ -1958,6 +2007,8 @@ export default function App() {
             minFps: studioConfig.dualFormatRecording.minFps,
             initialFacing: studioConfig.cameraFacing,
             initialCameraEnabled: studioConfig.cameraEnabled,
+            sharedVideoElement: compositeController.getSourceVideoElement?.() ?? null,
+            isAndroidWebView,
             onError: (msg) => {
               setDualRecordingActive(false);
               setDualRecordingLabel(null);

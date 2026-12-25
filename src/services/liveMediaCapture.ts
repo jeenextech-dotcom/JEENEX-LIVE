@@ -69,6 +69,154 @@ export function resolveCaptureVideoDimensions(
   return {width, height, videoBitsPerSecond};
 }
 
+export const LIVE_RECORDER_ANDROID_MIME_CANDIDATES = [
+  'video/webm;codecs=h264,opus',
+  'video/webm;codecs=vp8,opus',
+  'video/webm;codecs=vp9,opus',
+  'video/webm',
+  'video/mp4',
+] as const;
+
+export const LIVE_WS_BACKPRESSURE_HIGH_WATER_BYTES = 1_572_864; // 1.5 MiB
+export const LIVE_WS_BACKPRESSURE_LOW_WATER_BYTES = 524_288; // 512 KiB
+export const LIVE_WS_BACKPRESSURE_CRITICAL_BYTES = 4_194_304; // 4.0 MiB
+
+export function isAndroidWebViewRuntime(userAgentOverride?: string): boolean {
+  const ua =
+    userAgentOverride ??
+    (typeof navigator !== 'undefined' ? navigator.userAgent || '' : '');
+  if (!ua) return false;
+  const isAndroid = /Android/i.test(ua);
+  if (!isAndroid) return false;
+  const hasWebViewToken = /;\s*wv\)|Version\/[\d.]+.*Chrome\//i.test(ua);
+  if (hasWebViewToken) return true;
+  if (typeof window !== 'undefined') {
+    const cap = (
+      window as unknown as {
+        Capacitor?: {isNativePlatform?: () => boolean; getPlatform?: () => string};
+      }
+    ).Capacitor;
+    if (
+      cap &&
+      typeof cap.isNativePlatform === 'function' &&
+      cap.isNativePlatform() &&
+      typeof cap.getPlatform === 'function' &&
+      cap.getPlatform() === 'android'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface AdaptiveLiveProcessingProfile {
+  effectiveResolution: VideoResolutionOption;
+  width: number;
+  height: number;
+  videoBitsPerSecond: number;
+  targetFps: number;
+  timesliceMs: number;
+  isAndroidAdaptive: boolean;
+}
+
+export function resolveAdaptiveLiveProcessingProfile(params: {
+  resolution: VideoResolutionOption;
+  aspectRatio?: LiveAspectRatio;
+  isAndroidWebView?: boolean;
+}): AdaptiveLiveProcessingProfile {
+  const aspectRatio = params.aspectRatio ?? '16:9';
+  const useAndroidAdaptive = params.isAndroidWebView ?? isAndroidWebViewRuntime();
+
+  if (!useAndroidAdaptive) {
+    const desktopDims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
+    return {
+      effectiveResolution: params.resolution,
+      width: desktopDims.width,
+      height: desktopDims.height,
+      videoBitsPerSecond: desktopDims.videoBitsPerSecond,
+      targetFps: 30,
+      timesliceMs: 250,
+      isAndroidAdaptive: false,
+    };
+  }
+
+  // Android WebView safety profile: cap live canvas/encoding at 720p, 24fps, 2.2 Mbps, 500ms chunks
+  // while preserving genuine 9:16 portrait or 16:9 landscape output.
+  const effectiveResolution: VideoResolutionOption =
+    params.resolution === '480p' ? '480p' : '720p';
+  const dims = resolveCaptureVideoDimensions(effectiveResolution, aspectRatio);
+  const videoBitsPerSecond = effectiveResolution === '480p' ? 1_500_000 : 2_200_000;
+
+  return {
+    effectiveResolution,
+    width: dims.width,
+    height: dims.height,
+    videoBitsPerSecond,
+    targetFps: 24,
+    timesliceMs: 500,
+    isAndroidAdaptive: true,
+  };
+}
+
+export function evaluateLiveWsBackpressure(params: {
+  bufferedAmount: number;
+  isThrottled: boolean;
+  isHeaderChunk?: boolean;
+}): {
+  shouldSend: boolean;
+  nextThrottled: boolean;
+  level: 'ok' | 'throttled' | 'critical';
+} {
+  const buffered = Number.isFinite(params.bufferedAmount)
+    ? Math.max(0, params.bufferedAmount)
+    : 0;
+
+  if (params.isHeaderChunk) {
+    return {
+      shouldSend: true,
+      nextThrottled: params.isThrottled,
+      level:
+        buffered >= LIVE_WS_BACKPRESSURE_CRITICAL_BYTES
+          ? 'critical'
+          : buffered >= LIVE_WS_BACKPRESSURE_HIGH_WATER_BYTES
+            ? 'throttled'
+            : 'ok',
+    };
+  }
+
+  if (buffered >= LIVE_WS_BACKPRESSURE_CRITICAL_BYTES) {
+    return {shouldSend: false, nextThrottled: true, level: 'critical'};
+  }
+  if (buffered >= LIVE_WS_BACKPRESSURE_HIGH_WATER_BYTES) {
+    return {shouldSend: false, nextThrottled: true, level: 'throttled'};
+  }
+  if (params.isThrottled && buffered > LIVE_WS_BACKPRESSURE_LOW_WATER_BYTES) {
+    return {shouldSend: false, nextThrottled: true, level: 'throttled'};
+  }
+
+  return {shouldSend: true, nextThrottled: false, level: 'ok'};
+}
+
+function pickLiveRecorderMimeTypeForRuntime(isAndroidWebView: boolean): string | null {
+  if (!isAndroidWebView) {
+    return pickSupportedRecorderMimeType();
+  }
+  const checker =
+    typeof MediaRecorder !== 'undefined' &&
+    typeof MediaRecorder.isTypeSupported === 'function'
+      ? (mime: string) => MediaRecorder.isTypeSupported(mime)
+      : null;
+  if (!checker) return null;
+  for (const candidate of LIVE_RECORDER_ANDROID_MIME_CANDIDATES) {
+    try {
+      if (checker(candidate)) return candidate;
+    } catch {
+      // Ignore probe error and try next MIME candidate
+    }
+  }
+  return null;
+}
+
 export function resolveCaptureConstraints(params: {
   resolution: VideoResolutionOption;
   aspectRatio?: LiveAspectRatio;
@@ -289,6 +437,7 @@ export interface LiveCompositeRenderState {
 export interface LiveCompositeController {
   getBroadcastStream: () => MediaStream;
   getPreviewStream: () => MediaStream;
+  getSourceVideoElement?: () => HTMLVideoElement | null;
   setState: (patch: Partial<LiveCompositeRenderState>) => void;
   flipCamera: (
     nextFacing: 'front' | 'back'
@@ -360,12 +509,17 @@ export function createLiveCompositeController(params: {
   resolution: VideoResolutionOption;
   aspectRatio?: LiveAspectRatio;
   captureAspectRatio?: LiveAspectRatio;
+  isAndroidWebView?: boolean;
   initialState: LiveCompositeRenderState;
 }): LiveCompositeController {
   let activeSourceStream = params.sourceStream;
   const aspectRatio = params.aspectRatio ?? '16:9';
   const sourceCaptureAspectRatio = params.captureAspectRatio ?? aspectRatio;
-  const dims = resolveCaptureVideoDimensions(params.resolution, aspectRatio);
+  const profile = resolveAdaptiveLiveProcessingProfile({
+    resolution: params.resolution,
+    aspectRatio,
+    isAndroidWebView: params.isAndroidWebView,
+  });
   let state: LiveCompositeRenderState = {...params.initialState};
 
   applyStreamTrackStates(activeSourceStream, {
@@ -418,8 +572,8 @@ export function createLiveCompositeController(params: {
   }
 
   const canvas = document.createElement('canvas');
-  canvas.width = dims.width;
-  canvas.height = dims.height;
+  canvas.width = profile.width;
+  canvas.height = profile.height;
   const ctx = canvas.getContext('2d');
 
   // Video-only mirror stream keeps <video> playback silent and prevents mic feedback.
@@ -482,7 +636,7 @@ export function createLiveCompositeController(params: {
     }
   }
 
-  const canvasStream = canvas.captureStream(30);
+  const canvasStream = canvas.captureStream(profile.targetFps);
   const broadcastStream = new MediaStream();
   for (const vTrack of canvasStream.getVideoTracks()) {
     broadcastStream.addTrack(vTrack);
@@ -654,18 +808,63 @@ export function createLiveCompositeController(params: {
     }
   };
 
+  let disposed = false;
+  let rafId: number | null = null;
+  let fallbackTimerId: number | null = null;
+  let lastRenderTimeMs = 0;
+  const frameIntervalMs = Math.max(16, Math.round(1000 / profile.targetFps));
+
+  const scheduleNextFrame = () => {
+    if (disposed) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'hidden'
+    ) {
+      fallbackTimerId = window.setTimeout(() => {
+        fallbackTimerId = null;
+        tickFrame(performance.now());
+      }, frameIntervalMs);
+      return;
+    }
+    if (typeof window.requestAnimationFrame === 'function') {
+      rafId = window.requestAnimationFrame((nowMs) => {
+        rafId = null;
+        tickFrame(nowMs);
+      });
+    } else {
+      fallbackTimerId = window.setTimeout(() => {
+        fallbackTimerId = null;
+        tickFrame(performance.now());
+      }, frameIntervalMs);
+    }
+  };
+
+  const tickFrame = (nowMs: number) => {
+    if (disposed) return;
+    if (nowMs - lastRenderTimeMs >= frameIntervalMs - 2) {
+      lastRenderTimeMs = nowMs;
+      renderFrame();
+    }
+    scheduleNextFrame();
+  };
+
   const handleVideoFrameReady = () => {
-    renderFrame();
+    if (!disposed) {
+      lastRenderTimeMs = performance.now();
+      renderFrame();
+    }
   };
   videoElement.addEventListener('loadeddata', handleVideoFrameReady);
   videoElement.addEventListener('playing', handleVideoFrameReady);
 
   renderFrame();
-  const intervalId = window.setInterval(renderFrame, 33);
+  lastRenderTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  scheduleNextFrame();
 
   return {
     getBroadcastStream: () => broadcastStream,
     getPreviewStream: () => activeSourceStream,
+    getSourceVideoElement: () => videoElement,
     setState: (patch) => {
       state = {...state, ...patch};
       applyStreamTrackStates(activeSourceStream, {
@@ -716,7 +915,15 @@ export function createLiveCompositeController(params: {
       };
     },
     dispose: () => {
-      window.clearInterval(intervalId);
+      disposed = true;
+      if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
       videoElement.removeEventListener('loadeddata', handleVideoFrameReady);
       videoElement.removeEventListener('playing', handleVideoFrameReady);
       try {
@@ -754,6 +961,7 @@ export function createLiveMediaRecorder(params: {
   resolution: VideoResolutionOption;
   aspectRatio?: LiveAspectRatio;
   timesliceMs?: number;
+  isAndroidWebView?: boolean;
   onChunk: (chunk: Blob) => void;
   onError?: (message: string) => void;
 }): MediaRecorder {
@@ -761,11 +969,16 @@ export function createLiveMediaRecorder(params: {
     throw new Error('This browser does not support MediaRecorder live streaming.');
   }
 
-  const mimeType = pickSupportedRecorderMimeType();
-  const dims = resolveCaptureVideoDimensions(params.resolution, params.aspectRatio);
+  const useAndroidAdaptive = params.isAndroidWebView ?? isAndroidWebViewRuntime();
+  const mimeType = pickLiveRecorderMimeTypeForRuntime(useAndroidAdaptive);
+  const profile = resolveAdaptiveLiveProcessingProfile({
+    resolution: params.resolution,
+    aspectRatio: params.aspectRatio,
+    isAndroidWebView: useAndroidAdaptive,
+  });
 
   const options: MediaRecorderOptions = {
-    videoBitsPerSecond: dims.videoBitsPerSecond,
+    videoBitsPerSecond: profile.videoBitsPerSecond,
     audioBitsPerSecond: 128_000,
     ...(mimeType ? {mimeType} : {}),
   };
@@ -780,6 +993,6 @@ export function createLiveMediaRecorder(params: {
     params.onError?.('Browser MediaRecorder encountered a capture encoding error.');
   };
 
-  recorder.start(params.timesliceMs ?? 1000);
+  recorder.start(params.timesliceMs ?? profile.timesliceMs);
   return recorder;
 }

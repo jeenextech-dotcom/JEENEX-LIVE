@@ -7,8 +7,13 @@ RUN apt-get update \
   && ffmpeg -hide_banner -protocols | grep -qw tls \
   && ffmpeg -hide_banner -muxers | grep -qw flv \
   && ffmpeg -hide_banner -muxers | grep -qw tee \
+  && ffmpeg -hide_banner -muxers | grep -qw matroska \
+  && ffmpeg -hide_banner -muxers | grep -qw webm \
   && ffmpeg -hide_banner -encoders | grep -qw libx264 \
   && ffmpeg -hide_banner -encoders | grep -qw aac \
+  && ffmpeg -hide_banner -decoders | grep -qw libopus \
+  && ffmpeg -hide_banner -encoders | grep -qw libopus \
+  && command -v ffprobe >/dev/null \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

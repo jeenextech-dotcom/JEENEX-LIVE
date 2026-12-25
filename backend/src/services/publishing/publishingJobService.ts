@@ -263,6 +263,96 @@ export function isFirestoreMissingIndexError(error: unknown): boolean {
   );
 }
 
+export type ClaimImmediatePublishResult =
+  | {status: 'claimed'; job: PublishingJobRecord; targetPlatforms: PlatformId[]; previousScheduledAt: string | null}
+  | {status: 'not_found'}
+  | {status: 'already_published'}
+  | {status: 'already_cancelled'}
+  | {status: 'currently_publishing'}
+  | {status: 'no_platforms'};
+
+export function buildImmediatePublishClaim(
+  job: PublishingJobRecord,
+  userId: string,
+  lockId: string,
+  nowIso: string,
+  lockTtlMs: number = DEFAULT_SCHEDULE_LOCK_TTL_MS
+): ClaimImmediatePublishResult {
+  if (job.userId !== userId) {
+    return {status: 'not_found'};
+  }
+  if (job.overallStatus === 'published') {
+    return {status: 'already_published'};
+  }
+  if (job.overallStatus === 'cancelled' || Boolean(job.cancelledAt)) {
+    return {status: 'already_cancelled'};
+  }
+  const parsedNowMs = Date.parse(nowIso);
+  const nowMs = Number.isNaN(parsedNowMs) ? Date.now() : parsedNowMs;
+  if (isScheduleLockActive(job, nowMs, lockTtlMs) && job.overallStatus === 'publishing') {
+    return {status: 'currently_publishing'};
+  }
+
+  const targetPlatforms = ALL_PLATFORMS.filter((platform) => {
+    if (!isPlatformEnabledInJob(job, platform)) return false;
+    const status = job.platformStatuses[platform];
+    if (status === 'published' || Boolean(job.platformPostIds[platform])) return false;
+    if (status === 'not_selected' || status === 'cancelled') return false;
+    return true;
+  });
+
+  if (targetPlatforms.length === 0) {
+    return {status: 'no_platforms'};
+  }
+
+  const nextStatuses = {...job.platformStatuses};
+  const nextScheduleTypes: Record<PlatformId, PublishingJobRecord['platformScheduleTypes'] extends Record<PlatformId, infer T> | undefined ? T : never> = {
+    youtube: job.platformScheduleTypes?.youtube ?? 'none',
+    facebook: job.platformScheduleTypes?.facebook ?? 'none',
+    instagram: job.platformScheduleTypes?.instagram ?? 'none',
+  };
+  const nextPlatformRetryAfterAt: Partial<Record<PlatformId, string | null>> = {
+    ...(job.platformRetryAfterAt ?? {}),
+  };
+
+  for (const platform of targetPlatforms) {
+    nextStatuses[platform] = 'uploading';
+    nextScheduleTypes[platform] = 'none';
+    nextPlatformRetryAfterAt[platform] = null;
+  }
+
+  const previousScheduledAt = job.scheduledAt ?? null;
+  const updated: PublishingJobRecord = {
+    ...job,
+    youtubeContent: targetPlatforms.includes('youtube')
+      ? {...job.youtubeContent, publishAt: null}
+      : job.youtubeContent,
+    facebookContent: targetPlatforms.includes('facebook')
+      ? {...job.facebookContent, publishAt: null}
+      : job.facebookContent,
+    platformStatuses: nextStatuses,
+    overallStatus: computeOverallJobStatus(nextStatuses),
+    scheduleMode: 'immediate',
+    scheduledAt: null,
+    platformScheduleTypes: nextScheduleTypes,
+    instagramReminderNote: targetPlatforms.includes('instagram')
+      ? null
+      : job.instagramReminderNote ?? null,
+    executionLockId: lockId,
+    lockedAt: nowIso,
+    retryAfterAt: null,
+    platformRetryAfterAt: nextPlatformRetryAfterAt,
+    updatedAt: nowIso,
+  };
+
+  return {
+    status: 'claimed',
+    job: updated,
+    targetPlatforms,
+    previousScheduledAt,
+  };
+}
+
 export interface PublishingStore {
   getJobById(jobId: string): Promise<PublishingJobRecord | null>;
   findJobByIdempotencyKey(userId: string, idempotencyKey: string): Promise<PublishingJobRecord | null>;
@@ -278,6 +368,13 @@ export interface PublishingStore {
     nowIso: string,
     lockTtlMs: number
   ): Promise<PublishingJobRecord | null>;
+  claimJobForImmediatePublish?(
+    jobId: string,
+    userId: string,
+    lockId: string,
+    nowIso: string,
+    lockTtlMs: number
+  ): Promise<ClaimImmediatePublishResult>;
   saveJob(job: PublishingJobRecord): Promise<void>;
   deleteJob?(jobId: string, userId: string): Promise<boolean>;
   upsertContentLibrary(item: ContentLibraryRecord): Promise<void>;
@@ -590,6 +687,40 @@ export class FirestorePublishingStore implements PublishingStore {
       tx.set(jobRef, updated, {merge: true});
       tx.set(contentRef, buildContentLibraryRecord(updated), {merge: true});
       return updated;
+    });
+  }
+
+  async claimJobForImmediatePublish(
+    jobId: string,
+    userId: string,
+    lockId: string,
+    nowIso: string,
+    lockTtlMs: number
+  ): Promise<ClaimImmediatePublishResult> {
+    const db = this.getDb();
+    const jobRef = db.collection('publishing_jobs').doc(jobId);
+    const contentRef = db.collection('content_library').doc(jobId);
+
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(jobRef);
+      if (!snap.exists) {
+        return {status: 'not_found'};
+      }
+      const existing = snap.data() as PublishingJobRecord;
+      const claim = buildImmediatePublishClaim(
+        existing,
+        userId,
+        lockId,
+        nowIso,
+        lockTtlMs
+      );
+      if (claim.status !== 'claimed') {
+        return claim;
+      }
+
+      tx.set(jobRef, claim.job, {merge: true});
+      tx.set(contentRef, buildContentLibraryRecord(claim.job), {merge: true});
+      return claim;
     });
   }
 

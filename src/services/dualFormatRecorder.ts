@@ -4,10 +4,149 @@ import type {
 } from '../types/app';
 import {
   formatMediaCaptureError,
+  isAndroidWebViewRuntime,
   pickSupportedRecorderMimeType,
   resolveCaptureConstraints,
   stopMediaStreamTracks,
 } from './liveMediaCapture';
+
+const TEMP_CHUNKS_DB_NAME = 'jeenex_live_temp_chunks_v1';
+const TEMP_CHUNKS_STORE = 'batches';
+const TEMP_SPILL_FLUSH_THRESHOLD_BYTES = 4 * 1024 * 1024; // Flush to IDB every 4 MiB to keep RAM bounded
+const TEMP_IN_MEMORY_FALLBACK_MAX_BYTES = 24 * 1024 * 1024; // Hard safety cap if IDB spill fails on Android
+
+interface TempChunkBatchRecord {
+  id: string;
+  recordingId: string;
+  seq: number;
+  blob: Blob;
+}
+
+function openTempChunksDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(TEMP_CHUNKS_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(TEMP_CHUNKS_STORE)) {
+          const store = db.createObjectStore(TEMP_CHUNKS_STORE, {keyPath: 'id'});
+          store.createIndex('recordingId', 'recordingId', {unique: false});
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeTempChunkBatch(
+  recordingId: string,
+  seq: number,
+  blob: Blob
+): Promise<boolean> {
+  const db = await openTempChunksDb();
+  if (!db) return false;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TEMP_CHUNKS_STORE, 'readwrite');
+      const record: TempChunkBatchRecord = {
+        id: `${recordingId}:${String(seq).padStart(6, '0')}`,
+        recordingId,
+        seq,
+        blob,
+      };
+      tx.objectStore(TEMP_CHUNKS_STORE).put(record);
+      tx.oncomplete = () => {
+        db.close();
+        resolve(true);
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve(false);
+      };
+    } catch {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      resolve(false);
+    }
+  });
+}
+
+async function readTempChunkBatches(recordingId: string): Promise<Blob[]> {
+  const db = await openTempChunksDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(TEMP_CHUNKS_STORE, 'readonly');
+      const idx = tx.objectStore(TEMP_CHUNKS_STORE).index('recordingId');
+      const req = idx.getAll(recordingId);
+      req.onsuccess = () => {
+        const rows = (req.result as TempChunkBatchRecord[] | undefined) ?? [];
+        rows.sort((a, b) => a.seq - b.seq);
+        db.close();
+        resolve(rows.map((r) => r.blob));
+      };
+      req.onerror = () => {
+        db.close();
+        resolve([]);
+      };
+    } catch {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      resolve([]);
+    }
+  });
+}
+
+async function deleteTempChunkBatches(recordingId: string): Promise<void> {
+  const db = await openTempChunksDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(TEMP_CHUNKS_STORE, 'readwrite');
+      const store = tx.objectStore(TEMP_CHUNKS_STORE);
+      const req = store.index('recordingId').getAllKeys(recordingId);
+      req.onsuccess = () => {
+        const keys = req.result ?? [];
+        for (const key of keys) {
+          store.delete(key);
+        }
+      };
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    } catch {
+      try {
+        db.close();
+      } catch {
+        // Ignore
+      }
+      resolve();
+    }
+  });
+}
 
 export interface DualRecordingCapability {
   supported: boolean;
@@ -76,9 +215,11 @@ export function detectDualRecordingCapability(params?: {
   requestedMinFps?: number;
   hasMediaRecorder?: boolean;
   supportedMimeType?: string | null;
+  isAndroidWebView?: boolean;
 }): DualRecordingCapability {
   const requestedQuality = params?.requestedQuality ?? '1080p';
   const requestedMinFps = params?.requestedMinFps ?? 30;
+  const useAndroidAdaptive = params?.isAndroidWebView ?? isAndroidWebViewRuntime();
   const hasRecorder =
     params?.hasMediaRecorder ?? typeof MediaRecorder !== 'undefined';
 
@@ -118,17 +259,25 @@ export function detectDualRecordingCapability(params?: {
   const srcHeight = typeof settings.height === 'number' ? settings.height : 0;
   const srcFps = typeof settings.frameRate === 'number' ? settings.frameRate : 0;
 
-  // Use 1080p when requested and camera/hardware does not cap below 1080p; otherwise step cleanly to 720p landscape.
+  // On Android WebView cap simultaneous 16:9 recording at 720p/24fps to protect renderer RAM/CPU.
   const canUse1080p =
+    !useAndroidAdaptive &&
     requestedQuality === '1080p' &&
     (srcWidth === 0 || Math.max(srcWidth, srcHeight) >= 1280);
 
   const resolutionLabel: '1080p' | '720p' = canUse1080p ? '1080p' : '720p';
   const targetWidth = resolutionLabel === '1080p' ? 1920 : 1280;
   const targetHeight = resolutionLabel === '1080p' ? 1080 : 720;
-  const videoBitsPerSecond = resolutionLabel === '1080p' ? 5_000_000 : 2_800_000;
-  const targetFps =
-    srcFps > 0 && srcFps < requestedMinFps ? Math.max(15, Math.round(srcFps)) : Math.max(30, requestedMinFps);
+  const videoBitsPerSecond = useAndroidAdaptive
+    ? 2_500_000
+    : resolutionLabel === '1080p'
+      ? 5_000_000
+      : 2_800_000;
+  const targetFps = useAndroidAdaptive
+    ? Math.min(24, srcFps > 0 ? Math.max(15, Math.round(srcFps)) : 24)
+    : srcFps > 0 && srcFps < requestedMinFps
+      ? Math.max(15, Math.round(srcFps))
+      : Math.max(30, requestedMinFps);
 
   return {
     supported: true,
@@ -244,13 +393,17 @@ export function createDualFormatRecorderController(params: {
   minFps?: number;
   initialFacing: 'front' | 'back';
   initialCameraEnabled: boolean;
+  sharedVideoElement?: HTMLVideoElement | null;
+  isAndroidWebView?: boolean;
   onError?: (message: string) => void;
 }): DualFormatRecorderController {
+  const useAndroidAdaptive = params.isAndroidWebView ?? isAndroidWebViewRuntime();
   const sourceVideoTrack = params.sourceStream.getVideoTracks()[0] ?? null;
   const capability = detectDualRecordingCapability({
     videoTrack: sourceVideoTrack,
     requestedQuality: params.requestedQuality,
     requestedMinFps: params.minFps ?? 30,
+    isAndroidWebView: useAndroidAdaptive,
   });
 
   if (!capability.supported || !capability.mimeType) {
@@ -277,18 +430,83 @@ export function createDualFormatRecorderController(params: {
 
   let cameraEnabled = params.initialCameraEnabled;
   let active = true;
+  let disposed = false;
   let finalized = false;
   let capturedThumbnailDataUrl: string | null = null;
   const startedAtMs = Date.now();
+  const tempRecordingId = `tmp_dual_${startedAtMs}_${Math.random().toString(36).slice(2, 8)}`;
   const chunks: Blob[] = [];
+  let inMemoryBytes = 0;
+  let spillSeq = 0;
+  let hasSpilledToIdb = false;
+  let activeSpillChain: Promise<void> = Promise.resolve();
+  let spillLimitExceeded = false;
+
+  const scheduleSpillIfNeeded = () => {
+    if (chunks.length === 0 || inMemoryBytes < TEMP_SPILL_FLUSH_THRESHOLD_BYTES) {
+      return;
+    }
+    if (typeof indexedDB === 'undefined') {
+      if (useAndroidAdaptive && inMemoryBytes >= TEMP_IN_MEMORY_FALLBACK_MAX_BYTES) {
+        spillLimitExceeded = true;
+        active = false;
+        params.onError?.(
+          'Dual Format Recording paused to prevent Android memory exhaustion. Live broadcast continues normally.'
+        );
+        try {
+          if (recorder && recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+        } catch {
+          // Ignore stop error
+        }
+      }
+      return;
+    }
+
+    const batchBlob = new Blob(chunks.splice(0, chunks.length), {
+      type: capability.mimeType || 'video/webm',
+    });
+    const seq = spillSeq;
+    spillSeq += 1;
+    inMemoryBytes = 0;
+
+    activeSpillChain = activeSpillChain.then(async () => {
+      const ok = await writeTempChunkBatch(tempRecordingId, seq, batchBlob);
+      if (ok) {
+        hasSpilledToIdb = true;
+        return;
+      }
+      // Fallback: restore batch into memory only within safety ceiling
+      if (useAndroidAdaptive && inMemoryBytes + batchBlob.size > TEMP_IN_MEMORY_FALLBACK_MAX_BYTES) {
+        spillLimitExceeded = true;
+        active = false;
+        params.onError?.(
+          'Dual Format Recording stopped to protect device memory. Live broadcast continues normally.'
+        );
+        try {
+          if (recorder && recorder.state !== 'inactive') {
+            recorder.stop();
+          }
+        } catch {
+          // Ignore stop error
+        }
+        return;
+      }
+      chunks.unshift(batchBlob);
+      inMemoryBytes += batchBlob.size;
+    });
+  };
 
   let canvas: HTMLCanvasElement | null = null;
   let ctx: CanvasRenderingContext2D | null = null;
-  let hiddenVideo: HTMLVideoElement | null = null;
+  const usesSharedVideoElement = Boolean(params.sharedVideoElement);
+  let hiddenVideo: HTMLVideoElement | null = params.sharedVideoElement ?? null;
   let canvasStream: MediaStream | null = null;
   let recordingStream: MediaStream | null = null;
   let clonedAudioTracks: MediaStreamTrack[] = [];
-  let renderTimer: number | null = null;
+  let rafId: number | null = null;
+  let fallbackTimerId: number | null = null;
   let recorder: MediaRecorder | null = null;
 
   const captureThumbnailFrame = () => {
@@ -307,10 +525,21 @@ export function createDualFormatRecorderController(params: {
   };
 
   const syncHiddenVideoSource = () => {
-    if (!hiddenVideo) return;
+    if (!hiddenVideo || usesSharedVideoElement) return;
     const vTracks = params.sourceStream.getVideoTracks();
     hiddenVideo.srcObject = new MediaStream(vTracks);
     void hiddenVideo.play().catch(() => undefined);
+  };
+
+  const cancelFrameLoop = () => {
+    if (rafId !== null && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (fallbackTimerId !== null) {
+      window.clearTimeout(fallbackTimerId);
+      fallbackTimerId = null;
+    }
   };
 
   try {
@@ -320,11 +549,13 @@ export function createDualFormatRecorderController(params: {
       canvas.height = capability.targetHeight;
       ctx = canvas.getContext('2d');
 
-      hiddenVideo = document.createElement('video');
-      hiddenVideo.muted = true;
-      hiddenVideo.playsInline = true;
-      hiddenVideo.autoplay = true;
-      syncHiddenVideoSource();
+      if (!hiddenVideo) {
+        hiddenVideo = document.createElement('video');
+        hiddenVideo.muted = true;
+        hiddenVideo.playsInline = true;
+        hiddenVideo.autoplay = true;
+        syncHiddenVideoSource();
+      }
 
       const drawFullLandscapeFrame = () => {
         if (!ctx || !canvas || !hiddenVideo) return;
@@ -368,9 +599,42 @@ export function createDualFormatRecorderController(params: {
         }
       };
 
-      drawFullLandscapeFrame();
       const frameIntervalMs = Math.max(16, Math.round(1000 / capability.targetFps));
-      renderTimer = window.setInterval(drawFullLandscapeFrame, frameIntervalMs);
+      let lastDrawMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+      const scheduleNextFrame = () => {
+        if (disposed || !active) return;
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+          fallbackTimerId = window.setTimeout(() => {
+            fallbackTimerId = null;
+            tickFrame(performance.now());
+          }, frameIntervalMs);
+          return;
+        }
+        if (typeof window.requestAnimationFrame === 'function') {
+          rafId = window.requestAnimationFrame((nowMs) => {
+            rafId = null;
+            tickFrame(nowMs);
+          });
+        } else {
+          fallbackTimerId = window.setTimeout(() => {
+            fallbackTimerId = null;
+            tickFrame(performance.now());
+          }, frameIntervalMs);
+        }
+      };
+
+      const tickFrame = (nowMs: number) => {
+        if (disposed || !active) return;
+        if (nowMs - lastDrawMs >= frameIntervalMs - 2) {
+          lastDrawMs = nowMs;
+          drawFullLandscapeFrame();
+        }
+        scheduleNextFrame();
+      };
+
+      drawFullLandscapeFrame();
+      scheduleNextFrame();
 
       canvasStream = canvas.captureStream(capability.targetFps);
       recordingStream = new MediaStream();
@@ -393,8 +657,10 @@ export function createDualFormatRecorderController(params: {
     });
 
     recorder.ondataavailable = (event: BlobEvent) => {
-      if (event.data && event.data.size > 0) {
+      if (event.data && event.data.size > 0 && !spillLimitExceeded) {
         chunks.push(event.data);
+        inMemoryBytes += event.data.size;
+        scheduleSpillIfNeeded();
       }
     };
 
@@ -408,15 +674,13 @@ export function createDualFormatRecorderController(params: {
     recorder.start(1000);
   } catch (err) {
     active = false;
+    disposed = true;
     const message =
       err instanceof Error
         ? `Dual Format Recording could not start (${err.message}). Live broadcast continues normally.`
         : 'Simultaneous 16:9 recording is unsupported on this device. Live broadcast continues normally.';
     params.onError?.(message);
-    if (renderTimer !== null) {
-      window.clearInterval(renderTimer);
-      renderTimer = null;
-    }
+    cancelFrameLoop();
     stopMediaStreamTracks(canvasStream);
     for (const at of clonedAudioTracks) {
       try {
@@ -438,17 +702,17 @@ export function createDualFormatRecorderController(params: {
   }
 
   const cleanupResources = () => {
-    if (renderTimer !== null) {
-      window.clearInterval(renderTimer);
-      renderTimer = null;
-    }
-    try {
-      if (hiddenVideo) {
-        hiddenVideo.pause();
-        hiddenVideo.srcObject = null;
+    disposed = true;
+    cancelFrameLoop();
+    if (!usesSharedVideoElement) {
+      try {
+        if (hiddenVideo) {
+          hiddenVideo.pause();
+          hiddenVideo.srcObject = null;
+        }
+      } catch {
+        // Ignore
       }
-    } catch {
-      // Ignore
     }
     stopMediaStreamTracks(canvasStream);
     for (const at of clonedAudioTracks) {
@@ -517,7 +781,18 @@ export function createDualFormatRecorderController(params: {
         cleanupResources();
       }
 
-      const blob = new Blob(chunks, {type: finalMimeType});
+      await activeSpillChain.catch(() => undefined);
+      const spilledBatches = hasSpilledToIdb
+        ? await readTempChunkBatches(tempRecordingId)
+        : [];
+      const blobParts = [...spilledBatches, ...chunks];
+      const blob = new Blob(blobParts, {type: finalMimeType});
+      chunks.length = 0;
+      inMemoryBytes = 0;
+      if (hasSpilledToIdb) {
+        void deleteTempChunkBatches(tempRecordingId);
+      }
+
       if (blob.size === 0) {
         return {
           ok: false,
@@ -550,6 +825,11 @@ export function createDualFormatRecorderController(params: {
         }
       } catch {
         // Ignore
+      }
+      chunks.length = 0;
+      inMemoryBytes = 0;
+      if (hasSpilledToIdb) {
+        void deleteTempChunkBatches(tempRecordingId);
       }
       cleanupResources();
     },

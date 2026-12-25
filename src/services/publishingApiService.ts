@@ -814,6 +814,58 @@ export async function reschedulePublishingJobViaBackend(
   return json.data.job;
 }
 
+export interface PublishNowPlatformResult {
+  platform: PlatformId;
+  status: PublishingJobRecord['platformStatuses'][PlatformId];
+  postId: string | null;
+  publishedUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface PublishNowJobResult {
+  job: PublishingJobRecord;
+  executedPlatforms: PlatformId[];
+  results: PublishNowPlatformResult[];
+}
+
+export async function publishScheduledJobNowViaBackend(
+  jobId: string,
+  authOverride?: {baseUrl: string; idToken: string}
+): Promise<PublishNowJobResult> {
+  const baseUrl = authOverride?.baseUrl ?? getBackendApiBaseUrl();
+  const idToken = authOverride?.idToken ?? (await getCurrentFirebaseIdToken());
+  if (!baseUrl || !idToken) {
+    throw new Error('Backend API authentication is required to publish immediately.');
+  }
+
+  const response = await fetch(
+    `${baseUrl}/api/v1/publishing/jobs/${encodeURIComponent(jobId)}/publish-now`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    throw new Error(
+      await parseBackendErrorMessage(response, 'Failed to publish scheduled Reel now')
+    );
+  }
+
+  const json = (await response.json()) as {
+    success: boolean;
+    data?: PublishNowJobResult;
+  };
+  if (!json.success || !json.data?.job || !Array.isArray(json.data.results)) {
+    throw new Error('Backend returned an invalid publish-now response.');
+  }
+  return json.data;
+}
+
 async function resolveLocalUploadFiles(params: {
   userId: string;
   videoFile?: File;

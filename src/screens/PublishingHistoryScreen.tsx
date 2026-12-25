@@ -1,8 +1,9 @@
-import {useEffect, useMemo, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {
   AlertTriangle,
   CalendarClock,
+  CheckCircle2,
   Clapperboard,
   ExternalLink,
   Film,
@@ -11,6 +12,7 @@ import {
   MoreVertical,
   Radio,
   RefreshCw,
+  Send,
   Trash2,
   UploadCloud,
   X,
@@ -30,6 +32,7 @@ import {
   cancelPublishingJobViaBackend,
   clearPublishingHistoryViaBackend,
   deletePublishingJobViaBackend,
+  publishScheduledJobNowViaBackend,
   reschedulePublishingJobViaBackend,
   retryPlatformThumbnailOnly,
 } from '../services/publishingApiService';
@@ -51,9 +54,11 @@ import {
   validateScheduledPublishTime,
 } from '../utils/scheduleTimezone';
 import {
+  canPublishScheduledJobNow,
   filterRetryablePlatforms,
   formatOverallJobStatusLabel,
   formatShortPlatformStatusLabel,
+  getImmediatePublishTargetPlatforms,
   isJobProtectedFromHistoryDeletion,
 } from '../utils/publishingJobState';
 
@@ -156,14 +161,28 @@ export function PublishingHistoryScreen({
     };
   }, [onRefreshJobs]);
 
+  const [publishingNowJobId, setPublishingNowJobId] = useState<string | null>(null);
+  const publishNowInFlightRef = useRef<Set<string>>(new Set());
+  const [publishNowFeedback, setPublishNowFeedback] = useState<
+    Record<
+      string,
+      {
+        tone: 'info' | 'success' | 'warning' | 'error';
+        title: string;
+        details: string[];
+      }
+    >
+  >({});
+
   // Keep the open detail modal synced with the freshest record in jobs[].
   useEffect(() => {
     if (!selectedJob) return;
+    if (publishingNowJobId === selectedJob.jobId) return;
     const latest = jobs.find((j) => j.jobId === selectedJob.jobId);
     if (latest && latest !== selectedJob) {
       setSelectedJob(latest);
     }
-  }, [jobs, selectedJob]);
+  }, [jobs, selectedJob, publishingNowJobId]);
 
   useEffect(() => {
     let active = true;
@@ -284,7 +303,7 @@ export function PublishingHistoryScreen({
         setDeleteError(null);
       } else if (rescheduleTarget && !isRescheduling) {
         setRescheduleTarget(null);
-      } else if (selectedJob) {
+      } else if (selectedJob && publishingNowJobId !== selectedJob.jobId) {
         setSelectedJob(null);
       }
     };
@@ -297,6 +316,7 @@ export function PublishingHistoryScreen({
     cancelDialog,
     isDeletingHistory,
     isRescheduling,
+    publishingNowJobId,
   ]);
 
   const openRescheduleModal = (job: PublishingJobRecord) => {
@@ -412,6 +432,153 @@ export function PublishingHistoryScreen({
       );
     } finally {
       setIsRescheduling(false);
+    }
+  };
+
+  const formatPlatformDisplayName = (platform: PlatformId): string =>
+    platform === 'youtube' ? 'YouTube' : platform === 'facebook' ? 'Facebook' : 'Instagram';
+
+  const handlePublishNow = async (job: PublishingJobRecord) => {
+    if (
+      publishNowInFlightRef.current.has(job.jobId) ||
+      publishingNowJobId === job.jobId ||
+      !canPublishScheduledJobNow(job)
+    ) {
+      return;
+    }
+
+    const targets = getImmediatePublishTargetPlatforms(job);
+    if (targets.length === 0) {
+      onNotify('No pending scheduled platforms are available to publish.');
+      return;
+    }
+
+    publishNowInFlightRef.current.add(job.jobId);
+    setPublishingNowJobId(job.jobId);
+
+    const targetNames = targets.map(formatPlatformDisplayName);
+    const previousSnapshot = job;
+    const optimisticStatuses = {...job.platformStatuses};
+    for (const p of targets) {
+      optimisticStatuses[p] = 'uploading';
+    }
+    const optimisticJob: PublishingJobRecord = {
+      ...job,
+      platformStatuses: optimisticStatuses,
+      overallStatus: 'publishing',
+    };
+    setSelectedJob((prev) => (prev?.jobId === job.jobId ? optimisticJob : prev));
+    setPublishNowFeedback((prev) => ({
+      ...prev,
+      [job.jobId]: {
+        tone: 'info',
+        title: 'Publishing immediately...',
+        details: [
+          `Cancelling pending schedule and publishing now to ${targetNames.join(', ')}.`,
+        ],
+      },
+    }));
+
+    try {
+      const outcome = await publishScheduledJobNowViaBackend(job.jobId);
+      const updated = outcome.job;
+      onJobUpdated(updated);
+      setSelectedJob((prev) => (prev?.jobId === updated.jobId ? updated : prev));
+
+      const succeeded = outcome.results
+        .filter((r) => r.status === 'published')
+        .map((r) => formatPlatformDisplayName(r.platform));
+      const failedEntries = outcome.results.filter((r) => r.status !== 'published');
+      const tz = updated.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE;
+
+      if (updated.overallStatus === 'published') {
+        const publishedLabel = updated.completedAt
+          ? formatScheduledDateTime(updated.completedAt, tz)
+          : formatScheduledDateTime(updated.updatedAt, tz);
+        const platformsLabel =
+          succeeded.length > 0 ? succeeded.join(', ') : targetNames.join(', ');
+        setPublishNowFeedback((prev) => ({
+          ...prev,
+          [updated.jobId]: {
+            tone: 'success',
+            title: 'Published Now',
+            details: [
+              `Published to ${platformsLabel} at ${publishedLabel}. Pending schedule cancelled.`,
+            ],
+          },
+        }));
+        onNotify(`Published immediately to ${platformsLabel}.`);
+      } else if (succeeded.length > 0 && failedEntries.length > 0) {
+        const details = [
+          `Succeeded: ${succeeded.join(', ')}`,
+          ...failedEntries.map(
+            (r) =>
+              `Failed: ${formatPlatformDisplayName(r.platform)}${
+                r.errorMessage ? ` — ${r.errorMessage}` : ''
+              }`
+          ),
+        ];
+        setPublishNowFeedback((prev) => ({
+          ...prev,
+          [updated.jobId]: {
+            tone: 'warning',
+            title: 'Partially Published — Action Needed',
+            details,
+          },
+        }));
+        onNotify(
+          `Published to ${succeeded.join(', ')}; failed on ${failedEntries
+            .map((r) => formatPlatformDisplayName(r.platform))
+            .join(', ')}.`
+        );
+      } else {
+        const details =
+          failedEntries.length > 0
+            ? failedEntries.map(
+                (r) =>
+                  `${formatPlatformDisplayName(r.platform)}: ${
+                    r.errorMessage || 'Publishing failed.'
+                  }`
+              )
+            : ['Publishing failed. Check platform status details below.'];
+        setPublishNowFeedback((prev) => ({
+          ...prev,
+          [updated.jobId]: {
+            tone: 'error',
+            title: 'Publish Now Failed',
+            details,
+          },
+        }));
+        onNotify(
+          `Publish Now failed on ${
+            failedEntries.map((r) => formatPlatformDisplayName(r.platform)).join(', ') ||
+            targetNames.join(', ')
+          }.`
+        );
+      }
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : 'Unable to publish this scheduled Reel right now.';
+      setSelectedJob((prev) =>
+        prev?.jobId === previousSnapshot.jobId ? previousSnapshot : prev
+      );
+      setPublishNowFeedback((prev) => ({
+        ...prev,
+        [job.jobId]: {
+          tone: 'error',
+          title: 'Could Not Start Immediate Publish',
+          details: [msg],
+        },
+      }));
+      onNotify(msg);
+      if (onRefreshJobs) {
+        void Promise.resolve(onRefreshJobs()).catch(() => undefined);
+      }
+    } finally {
+      publishNowInFlightRef.current.delete(job.jobId);
+      setPublishingNowJobId((curr) => (curr === job.jobId ? null : curr));
     }
   };
 
@@ -1009,7 +1176,12 @@ export function PublishingHistoryScreen({
               aria-modal="true"
               aria-labelledby="job-detail-modal-title"
               onClick={(event) => {
-                if (event.target === event.currentTarget) setSelectedJob(null);
+                if (
+                  event.target === event.currentTarget &&
+                  publishingNowJobId !== selectedJob.jobId
+                ) {
+                  setSelectedJob(null);
+                }
               }}
             >
               <div className="flex max-h-full min-h-0 w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl bg-white text-[#0F172A] shadow-2xl sm:rounded-2xl">
@@ -1027,13 +1199,24 @@ export function PublishingHistoryScreen({
                       {selectedJob.sourceType.replace('_', ' ')} ·{' '}
                       {selectedJob.videoFileReference.fileName}
                     </p>
+                    {selectedJob.overallStatus === 'published' &&
+                      selectedJob.completedAt && (
+                        <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">
+                          Published:{' '}
+                          {formatScheduledDateTime(
+                            selectedJob.completedAt,
+                            selectedJob.scheduleTimezone || DEFAULT_SCHEDULE_TIMEZONE
+                          )}
+                        </p>
+                      )}
                   </div>
 
                   <button
                     type="button"
+                    disabled={publishingNowJobId === selectedJob.jobId}
                     onClick={() => setSelectedJob(null)}
                     aria-label="Close publishing detail modal"
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] cursor-pointer"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0A162E] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                   >
                     <X className="h-5 w-5" />
                   </button>
@@ -1076,6 +1259,52 @@ export function PublishingHistoryScreen({
                     </div>
                   )}
 
+                  {publishNowFeedback[selectedJob.jobId] &&
+                    (() => {
+                      const fb = publishNowFeedback[selectedJob.jobId]!;
+                      const toneClasses =
+                        fb.tone === 'success'
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                          : fb.tone === 'warning'
+                            ? 'border-amber-200 bg-amber-50 text-amber-900'
+                            : fb.tone === 'error'
+                              ? 'border-rose-200 bg-rose-50 text-rose-900'
+                              : 'border-sky-200 bg-sky-50 text-sky-900';
+                      return (
+                        <div
+                          role={fb.tone === 'error' ? 'alert' : 'status'}
+                          className={`rounded-xl border px-3.5 py-2.5 text-xs space-y-1 ${toneClasses}`}
+                        >
+                          <p className="flex items-center gap-1.5 font-bold">
+                            {fb.tone === 'info' && (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            {fb.tone === 'success' && (
+                              <CheckCircle2
+                                className="h-3.5 w-3.5 text-emerald-600 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            {(fb.tone === 'warning' || fb.tone === 'error') && (
+                              <AlertTriangle
+                                className="h-3.5 w-3.5 shrink-0"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>{fb.title}</span>
+                          </p>
+                          <ul className="space-y-0.5 text-[11px] font-medium">
+                            {fb.details.map((line, idx) => (
+                              <li key={idx}>{line}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
+
                   <PublishStatusCard
                     job={selectedJob}
                     retryingPlatform={
@@ -1108,20 +1337,48 @@ export function PublishingHistoryScreen({
                       </button>
                     )}
 
-                    {selectedJob.instagramContent.enabled &&
-                      (selectedJob.platformStatuses.instagram === 'scheduled' ||
-                        selectedJob.platformStatuses.instagram === 'reminder_pending' ||
-                        (selectedJob.platformStatuses.instagram === 'failed' &&
-                          Boolean(selectedJob.scheduledAt))) && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {(canPublishScheduledJobNow(selectedJob) ||
+                        publishingNowJobId === selectedJob.jobId) && (
                         <button
                           type="button"
-                          onClick={() => openRescheduleModal(selectedJob)}
-                          className="btn-studio-navy inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold cursor-pointer"
+                          disabled={publishingNowJobId === selectedJob.jobId}
+                          onClick={() => void handlePublishNow(selectedJob)}
+                          className="btn-studio-orange inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
                         >
-                          <CalendarClock className="h-4 w-4" aria-hidden="true" />
-                          Reschedule Instagram Reel
+                          {publishingNowJobId === selectedJob.jobId ? (
+                            <>
+                              <Loader2
+                                className="h-4 w-4 animate-spin"
+                                aria-hidden="true"
+                              />
+                              Publishing Now...
+                            </>
+                          ) : (
+                            <>
+                              <Send className="h-4 w-4" aria-hidden="true" />
+                              Publish Now
+                            </>
+                          )}
                         </button>
                       )}
+
+                      {selectedJob.instagramContent.enabled &&
+                        (selectedJob.platformStatuses.instagram === 'scheduled' ||
+                          selectedJob.platformStatuses.instagram === 'reminder_pending' ||
+                          (selectedJob.platformStatuses.instagram === 'failed' &&
+                            Boolean(selectedJob.scheduledAt))) && (
+                          <button
+                            type="button"
+                            disabled={publishingNowJobId === selectedJob.jobId}
+                            onClick={() => openRescheduleModal(selectedJob)}
+                            className="btn-studio-navy inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-bold disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                            Reschedule Instagram Reel
+                          </button>
+                        )}
+                    </div>
                   </div>
                 </div>
               </div>

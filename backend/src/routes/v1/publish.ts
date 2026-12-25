@@ -62,10 +62,13 @@ import {
   createUnifiedScheduledJob,
   DEFAULT_SCHEDULE_TIMEZONE,
   formatCompactTickResponse,
+  publishScheduledJobNow,
   runInstagramScheduledPublishTick,
   updateOrRescheduleScheduledJob,
+  type FacebookPublishAdapter,
   type InstagramPublishAdapter,
   type MediaUrlAccessibilityChecker,
+  type YouTubeStreamPublishAdapter,
 } from '../../services/publishing/scheduledPublishingWorker.js';
 import {AppError, NotFoundError} from '../../utils/errors.js';
 import {logger} from '../../utils/logger.js';
@@ -302,6 +305,8 @@ export interface PublishRouterDependencies {
   store?: PublishingStore;
   adapters?: PlatformPublishAdapters;
   instagramAdapter?: InstagramPublishAdapter;
+  facebookAdapter?: FacebookPublishAdapter;
+  youtubeStreamAdapter?: YouTubeStreamPublishAdapter;
   verifyMediaUrlAccessibility?: MediaUrlAccessibilityChecker;
   youtubeConnectionStore?: YouTubeConnectionStore;
   facebookConnectionStore?: FacebookConnectionStore;
@@ -678,6 +683,32 @@ export function createPublishRouter(deps: PublishRouterDependencies = {}): Route
           ephemeralStorageDir: deps.ephemeralStorageDir,
         });
         sendSuccess(req, res, {job});
+      } catch (error) {
+        next(error);
+      }
+    }
+  );
+
+  router.post(
+    '/jobs/:jobId/publish-now',
+    authMiddleware,
+    validateRequest({params: jobParamsSchema}),
+    async (req: Request, res: Response, next: NextFunction) => {
+      try {
+        const {jobId} = req.params as z.infer<typeof jobParamsSchema>;
+        const result = await publishScheduledJobNow(jobId, req.authUser!.uid, {
+          store,
+          instagramAdapter,
+          facebookAdapter: deps.facebookAdapter ?? deps.adapters?.facebook,
+          youtubeStreamAdapter: deps.youtubeStreamAdapter,
+          verifyMediaUrlAccessibility,
+          publicRelayOrigin: deps.publicRelayOrigin,
+          mediaRelayRoutePrefix: deps.mediaRelayRoutePrefix,
+          allowInsecureRelayForTest: deps.allowInsecureRelayForTest,
+          fetchFn: deps.fetchFn,
+          ephemeralStorageDir: deps.ephemeralStorageDir,
+        });
+        sendSuccess(req, res, result);
       } catch (error) {
         next(error);
       }

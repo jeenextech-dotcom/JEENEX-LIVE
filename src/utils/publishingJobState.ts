@@ -160,11 +160,20 @@ export function pickNewerJob(
     instagram: {...winner.retryInformation.instagram},
   };
 
+  const scheduleInvalidatedByImmediatePublish =
+    winner.scheduleMode === 'immediate' &&
+    loser.scheduleMode === 'scheduled' &&
+    !winner.scheduledAt;
+
   for (const platform of PUBLISHING_PLATFORM_ORDER) {
     const winStatus = winner.platformStatuses[platform];
     const loseStatus = loser.platformStatuses[platform];
+    const canProtectLoseStatus =
+      loseStatus === 'published' ||
+      (!scheduleInvalidatedByImmediatePublish &&
+        isPlatformCompletedOrScheduled(loseStatus));
     if (
-      isPlatformCompletedOrScheduled(loseStatus) &&
+      canProtectLoseStatus &&
       !isPlatformCompletedOrScheduled(winStatus) &&
       winStatus !== 'cancelled' &&
       PLATFORM_STATUS_RANK[loseStatus] > PLATFORM_STATUS_RANK[winStatus]
@@ -372,4 +381,59 @@ export function isJobProtectedFromHistoryDeletion(
   return PUBLISHING_PLATFORM_ORDER.some((platform) =>
     activePlatformStatuses.has(job.platformStatuses[platform])
   );
+}
+
+export function getImmediatePublishTargetPlatforms(
+  job: Pick<
+    PublishingJobRecord,
+    | 'youtubeContent'
+    | 'facebookContent'
+    | 'instagramContent'
+    | 'platformStatuses'
+    | 'platformPostIds'
+  >
+): PlatformId[] {
+  return PUBLISHING_PLATFORM_ORDER.filter((platform) => {
+    const enabled =
+      platform === 'youtube'
+        ? Boolean(job.youtubeContent?.enabled)
+        : platform === 'facebook'
+          ? Boolean(job.facebookContent?.enabled)
+          : Boolean(job.instagramContent?.enabled);
+    if (!enabled) return false;
+    const status = job.platformStatuses[platform];
+    if (status === 'published' || Boolean(job.platformPostIds[platform])) return false;
+    if (status === 'not_selected' || status === 'cancelled') return false;
+    return true;
+  });
+}
+
+export function canPublishScheduledJobNow(
+  job: Pick<
+    PublishingJobRecord,
+    | 'overallStatus'
+    | 'cancelledAt'
+    | 'youtubeContent'
+    | 'facebookContent'
+    | 'instagramContent'
+    | 'platformStatuses'
+    | 'platformPostIds'
+  >
+): boolean {
+  if (
+    job.overallStatus === 'published' ||
+    job.overallStatus === 'cancelled' ||
+    job.overallStatus === 'publishing' ||
+    Boolean(job.cancelledAt)
+  ) {
+    return false;
+  }
+  const targets = getImmediatePublishTargetPlatforms(job);
+  if (targets.length === 0) {
+    return false;
+  }
+  return targets.some((platform) => {
+    const status = job.platformStatuses[platform];
+    return status === 'scheduled' || status === 'reminder_pending';
+  });
 }

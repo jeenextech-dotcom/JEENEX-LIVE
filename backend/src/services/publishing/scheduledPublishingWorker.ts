@@ -50,6 +50,7 @@ import {
 } from './mediaValidationService.js';
 import {
   buildContentLibraryRecord,
+  buildImmediatePublishClaim,
   classifyUnifiedScheduleEligibility,
   createInitialRetryInformation,
   DEFAULT_SCHEDULE_LOCK_TTL_MS,
@@ -58,6 +59,7 @@ import {
   getDueBackendSchedulerPlatforms,
   isPlatformEnabledInJob,
   isScheduleLockActive,
+  type ClaimImmediatePublishResult,
   type PublishingStore,
   type ScheduleEligibilityReason,
 } from './publishingJobService.js';
@@ -1879,3 +1881,528 @@ export async function runInstagramScheduledPublishTick(
 }
 
 export const runUnifiedScheduledPublishTick = runInstagramScheduledPublishTick;
+
+export interface PublishScheduledJobNowPlatformResult {
+  platform: PlatformId;
+  status: PlatformPublishStatus;
+  postId: string | null;
+  publishedUrl: string | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+}
+
+export interface PublishScheduledJobNowResult {
+  job: PublishingJobRecord;
+  executedPlatforms: PlatformId[];
+  results: PublishScheduledJobNowPlatformResult[];
+}
+
+function throwForFailedImmediateClaim(claim: Exclude<ClaimImmediatePublishResult, {status: 'claimed'}>): never {
+  switch (claim.status) {
+    case 'not_found':
+      throw new NotFoundError('Scheduled publishing job was not found.');
+    case 'already_published':
+      throw new AppError('This Reel has already been published.', {
+        statusCode: 409,
+        code: 'JOB_ALREADY_PUBLISHED',
+        expose: true,
+      });
+    case 'already_cancelled':
+      throw new AppError('Cancelled jobs cannot be published.', {
+        statusCode: 409,
+        code: 'JOB_ALREADY_CANCELLED',
+        expose: true,
+      });
+    case 'currently_publishing':
+      throw new AppError('This Reel is already publishing right now.', {
+        statusCode: 409,
+        code: 'JOB_CURRENTLY_PUBLISHING',
+        expose: true,
+      });
+    case 'no_platforms':
+      throw new AppError('No pending platforms are available to publish on this job.', {
+        statusCode: 400,
+        code: 'NO_PUBLISHABLE_PLATFORMS',
+        expose: true,
+      });
+  }
+}
+
+/**
+ * Immediately publishes a pending scheduled job to all selected platforms that have
+ * not yet been published.
+ *
+ * Atomically invalidates the pending schedule (`scheduledAt: null`, `scheduleMode: 'immediate'`,
+ * `platformScheduleTypes[p]: 'none'`, `publishAt: null`) and acquires an execution lock BEFORE
+ * invoking any external platform API so the background scheduler can never double-publish it.
+ * Staged R2 media is intentionally preserved until publishing finishes.
+ */
+export async function publishScheduledJobNow(
+  jobId: string,
+  userId: string,
+  options: ScheduledWorkerOptions = {}
+): Promise<PublishScheduledJobNowResult> {
+  const store = options.store ?? defaultPublishingStore;
+  const instagramAdapter = options.instagramAdapter ?? publishToInstagram;
+  const facebookAdapter = options.facebookAdapter ?? publishToFacebook;
+  const youtubeStreamAdapter =
+    options.youtubeStreamAdapter ?? publishYouTubeVideoFromStream;
+  const verifyMediaUrlAccessibility =
+    options.verifyMediaUrlAccessibility ?? checkHttpsMediaUrlAccessibility;
+  const nowMs = options.nowMs ?? Date.now();
+  const nowIso = options.nowIso ?? new Date(nowMs).toISOString();
+  const lockTtlMs = options.lockTtlMs ?? INSTAGRAM_SCHEDULE_LOCK_TTL_MS;
+  const lockId = `publish_now_${crypto.randomUUID()}`;
+
+  let claim: ClaimImmediatePublishResult;
+  if (typeof store.claimJobForImmediatePublish === 'function') {
+    claim = await store.claimJobForImmediatePublish(
+      jobId,
+      userId,
+      lockId,
+      nowIso,
+      lockTtlMs
+    );
+  } else {
+    const existing = await store.getJobById(jobId);
+    if (!existing) {
+      claim = {status: 'not_found'};
+    } else {
+      claim = buildImmediatePublishClaim(existing, userId, lockId, nowIso, lockTtlMs);
+      if (claim.status === 'claimed') {
+        await store.saveJob(claim.job);
+        await store
+          .upsertContentLibrary(buildContentLibraryRecord(claim.job))
+          .catch(() => undefined);
+      }
+    }
+  }
+
+  if (claim.status !== 'claimed') {
+    throwForFailedImmediateClaim(claim);
+  }
+
+  const lockedJob = claim.job;
+  const platformsToRun = claim.targetPlatforms;
+
+  await store
+    .appendAuditLog(userId, 'SCHEDULED_JOB_PUBLISH_NOW_STARTED', {
+      jobId: lockedJob.jobId,
+      previousScheduledAt: claim.previousScheduledAt,
+      platformsToRun,
+    })
+    .catch(() => undefined);
+
+  const nextStatuses = {...lockedJob.platformStatuses};
+  const nextPostIds = {...lockedJob.platformPostIds};
+  const nextUrls = {...lockedJob.publishedUrls};
+  const nextRetryInfo = {
+    youtube: {...lockedJob.retryInformation.youtube},
+    facebook: {...lockedJob.retryInformation.facebook},
+    instagram: {...lockedJob.retryInformation.instagram},
+  };
+  const results: PublishScheduledJobNowPlatformResult[] = [];
+  let finishedAtIso = options.nowIso ?? new Date().toISOString();
+  let stagedVideoRecord: EphemeralInstagramMediaRecord | null = null;
+
+  try {
+    const rawScheduledUrl = lockedJob.videoFileReference.temporaryMediaUrl?.trim() ?? '';
+    let stagedCover: EphemeralInstagramMediaRecord | null = null;
+    let resolvedCoverUrl: string | null = null;
+
+    if (platformsToRun.includes('instagram')) {
+      stagedCover = await resolveStagedEphemeralMediaForJob(
+        lockedJob.userId,
+        lockedJob.jobId,
+        nowMs,
+        'cover',
+        options.ephemeralStorageDir
+      );
+      if (stagedCover) {
+        try {
+          resolvedCoverUrl = resolveDeliveryUrlForStagedMedia(stagedCover, {
+            publicOrigin: options.publicRelayOrigin,
+            mediaRoutePrefix: options.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: options.allowInsecureRelayForTest,
+            presignedExpiresSeconds: options.presignedUrlTtlSeconds,
+          });
+        } catch {
+          resolvedCoverUrl = null;
+        }
+      }
+    }
+
+    if (!rawScheduledUrl || platformsToRun.includes('youtube')) {
+      stagedVideoRecord = await resolveStagedEphemeralMediaForJob(
+        lockedJob.userId,
+        lockedJob.jobId,
+        nowMs,
+        'video',
+        options.ephemeralStorageDir
+      );
+    }
+
+    for (const platform of platformsToRun) {
+      if (nextStatuses[platform] === 'published' || Boolean(nextPostIds[platform])) {
+        continue;
+      }
+
+      let outcome: PlatformPublishOutcome;
+      try {
+        if (rawScheduledUrl && (platform === 'instagram' || platform === 'facebook')) {
+          const urlCheck = await verifyMediaUrlAccessibility(rawScheduledUrl, {nowMs});
+          if (!urlCheck.accessible || !urlCheck.normalizedUrl) {
+            outcome = {
+              platform,
+              status: 'failed',
+              postId: null,
+              publishedUrl: null,
+              errorCode:
+                urlCheck.errorCode ??
+                (platform === 'instagram'
+                  ? 'INSTAGRAM_MEDIA_URL_INACCESSIBLE'
+                  : 'FACEBOOK_MEDIA_URL_INACCESSIBLE'),
+              errorMessage:
+                urlCheck.reason ??
+                `The ${platform} HTTPS media URL is no longer accessible or has expired.`,
+            };
+          } else if (platform === 'instagram') {
+            outcome = await instagramAdapter(
+              {
+                userId: lockedJob.userId,
+                sourceType: lockedJob.sourceType,
+                videoFileReference: {
+                  ...lockedJob.videoFileReference,
+                  temporaryMediaUrl: urlCheck.normalizedUrl,
+                },
+                content: lockedJob.instagramContent,
+                coverUrl: resolvedCoverUrl,
+              },
+              {
+                fetchFn: options.fetchFn,
+                maxPollAttempts: 45,
+                pollIntervalMs: 3000,
+                ...(options.allowInsecureRelayForTest
+                  ? {allowInsecureRelayUrlForTest: true}
+                  : {}),
+              }
+            );
+          } else {
+            outcome = await facebookAdapter(
+              {
+                userId: lockedJob.userId,
+                sourceType: lockedJob.sourceType,
+                videoFileReference: {
+                  ...lockedJob.videoFileReference,
+                  temporaryMediaUrl: urlCheck.normalizedUrl,
+                },
+                content: {...lockedJob.facebookContent, publishAt: null},
+              },
+              {
+                fetchFn: options.fetchFn,
+                nowMs,
+                publishImmediatelyAtDueTime: true,
+              }
+            );
+          }
+        } else if (!stagedVideoRecord) {
+          outcome = {
+            platform,
+            status: 'failed',
+            postId: null,
+            publishedUrl: null,
+            errorCode: getStagedMissingErrorCode(platform),
+            errorMessage: `The ${platform} video could not be found in persistent cloud storage. Re-upload the video from your device to publish it.`,
+          };
+        } else if (platform === 'youtube') {
+          const cloud = getConfiguredCloudStorageClient();
+          if (!cloud || !stagedVideoRecord.objectKey) {
+            outcome = {
+              platform: 'youtube',
+              status: 'failed',
+              postId: null,
+              publishedUrl: null,
+              errorCode: 'YOUTUBE_STAGED_MEDIA_MISSING',
+              errorMessage:
+                'Scheduled YouTube video is not available in Cloudflare R2 cloud storage.',
+            };
+          } else {
+            const streamObj = await cloud.getObjectStream(stagedVideoRecord.objectKey);
+            if (!streamObj) {
+              outcome = {
+                platform: 'youtube',
+                status: 'failed',
+                postId: null,
+                publishedUrl: null,
+                errorCode: 'YOUTUBE_STAGED_MEDIA_MISSING',
+                errorMessage:
+                  'Scheduled YouTube video stream could not be opened from cloud storage.',
+              };
+            } else {
+              outcome = await youtubeStreamAdapter(
+                {
+                  jobId: lockedJob.jobId,
+                  userId: lockedJob.userId,
+                  sourceType: lockedJob.sourceType,
+                  videoFileReference: {
+                    ...lockedJob.videoFileReference,
+                    fileSizeBytes:
+                      streamObj.contentLength || stagedVideoRecord.fileSizeBytes,
+                    mimeType:
+                      stagedVideoRecord.mimeType ||
+                      lockedJob.videoFileReference.mimeType,
+                  },
+                  content: {...lockedJob.youtubeContent, publishAt: null},
+                  videoStream: streamObj.stream,
+                  contentLengthBytes:
+                    streamObj.contentLength || stagedVideoRecord.fileSizeBytes,
+                  mimeType:
+                    stagedVideoRecord.mimeType ||
+                    lockedJob.videoFileReference.mimeType,
+                },
+                {
+                  fetchFn: options.fetchFn,
+                  nowMs,
+                  omitPublishAt: true,
+                }
+              );
+            }
+          }
+        } else {
+          const deliveryUrl = resolveDeliveryUrlForStagedMedia(stagedVideoRecord, {
+            publicOrigin: options.publicRelayOrigin,
+            mediaRoutePrefix: options.mediaRelayRoutePrefix,
+            allowHttpForLocalTest: options.allowInsecureRelayForTest,
+            presignedExpiresSeconds: options.presignedUrlTtlSeconds,
+          });
+          const deliveryCheck = await openEphemeralMediaForDelivery(
+            stagedVideoRecord.mediaId,
+            stagedVideoRecord.token,
+            'bytes=0-0',
+            nowMs,
+            options.ephemeralStorageDir
+          );
+          if (deliveryCheck.status !== 'ok') {
+            outcome = {
+              platform,
+              status: 'failed',
+              postId: null,
+              publishedUrl: null,
+              errorCode: getStagedMissingErrorCode(platform),
+              errorMessage: `The ${platform} video could not be verified in cloud storage.`,
+            };
+          } else if (platform === 'instagram') {
+            outcome = await instagramAdapter(
+              {
+                userId: lockedJob.userId,
+                sourceType: lockedJob.sourceType,
+                videoFileReference: {
+                  ...lockedJob.videoFileReference,
+                  fileSizeBytes: stagedVideoRecord.fileSizeBytes,
+                  mimeType: stagedVideoRecord.mimeType,
+                  temporaryMediaUrl: deliveryUrl,
+                },
+                content: lockedJob.instagramContent,
+                coverUrl: resolvedCoverUrl,
+              },
+              {
+                fetchFn: options.fetchFn,
+                maxPollAttempts: 45,
+                pollIntervalMs: 3000,
+                ...(options.allowInsecureRelayForTest
+                  ? {allowInsecureRelayUrlForTest: true}
+                  : {}),
+              }
+            );
+          } else {
+            outcome = await facebookAdapter(
+              {
+                userId: lockedJob.userId,
+                sourceType: lockedJob.sourceType,
+                videoFileReference: {
+                  ...lockedJob.videoFileReference,
+                  fileSizeBytes: stagedVideoRecord.fileSizeBytes,
+                  mimeType: stagedVideoRecord.mimeType,
+                  temporaryMediaUrl: deliveryUrl,
+                },
+                content: {...lockedJob.facebookContent, publishAt: null},
+              },
+              {
+                fetchFn: options.fetchFn,
+                nowMs,
+                publishImmediatelyAtDueTime: true,
+              }
+            );
+          }
+        }
+      } catch (err) {
+        outcome = {
+          platform,
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode:
+            err instanceof AppError
+              ? err.code
+              : `${platform.toUpperCase()}_PUBLISH_NOW_ERROR`,
+          errorMessage:
+            err instanceof Error
+              ? err.message
+              : `Unexpected error while publishing to ${platform}.`,
+        };
+      }
+
+      const attemptIso = options.nowIso ?? new Date().toISOString();
+      const prevRetry = nextRetryInfo[platform];
+      if (outcome.status === 'published' && outcome.postId) {
+        nextStatuses[platform] = 'published';
+        nextPostIds[platform] = outcome.postId;
+        nextUrls[platform] = outcome.publishedUrl;
+        nextRetryInfo[platform] = {
+          attempts: prevRetry.attempts + 1,
+          lastError: null,
+          lastErrorCode: null,
+          lastAttemptAt: attemptIso,
+        };
+        results.push({
+          platform,
+          status: 'published',
+          postId: outcome.postId,
+          publishedUrl: outcome.publishedUrl,
+          errorCode: null,
+          errorMessage: null,
+        });
+      } else if (outcome.status === 'integration_pending') {
+        nextStatuses[platform] = 'integration_pending';
+        nextRetryInfo[platform] = {
+          attempts: prevRetry.attempts + 1,
+          lastError: outcome.errorMessage,
+          lastErrorCode: outcome.errorCode,
+          lastAttemptAt: attemptIso,
+        };
+        results.push({
+          platform,
+          status: 'integration_pending',
+          postId: null,
+          publishedUrl: null,
+          errorCode: outcome.errorCode,
+          errorMessage: outcome.errorMessage,
+        });
+      } else {
+        const errorCode =
+          outcome.status === 'published' && !outcome.postId
+            ? `${platform.toUpperCase()}_MISSING_POST_ID`
+            : outcome.errorCode;
+        const errorMessage =
+          outcome.status === 'published' && !outcome.postId
+            ? outcome.errorMessage ?? `${platform} did not return a confirmed post ID.`
+            : outcome.errorMessage;
+        nextStatuses[platform] = 'failed';
+        nextRetryInfo[platform] = {
+          attempts: prevRetry.attempts + 1,
+          lastError: errorMessage,
+          lastErrorCode: errorCode,
+          lastAttemptAt: attemptIso,
+        };
+        results.push({
+          platform,
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode,
+          errorMessage,
+        });
+      }
+    }
+  } catch (outerError) {
+    const msg =
+      outerError instanceof Error
+        ? outerError.message
+        : 'Unexpected error during immediate publish.';
+    const errorIso = options.nowIso ?? new Date().toISOString();
+    for (const platform of platformsToRun) {
+      if (nextStatuses[platform] === 'uploading') {
+        nextStatuses[platform] = 'failed';
+        nextRetryInfo[platform] = {
+          attempts: nextRetryInfo[platform].attempts + 1,
+          lastError: msg,
+          lastErrorCode: `${platform.toUpperCase()}_PUBLISH_NOW_ERROR`,
+          lastAttemptAt: errorIso,
+        };
+        results.push({
+          platform,
+          status: 'failed',
+          postId: null,
+          publishedUrl: null,
+          errorCode: `${platform.toUpperCase()}_PUBLISH_NOW_ERROR`,
+          errorMessage: msg,
+        });
+      }
+    }
+  }
+
+  finishedAtIso = options.nowIso ?? new Date().toISOString();
+  const nextOverall = computeOverallJobStatus(nextStatuses);
+
+  if (nextOverall === 'published') {
+    await markScheduledMediaPublishedForDelayedCleanup(
+      lockedJob.userId,
+      lockedJob.jobId,
+      nowMs,
+      POST_PUBLISH_CLEANUP_DELAY_MS,
+      options.ephemeralStorageDir
+    ).catch(() => undefined);
+  } else if (results.some((r) => r.status === 'failed')) {
+    const onlyMissingMedia = results
+      .filter((r) => r.status === 'failed')
+      .every((r) => r.errorCode?.endsWith('_STAGED_MEDIA_MISSING') ?? false);
+    if (!onlyMissingMedia) {
+      await markScheduledMediaFailedRetained(
+        lockedJob.userId,
+        lockedJob.jobId,
+        options.ephemeralStorageDir
+      ).catch(() => undefined);
+    }
+  }
+
+  const updatedJob: PublishingJobRecord = {
+    ...lockedJob,
+    platformStatuses: nextStatuses,
+    platformPostIds: nextPostIds,
+    publishedUrls: nextUrls,
+    retryInformation: nextRetryInfo,
+    overallStatus: nextOverall,
+    executionLockId: null,
+    lockedAt: null,
+    retryAfterAt: null,
+    updatedAt: finishedAtIso,
+    completedAt: nextOverall === 'published' ? finishedAtIso : null,
+  };
+
+  const auditAction =
+    nextOverall === 'published'
+      ? 'SCHEDULED_JOB_PUBLISHED_NOW'
+      : nextOverall === 'partial_failed'
+        ? 'SCHEDULED_JOB_PUBLISH_NOW_PARTIAL_FAILED'
+        : 'SCHEDULED_JOB_PUBLISH_NOW_FAILED';
+
+  await persistJobTransition(
+    store,
+    updatedJob,
+    auditAction,
+    {
+      jobId: updatedJob.jobId,
+      previousScheduledAt: claim.previousScheduledAt,
+      platformsExecuted: platformsToRun,
+      overallStatus: nextOverall,
+      postIds: nextPostIds,
+    },
+    results.some((r) => r.status === 'published')
+  );
+
+  return {
+    job: updatedJob,
+    executedPlatforms: platformsToRun,
+    results,
+  };
+}

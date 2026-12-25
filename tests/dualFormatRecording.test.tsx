@@ -17,6 +17,12 @@ import {
 import {
   computeCoverCropRect,
   createLiveCompositeController,
+  evaluateLiveWsBackpressure,
+  isAndroidWebViewRuntime,
+  LIVE_WS_BACKPRESSURE_CRITICAL_BYTES,
+  LIVE_WS_BACKPRESSURE_HIGH_WATER_BYTES,
+  LIVE_WS_BACKPRESSURE_LOW_WATER_BYTES,
+  resolveAdaptiveLiveProcessingProfile,
 } from '../src/services/liveMediaCapture.ts';
 import {
   deleteRecording,
@@ -906,7 +912,7 @@ test('Live pipeline configures ultra-low latency across YouTube API, FFmpeg rela
 
   const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
   assert.match(appSrc, /stream:\s*outgoingBroadcastStream/);
-  assert.match(appSrc, /timesliceMs:\s*250/);
+  assert.match(appSrc, /timesliceMs:\s*liveProfile\.timesliceMs/);
 });
 
 test('Dual Format enables 9:16 composite broadcast output and keeps hidden video element mounted on Android WebView', () => {
@@ -925,4 +931,159 @@ test('Dual Format enables 9:16 composite broadcast output and keeps hidden video
   assert.match(captureSrc, /videoElement\.addEventListener\('playing',\s*handleVideoFrameReady\)/);
   assert.match(captureSrc, /videoElement\.remove\(\)/);
 });
+
+test('Android WebView uses adaptive 720p/24fps/500ms profile while desktop stays 1080p/30fps/250ms and Dual Format stays 720p/24fps on Android', () => {
+  assert.equal(
+    isAndroidWebViewRuntime(
+      'Mozilla/5.0 (Linux; Android 14; Pixel 7; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/120.0.0.0 Mobile Safari/537.36'
+    ),
+    true
+  );
+  assert.equal(
+    isAndroidWebViewRuntime(
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    ),
+    false
+  );
+
+  const android916 = resolveAdaptiveLiveProcessingProfile({
+    resolution: '1080p',
+    aspectRatio: '9:16',
+    isAndroidWebView: true,
+  });
+  assert.equal(android916.effectiveResolution, '720p');
+  assert.equal(android916.width, 720);
+  assert.equal(android916.height, 1280);
+  assert.equal(android916.videoBitsPerSecond, 2_200_000);
+  assert.equal(android916.targetFps, 24);
+  assert.equal(android916.timesliceMs, 500);
+  assert.equal(android916.isAndroidAdaptive, true);
+
+  const android480 = resolveAdaptiveLiveProcessingProfile({
+    resolution: '480p',
+    aspectRatio: '9:16',
+    isAndroidWebView: true,
+  });
+  assert.equal(android480.effectiveResolution, '480p');
+  assert.equal(android480.width, 480);
+  assert.equal(android480.height, 854);
+
+  const desktop916 = resolveAdaptiveLiveProcessingProfile({
+    resolution: '1080p',
+    aspectRatio: '9:16',
+    isAndroidWebView: false,
+  });
+  assert.equal(desktop916.effectiveResolution, '1080p');
+  assert.equal(desktop916.width, 1080);
+  assert.equal(desktop916.height, 1920);
+  assert.equal(desktop916.videoBitsPerSecond, 3_500_000);
+  assert.equal(desktop916.targetFps, 30);
+  assert.equal(desktop916.timesliceMs, 250);
+  assert.equal(desktop916.isAndroidAdaptive, false);
+
+  const androidDual = detectDualRecordingCapability({
+    hasMediaRecorder: true,
+    supportedMimeType: 'video/webm;codecs=vp8,opus',
+    requestedQuality: '1080p',
+    requestedMinFps: 30,
+    isAndroidWebView: true,
+    videoTrack: {
+      getSettings: () => ({width: 1920, height: 1080, frameRate: 30}),
+    } as unknown as MediaStreamTrack,
+  });
+  assert.equal(androidDual.resolutionLabel, '720p');
+  assert.equal(androidDual.targetWidth, 1280);
+  assert.equal(androidDual.targetHeight, 720);
+  assert.equal(androidDual.targetFps, 24);
+  assert.equal(androidDual.videoBitsPerSecond, 2_500_000);
+});
+
+test('WebSocket backpressure bounds queued chunks with hysteresis and always preserves WebM header chunk', () => {
+  // Header chunk is always sent
+  assert.equal(
+    evaluateLiveWsBackpressure({
+      bufferedAmount: LIVE_WS_BACKPRESSURE_CRITICAL_BYTES + 1000,
+      isThrottled: true,
+      isHeaderChunk: true,
+    }).shouldSend,
+    true
+  );
+
+  // Normal state
+  assert.deepEqual(
+    evaluateLiveWsBackpressure({bufferedAmount: 100_000, isThrottled: false}),
+    {shouldSend: true, nextThrottled: false, level: 'ok'}
+  );
+
+  // High-water triggers throttling
+  assert.deepEqual(
+    evaluateLiveWsBackpressure({
+      bufferedAmount: LIVE_WS_BACKPRESSURE_HIGH_WATER_BYTES,
+      isThrottled: false,
+    }),
+    {shouldSend: false, nextThrottled: true, level: 'throttled'}
+  );
+
+  // Hysteresis keeps throttling until drained to low-water
+  assert.deepEqual(
+    evaluateLiveWsBackpressure({
+      bufferedAmount: LIVE_WS_BACKPRESSURE_LOW_WATER_BYTES + 1,
+      isThrottled: true,
+    }),
+    {shouldSend: false, nextThrottled: true, level: 'throttled'}
+  );
+  assert.deepEqual(
+    evaluateLiveWsBackpressure({
+      bufferedAmount: LIVE_WS_BACKPRESSURE_LOW_WATER_BYTES,
+      isThrottled: true,
+    }),
+    {shouldSend: true, nextThrottled: false, level: 'ok'}
+  );
+
+  // Critical threshold
+  assert.deepEqual(
+    evaluateLiveWsBackpressure({
+      bufferedAmount: LIVE_WS_BACKPRESSURE_CRITICAL_BYTES,
+      isThrottled: false,
+    }),
+    {shouldSend: false, nextThrottled: true, level: 'critical'}
+  );
+});
+
+test('Android stability safeguards: rAF loops, throttled chunk UI updates, shared video element, temp IDB spill, and MainActivity renderer recovery', () => {
+  const captureSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/liveMediaCapture.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(captureSrc, /setInterval\(renderFrame/);
+  assert.match(captureSrc, /window\.requestAnimationFrame/);
+  assert.match(captureSrc, /getSourceVideoElement:\s*\(\)\s*=>\s*videoElement/);
+  assert.match(captureSrc, /LIVE_RECORDER_ANDROID_MIME_CANDIDATES/);
+
+  const dualSrc = fs.readFileSync(
+    path.join(process.cwd(), 'src/services/dualFormatRecorder.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(dualSrc, /setInterval\(drawFullLandscapeFrame/);
+  assert.match(dualSrc, /window\.requestAnimationFrame/);
+  assert.match(dualSrc, /jeenex_live_temp_chunks_v1/);
+  assert.match(dualSrc, /sharedVideoElement/);
+  assert.match(dualSrc, /if \(!usesSharedVideoElement\)/);
+
+  const appSrc = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.match(appSrc, /evaluateLiveWsBackpressure/);
+  assert.match(appSrc, /liveWsChunksSentRef/);
+  assert.match(appSrc, />= 2000/);
+  assert.match(appSrc, /sharedVideoElement:\s*compositeController\.getSourceVideoElement\?\.\(\)\s*\?\?\s*null/);
+
+  const mainActivity = fs.readFileSync(
+    path.join(process.cwd(), 'android/app/src/main/java/tech/jeenex/live/MainActivity.java'),
+    'utf8'
+  );
+  assert.match(mainActivity, /bridge\.addWebViewListener/);
+  assert.match(mainActivity, /onRenderProcessGone/);
+  assert.match(mainActivity, /return true;/);
+  assert.match(mainActivity, /Reload Studio/);
+});
+
 

@@ -1,9 +1,11 @@
 package tech.jeenex.live;
 
+import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
 import android.view.KeyEvent;
@@ -11,6 +13,7 @@ import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -23,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
+import com.getcapacitor.WebViewListener;
 import java.util.Locale;
 
 public class MainActivity extends BridgeActivity {
@@ -38,12 +42,14 @@ public class MainActivity extends BridgeActivity {
 
     private Dialog authPopupDialog;
     private WebView authPopupWebView;
+    private boolean renderRecoveryDialogShown = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         configureSystemBarInsets();
         configureAuthPopupSupport();
+        configureWebViewCrashRecovery();
     }
 
     @Override
@@ -146,6 +152,55 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    private void configureWebViewCrashRecovery() {
+        if (bridge == null) {
+            return;
+        }
+        bridge.addWebViewListener(new WebViewListener() {
+            @Override
+            public boolean onRenderProcessGone(WebView webView, RenderProcessGoneDetail detail) {
+                final boolean didCrash =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    detail != null &&
+                    detail.didCrash();
+                runOnUiThread(() -> handleMainRendererTerminated(webView, didCrash));
+                // Returning true prevents Android from immediately force-closing the host app process.
+                return true;
+            }
+        });
+    }
+
+    private void handleMainRendererTerminated(WebView deadWebView, boolean didCrash) {
+        dismissAuthPopup();
+        if (deadWebView != null) {
+            try {
+                if (deadWebView.getParent() instanceof ViewGroup) {
+                    ((ViewGroup) deadWebView.getParent()).removeView(deadWebView);
+                }
+                deadWebView.destroy();
+            } catch (Exception ignored) {
+                // Safe teardown on terminated WebView renderer.
+            }
+        }
+        if (isFinishing() || isDestroyed() || renderRecoveryDialogShown) {
+            return;
+        }
+        renderRecoveryDialogShown = true;
+        final String message = didCrash
+            ? "The video studio engine stopped unexpectedly. Reload JEENEX LIVE to continue."
+            : "Android paused the video engine to free memory. Reload JEENEX LIVE to recover.";
+        new AlertDialog.Builder(this)
+            .setTitle("JEENEX LIVE Recovery")
+            .setMessage(message)
+            .setCancelable(false)
+            .setPositiveButton("Reload Studio", (dialog, which) -> {
+                renderRecoveryDialogShown = false;
+                recreate();
+            })
+            .setNegativeButton("Close App", (dialog, which) -> finish())
+            .show();
+    }
+
     private boolean openAuthPopupWindow(Message resultMsg) {
         dismissAuthPopup();
 
@@ -218,6 +273,12 @@ public class MainActivity extends BridgeActivity {
                 if (isLocalAppHost(parsed.getHost())) {
                     dismissAuthPopup();
                 }
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                dismissAuthPopup();
+                return true;
             }
         });
 
